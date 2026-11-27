@@ -15,30 +15,37 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /**
- * A datafile the CLI built, with conditions as JSON text, against what the
- * JavaScript package answers for it, messages included. Regenerate
- * built-datafile-expected.json with the JavaScript package when the datafile changes.
+ * conformance/schemas-datafile.json: a datafile the CLI built, with conditions
+ * as JSON text, against what the JavaScript package answers for it, messages
+ * and handle members included.
  */
 class BuiltDatafileTest {
     private static final ObjectMapper JSON = new ObjectMapper();
 
-    private static String resource(String name) throws Exception {
-        try (InputStream stream = BuiltDatafileTest.class.getResourceAsStream("/" + name)) {
-            return new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+    private static JsonNode fixture() throws Exception {
+        try (InputStream stream = BuiltDatafileTest.class.getResourceAsStream("/conformance/schemas-datafile.json")) {
+            return JSON.readTree(new String(stream.readAllBytes(), StandardCharsets.UTF_8));
         }
     }
 
     private static Featurevisor instance(Map<String, Object> context) throws Exception {
         return Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
-            .datafileString(resource("built-datafile.json"))
+            .datafileString(JSON.writeValueAsString(fixture().get("datafile")))
             .context(context)
             .logLevel(FeaturevisorLogLevel.FATAL));
     }
 
     @Test
+    void isTheVersionThisRunnerKnows() throws Exception {
+        JsonNode fixture = fixture();
+        assertEquals("featurevisor.schemas-datafile", fixture.get("kind").asText());
+        assertEquals(1, fixture.get("schemaVersion").asInt());
+    }
+
+    @Test
     @SuppressWarnings("unchecked")
     void validatesAsJavaScriptDoes() throws Exception {
-        JsonNode expected = JSON.readTree(resource("built-datafile-expected.json"));
+        JsonNode expected = fixture();
         for (JsonNode testCase : expected.get("cases")) {
             Map<String, Object> context = JSON.convertValue(testCase.get("context"), Map.class);
             Schemas schemas = Schemas.create(instance(context));
@@ -61,7 +68,7 @@ class BuiltDatafileTest {
 
     @Test
     void describesFieldsAsJavaScriptDoes() throws Exception {
-        JsonNode expected = JSON.readTree(resource("built-datafile-expected.json")).get("members");
+        JsonNode expected = fixture().get("members");
         Schemas schemas = Schemas.create(instance(Map.of()));
         SchemaHandle signUp = schemas.get("signUp");
         SchemaHandle business = signUp.withInput(Map.of("accountType", "business"));

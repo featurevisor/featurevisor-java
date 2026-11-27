@@ -20,7 +20,9 @@ final class Engine {
 
     /** Issues after which an object's {@code issues} could not trust the values they compare. */
     private static final Set<String> SHAPE_CODES = new HashSet<>(Arrays.asList(
-        "type", "required", "enum", "const", "additionalProperties", "oneOf", "schemaNotFound"));
+        "type", "required", "enum", "const", "additionalProperties", "oneOf", "schemaNotFound",
+        // The operators that read timestamps and versions cannot compare a value that is neither.
+        "format"));
 
     static void report(Run run, Position at, String code, Map<String, Object> params) {
         report(run, at, code, params, at.path, at, null);
@@ -351,7 +353,9 @@ final class Engine {
         }
         boolean hasAdditional = node.containsKey("additionalProperties");
         Object additional = node.get("additionalProperties");
-        Validator compiledAdditional = hasAdditional && !Boolean.TRUE.equals(additional) ? compileNode(additional, resolve) : null;
+        Validator compiledAdditional = additional instanceof Map ? compileNode(additional, resolve) : null;
+        // Anything but `true` or a schema, `false` included, takes no key beyond `properties`.
+        boolean closed = hasAdditional && !Boolean.TRUE.equals(additional) && compiledAdditional == null;
 
         return (value, run, at) -> {
             Map<?, ?> object = (Map<?, ?>) value;
@@ -378,7 +382,7 @@ final class Engine {
                     continue;
                 } else if (compiledAdditional != null) {
                     compiledAdditional.validate(child, run, new Position(append(at.path, key), append(at.mpath, "*"), at.scopes, null));
-                } else if (properties != null) {
+                } else if (properties != null || closed) {
                     // An extra key has no field of its own, so the object that rejects it words its issue, without a title.
                     report(run, at, "additionalProperties", params("key", key), append(at.path, key), untitled(at), null);
                 } else if (!Json.isPrimitive(child)) {
@@ -612,11 +616,21 @@ final class Engine {
         final Validator validate;
         final Map<String, Object> rules;
         final List<Integer> matched;
+        /** Why the mutations cannot be applied, when they cannot. */
+        final RuntimeException failure;
 
         Variant(Validator validate, Map<String, Object> rules, List<Integer> matched) {
             this.validate = validate;
             this.rules = rules;
             this.matched = matched;
+            this.failure = null;
+        }
+
+        Variant(RuntimeException failure) {
+            this.validate = null;
+            this.rules = null;
+            this.matched = List.of();
+            this.failure = failure;
         }
     }
 
@@ -633,11 +647,21 @@ final class Engine {
             String id = matchingMutations(node, value, run.sources.info.getContext(), resolve, run.schema);
             Variant variant = variants.get(id);
             if (variant == null) {
-                Map<String, Object> rules = mutatedRules(node, id, resolve);
-                List<Integer> matched = new ArrayList<>();
-                for (String index : id.split(",")) if (!index.isEmpty()) matched.add(Integer.parseInt(index));
-                variant = new Variant(compileNode(rules, resolve), rules, matched);
+                try {
+                    Map<String, Object> rules = mutatedRules(node, id, resolve);
+                    List<Integer> matched = new ArrayList<>();
+                    for (String index : id.split(",")) if (!index.isEmpty()) matched.add(Integer.parseInt(index));
+                    variant = new Variant(compileNode(rules, resolve), rules, matched);
+                } catch (RuntimeException failure) {
+                    variant = new Variant(failure);
+                }
                 variants.put(id, variant);
+            }
+            if (variant.validate == null) {
+                // Operations the SDK refuses fail closed: no value can be shown to meet rules nobody can read.
+                resolve.mutationFailed(run.schema, variant.failure);
+                report(run, at, "refineError", new LinkedHashMap<>());
+                return;
             }
             int start = run.issues.size();
             variant.validate.validate(value, run, at);

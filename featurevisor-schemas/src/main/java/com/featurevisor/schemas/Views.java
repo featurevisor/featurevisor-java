@@ -14,12 +14,19 @@ final class Views {
 
     private Views() {}
 
-    /** Applies a node's mutations whose conditions match the value at it and the context. */
+    /**
+     * Applies a node's mutations whose conditions match the value at it and the context. A node whose
+     * mutations cannot be applied stays as it is, since a view describes a form and validating reports the failure.
+     */
     static BiFunction<Object, Object, Object> adjuster(Resolver resolve, Map<String, Object> context, String schema) {
         return (node, value) -> {
             Map<String, Object> map = Json.map(node);
             if (map == null || !Engine.hasMutations(map)) return node;
-            return Engine.mutatedRules(map, Engine.matchingMutations(map, value, context, resolve, schema), resolve);
+            try {
+                return Engine.mutatedRules(map, Engine.matchingMutations(map, value, context, resolve, schema), resolve);
+            } catch (RuntimeException failure) {
+                return node;
+            }
         };
     }
 

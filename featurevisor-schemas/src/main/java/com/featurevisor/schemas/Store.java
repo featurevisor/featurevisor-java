@@ -59,6 +59,7 @@ final class Store implements Resolver {
     private final Set<String> reported = ConcurrentHashMap.newKeySet();
     private final Set<String> reportedPatterns = ConcurrentHashMap.newKeySet();
     private final Set<String> reportedDepths = ConcurrentHashMap.newKeySet();
+    private final Set<String> reportedMutations = ConcurrentHashMap.newKeySet();
 
     /** SDK instances whose schemas module holds the package's name, which only one module on an instance can. */
     private static final Map<Featurevisor, Boolean> NAMED = Collections.synchronizedMap(new WeakHashMap<>());
@@ -199,6 +200,18 @@ final class Store implements Resolver {
             .code("schema_pattern_unsupported")
             .message("Pattern " + Json.stringify(pattern) + " does not compile in Java, so it fails every value.")
             .details(Map.of("pattern", pattern)));
+    }
+
+    @Override
+    public void mutationFailed(String schema, RuntimeException error) {
+        if (!reportedMutations.add(schema)) return;
+        api.reportDiagnostic(new FeaturevisorDiagnostic()
+            .level(FeaturevisorLogLevel.ERROR)
+            .code("schema_mutation_error")
+            .message("A mutation of schema " + Json.stringify(schema) + " cannot be applied, so the rules it changes"
+                + " fail every value.")
+            .details(Map.of("schemaKey", schema))
+            .originalError(error));
     }
 
     @Override

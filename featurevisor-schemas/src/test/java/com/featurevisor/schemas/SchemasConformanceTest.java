@@ -57,10 +57,13 @@ class SchemasConformanceTest {
         datafile.set("variables", JSON.createObjectNode());
         datafile.set("schemas", testCase.get("schemas"));
         Map<String, Object> context = testCase.has("context") ? JSON.convertValue(testCase.get("context"), Map.class) : Map.of();
+        List<String> diagnostics = Collections.synchronizedList(new ArrayList<>());
         Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
             .datafileString(JSON.writeValueAsString(datafile))
             .context(context)
-            .logLevel(FeaturevisorLogLevel.FATAL));
+            // Errors reach onDiagnostic only at their own level or below.
+            .logLevel(FeaturevisorLogLevel.ERROR)
+            .onDiagnostic(diagnostic -> diagnostics.add(diagnostic.getCode())));
         Schemas schemas = Schemas.create(f);
         Object value = JSON.convertValue(testCase.get("value"), Object.class);
 
@@ -82,6 +85,15 @@ class SchemasConformanceTest {
             }
             Collections.sort(actual);
             assertEquals(expected, actual, testCase.get("name").asText());
+        }
+        // The error diagnostics the case reports, each once, when it gives them.
+        if (testCase.has("diagnostics")) {
+            List<String> expectedDiagnostics = new ArrayList<>();
+            for (JsonNode code : testCase.get("diagnostics")) expectedDiagnostics.add(code.asText());
+            Collections.sort(expectedDiagnostics);
+            List<String> actualDiagnostics = new ArrayList<>(diagnostics);
+            Collections.sort(actualDiagnostics);
+            assertEquals(expectedDiagnostics, actualDiagnostics, testCase.get("name").asText());
         }
     }
 

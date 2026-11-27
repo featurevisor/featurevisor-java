@@ -23,6 +23,9 @@ interface Resolver {
     /** Reports, once, a pattern Java cannot compile, which fails every value. */
     void unsupportedPattern(String pattern);
 
+    /** Reports, once per schema, mutations whose operations cannot be applied, which fail the value. */
+    void mutationFailed(String schema, RuntimeException error);
+
     final class Resolved {
         final Map<String, Object> node;
         final Validator validate;

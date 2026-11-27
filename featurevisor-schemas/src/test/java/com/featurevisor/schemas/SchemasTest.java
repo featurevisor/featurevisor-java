@@ -193,15 +193,17 @@ class SchemasTest {
         // A whitespace class takes JavaScript's whitespace, such as a no break space.
         assertTrue(schemas.isValid("spaced", "a b"));
         assertTrue(schemas.isValid("spaced", "a﻿b"));
-        // A brace that starts no quantifier is a brace.
-        assertTrue(schemas.isValid("braces", "a{"));
+        // A brace that starts no quantifier does not compile with the u flag, so it fails every value, as in JavaScript.
+        assertFalse(schemas.isValid("braces", "a{"));
+        // The u flag reads code points, so a dot takes an emoji whole.
+        assertTrue(schemas.isValid("dots", "a\uD83D\uDE00b"));
         // A dot takes U+0085, as JavaScript's does, and no line break.
         assertTrue(schemas.isValid("dots", "a\u0085b"));
         assertFalse(schemas.isValid("dots", "a\nb"));
         // A pattern Java cannot compile fails every value, and says so once.
         assertEquals(List.of("pattern"), codes(schemas.validate("broken", "x")));
         schemas.validate("broken", "y");
-        assertEquals(1, Collections.frequency(diagnostics, "schema_pattern_unsupported"));
+        assertEquals(2, Collections.frequency(diagnostics, "schema_pattern_unsupported"));
     }
 
     @Test

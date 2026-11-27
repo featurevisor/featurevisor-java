@@ -5,14 +5,14 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
 /**
- * Schema patterns, written for JavaScript's {@code RegExp} without flags,
- * compiled to mean the same in {@code java.util.regex}. Without the rewrites,
- * Java's {@code $} matches before a final line break, its {@code \s} misses
- * Unicode spaces, its {@code .} refuses U+0085, its {@code [} nests classes and
- * its {@code {} fails where JavaScript reads a literal brace.
- *
- * <p>One difference stays: JavaScript without flags reads a string in UTF-16
- * units, so {@code ^.$} refuses an emoji there and accepts it here.
+ * Schema patterns, written for JavaScript's {@code RegExp} with the {@code u}
+ * flag, compiled to mean the same in {@code java.util.regex}. Both read code
+ * points, so {@code ^.$} takes an emoji in each. Without the rewrites, Java's
+ * {@code $} matches before a final line break, its {@code \s} misses Unicode
+ * spaces, its {@code .} refuses U+0085 and its {@code [} nests classes. What
+ * the {@code u} flag rejects, such as an escaped letter without a meaning or a
+ * lone brace, does not compile here either, so it fails every value as it
+ * does in JavaScript.
  */
 final class Patterns {
     private Patterns() {}
@@ -42,15 +42,48 @@ final class Patterns {
         return cached == FAILED ? null : (Pattern) cached;
     }
 
+    /** Characters the {@code u} flag lets an escape name as themselves, besides {@code -} in a class. */
+    private static final String SYNTAX = "^$\\.*+?()[]{}|/";
+
+    private static final int NO_ATOM = 0;
+    private static final int CHARACTER = 1;
+    private static final int CLASS_ESCAPE = 2;
+
+    private static IllegalArgumentException unsupported(String what) {
+        return new IllegalArgumentException("Not a pattern with the u flag: " + what);
+    }
+
+    private static boolean isHex(String source, int from, int count) {
+        if (from + count > source.length()) return false;
+        for (int index = from; index < from + count; index++) {
+            if (Character.digit(source.charAt(index), 16) == -1) return false;
+        }
+        return true;
+    }
+
     /** JavaScript's pattern in Java's syntax. */
     static String translate(String source) {
         StringBuilder out = new StringBuilder();
         boolean inClass = false;
+        // The class's last item, which a dash can make the low end of a range, and whether one waits for its high end.
+        int lastAtom = NO_ATOM;
+        boolean rangePending = false;
         int length = source.length();
         for (int index = 0; index < length; index++) {
             char current = source.charAt(index);
-            if (current == '\\' && index + 1 < length) {
+            if (current == '\\') {
+                if (index + 1 >= length) throw unsupported("a trailing backslash");
                 char code = source.charAt(++index);
+                boolean classEscape = "dDwWsS".indexOf(code) != -1;
+                if (inClass) {
+                    int atom = classEscape ? CLASS_ESCAPE : CHARACTER;
+                    if (rangePending) {
+                        // `u` lets no class, such as `\d`, bound a range.
+                        if (atom == CLASS_ESCAPE || lastAtom == CLASS_ESCAPE) throw unsupported("a range from a class");
+                        lastAtom = NO_ATOM;
+                        rangePending = false;
+                    } else lastAtom = atom;
+                }
                 switch (code) {
                     case 'd': out.append(inClass ? "0-9" : "[0-9]"); break;
                     case 'D': out.append(inClass ? NOT_DIGITS : "[^0-9]"); break;
@@ -60,28 +93,58 @@ final class Patterns {
                     case 'S': out.append(inClass ? NOT_SPACES : "[^" + SPACES + "]"); break;
                     case 'v': out.append("\\x0B"); break;
                     case 'b': out.append(inClass ? "\\x08" : "\\b"); break;
-                    case 'B': out.append(inClass ? "B" : "\\B"); break;
+                    case 'B':
+                        if (inClass) throw unsupported("\\B in a class");
+                        out.append("\\B");
+                        break;
                     case 'n': case 'r': case 't': case 'f': out.append('\\').append(code); break;
-                    case 'c': case 'x': case 'u': out.append('\\').append(code); break;
+                    case 'c':
+                        if (index + 1 >= length || !isAsciiLetter(source.charAt(index + 1))) throw unsupported("\\c");
+                        out.append("\\c").append(source.charAt(++index));
+                        break;
+                    case 'x':
+                        if (!isHex(source, index + 1, 2)) throw unsupported("\\x");
+                        out.append("\\x").append(source, index + 1, index + 3);
+                        index += 2;
+                        break;
+                    case 'u':
+                        if (isHex(source, index + 1, 4)) {
+                            out.append("\\u").append(source, index + 1, index + 5);
+                            index += 4;
+                        } else if (index + 1 < length && source.charAt(index + 1) == '{') {
+                            int end = source.indexOf('}', index + 2);
+                            if (end == -1 || end == index + 2 || !isHex(source, index + 2, end - index - 2)) throw unsupported("\\u{}");
+                            out.append("\\x{").append(source, index + 2, end).append('}');
+                            index = end;
+                        } else throw unsupported("\\u");
+                        break;
                     case '0':
-                        if (index + 1 < length && Character.isDigit(source.charAt(index + 1))) out.append("\\0");
-                        else out.append("\\x00");
+                        if (index + 1 < length && Character.isDigit(source.charAt(index + 1))) throw unsupported("\\0 before a digit");
+                        out.append("\\x00");
                         break;
                     default:
-                        if (Character.isDigit(code)) {
+                        if (code >= '1' && code <= '9') {
                             // A back reference, which lint refuses in delivered schemas.
                             out.append('\\').append(code);
-                        } else if (Character.isLetter(code)) {
-                            // Without flags JavaScript reads an unknown escape, such as `\p`, as the letter.
-                            out.append(code);
-                        } else {
+                        } else if (SYNTAX.indexOf(code) != -1 || (inClass && code == '-')) {
                             out.append('\\').append(code);
+                        } else {
+                            // `u` rejects an escape without a meaning, such as `\a` or `\-` outside a class.
+                            throw unsupported("\\" + code);
                         }
                 }
                 continue;
             }
             if (inClass) {
                 if (current == ']') inClass = false;
+                else if (current == '-' && lastAtom != NO_ATOM && !rangePending
+                    && index + 1 < length && source.charAt(index + 1) != ']') {
+                    rangePending = true;
+                } else if (rangePending) {
+                    if (lastAtom == CLASS_ESCAPE) throw unsupported("a range from a class");
+                    lastAtom = NO_ATOM;
+                    rangePending = false;
+                } else lastAtom = CHARACTER;
                 // Java nests classes on `[` and intersects them on `&&`, where JavaScript reads the characters.
                 if (current == '[' || current == '&') out.append('\\');
                 out.append(current);
@@ -99,6 +162,8 @@ final class Patterns {
                         index += 1;
                     } else {
                         inClass = true;
+                        lastAtom = NO_ATOM;
+                        rangePending = false;
                         out.append('[');
                         if (index + 1 < length && source.charAt(index + 1) == '^') {
                             out.append('^');
@@ -110,18 +175,21 @@ final class Patterns {
                 case '$': out.append("\\z"); break;
                 case '{': {
                     int end = quantifierEnd(source, index);
-                    if (end == -1) out.append("\\{");
-                    else {
-                        out.append(source, index, end + 1);
-                        index = end;
-                    }
+                    if (end == -1) throw unsupported("a lone {");
+                    out.append(source, index, end + 1);
+                    index = end;
                     break;
                 }
-                case '}': out.append("\\}"); break;
+                case '}': throw unsupported("a lone }");
+                case ']': throw unsupported("a lone ]");
                 default: out.append(current);
             }
         }
         return out.toString();
+    }
+
+    private static boolean isAsciiLetter(char c) {
+        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
     }
 
     /** Where a `{` that starts `{n}`, `{n,}` or `{n,m}` ends, which JavaScript reads as a quantifier, or -1. */
