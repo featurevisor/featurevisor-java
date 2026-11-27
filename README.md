@@ -809,7 +809,7 @@ FeaturevisorModule myCustomModule = new FeaturevisorModule("my-custom-module")
     });
 ```
 
-The API `setup` receives also reads a datafile's sections, the top level keys besides Featurevisor's own whose values are objects, such as `schemas`. `getEntry(section, key)` returns an entry as stored, so treat it as read only, and `getEntryKeys(section)` lists a section's keys. `matchConditions(conditions, context, options)` answers a package's own conditions with the instance's engine, segments and feature leaves included, and `MatchConditionsOptions.reader` answers leaves only the package knows, such as `input`. This is how the [schemas](#schemas) artifact reads its schemas.
+The API `setup` receives also reads a datafile's sections, the top level keys besides Featurevisor's own whose values are objects, such as `schemas`. `getEntry(section, key)` returns an entry as stored, so treat it as read only, and `getEntryKeys(section)` lists a section's keys. `matchConditions(conditions, context, options)` answers a package's own conditions with the instance's engine, segments and feature leaves included, and `MatchConditionsOptions.reader` answers leaves only the package knows, such as `input`. `evaluate(new PackageEvaluationRequest(type, key).context(context), scope -> ...)` evaluates a package's own entry as a getter evaluates a feature: every module's `beforeEvaluation` runs first, with `getType()` and `getKey()` naming the entry, and the conditions the callback answers with `scope.matchConditions(conditions, readers)` read the context the modules leave, in one dependency session. This is how the [schemas](#schemas) artifact reads its schemas.
 
 ### Registering modules
 
@@ -991,7 +991,7 @@ if (!result.isValid()) {
 
 A value can be maps, lists, strings, numbers, booleans and `null`, a Jackson `JsonNode`, or any object Jackson can convert, such as a request class with getters. `parse` returns the value when it passes and throws a `SchemaValidationException` with the issues when it does not. `flatten()` on a result or an exception groups the messages by field name, such as `displayName` or `items.0.name`, for an error response.
 
-Every call reads the current datafile, so a new datafile takes effect at the next validation. A context passed to `validate` is merged over the instance's, for rules that change by segment.
+Every call reads the current datafile, so a new datafile takes effect at the next validation. A context passed to `validate` is merged over the instance's, for rules that change by segment. Validation runs as the schema's evaluation, so a module's `beforeEvaluation` sees type `schema` and the schema's key, and context it adds reaches every condition, as it does for flags.
 
 ### Handles
 

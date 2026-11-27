@@ -8,7 +8,7 @@ import com.featurevisor.sdk.FeaturevisorLogLevel;
 import com.featurevisor.sdk.FeaturevisorModule;
 import com.featurevisor.sdk.FeaturevisorModuleApi;
 import com.featurevisor.sdk.FeaturevisorUnsubscribe;
-import com.featurevisor.sdk.MatchConditionsOptions;
+import com.featurevisor.sdk.PackageEvaluationRequest;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -18,6 +18,7 @@ import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -167,11 +168,26 @@ final class Store implements Resolver {
         return validate;
     }
 
-    @Override
-    public boolean match(Object conditions, Map<String, Object> context, ConditionReader input, String schema) {
-        // Conditions read through the SDK, so a segment means in a schema what it means in a flag.
-        return api.matchConditions(conditions, context,
-            new MatchConditionsOptions().type("schema").key(schema).reader("input", input));
+    /** What a schema's package evaluation gives: its context and a matcher for its conditions. */
+    static final class Scope {
+        final Map<String, Object> context;
+        final Matcher match;
+
+        Scope(Map<String, Object> context, Matcher match) {
+            this.context = context;
+            this.match = match;
+        }
+    }
+
+    /**
+     * Runs the callback in the schema's package evaluation, so modules see it as they see a
+     * getter, and its conditions read the context they leave. Conditions read through the
+     * SDK, so a segment means in a schema what it means in a flag.
+     */
+    <T> T evaluate(String key, Map<String, Object> context, Function<Scope, T> callback) {
+        return api.evaluate(new PackageEvaluationRequest("schema", key).context(context), scope ->
+            callback.apply(new Scope(scope.getContext(),
+                (conditions, input) -> scope.matchConditions(conditions, Map.of("input", input)))));
     }
 
     @Override

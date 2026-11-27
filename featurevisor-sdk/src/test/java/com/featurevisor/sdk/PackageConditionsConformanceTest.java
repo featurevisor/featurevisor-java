@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
@@ -15,7 +16,7 @@ import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 
-/** Runs conformance/sdk-package-conditions.json: matchConditions with readers, as packages call it. */
+/** Runs conformance/sdk-package-conditions.json: conditions in a package evaluation, as packages answer them. */
 class PackageConditionsConformanceTest {
     private static final ObjectMapper JSON = new ObjectMapper();
 
@@ -46,6 +47,15 @@ class PackageConditionsConformanceTest {
                     .datafileString(datafile)
                     .context(instanceContext)
                     .logLevel(FeaturevisorLogLevel.FATAL));
+                if (testCase.has("module")) {
+                    // A module whose beforeEvaluation merges this context over every evaluation's.
+                    Map<String, Object> added = JSON.convertValue(testCase.get("module").get("context"), Map.class);
+                    f.addModule(new FeaturevisorModule("context").beforeEvaluation(options -> {
+                        Map<String, Object> merged = new HashMap<>(options.getContext());
+                        merged.putAll(added);
+                        return options.copy().context(merged);
+                    }));
+                }
                 AtomicReference<FeaturevisorModuleApi> api = new AtomicReference<>();
                 f.addModule(new FeaturevisorModule("package").setup(api::set));
                 Object conditions = JSON.convertValue(testCase.get("conditions"), Object.class);
@@ -53,18 +63,17 @@ class PackageConditionsConformanceTest {
                     ? JSON.convertValue(testCase.get("context"), Map.class)
                     : Map.of();
                 boolean expected = testCase.get("expected").asBoolean();
-                // Twice, so a cached answer is the answer.
+                Map<String, ConditionReader> readers = new HashMap<>();
+                if (testCase.has("input")) {
+                    Map<String, Object> input = JSON.convertValue(testCase.get("input"), Map.class);
+                    // An absent key reads as nothing, which differs from null.
+                    readers.put("input", path -> input.containsKey(path) ? input.get(path) : ConditionReader.ABSENT);
+                }
+                // Twice, so a cached answer is the answer, each in a package evaluation as a package makes one.
                 for (int attempt = 0; attempt < 2; attempt++) {
-                    boolean matched;
-                    if (testCase.has("input")) {
-                        Map<String, Object> input = JSON.convertValue(testCase.get("input"), Map.class);
-                        // An absent key reads as nothing, which differs from null.
-                        MatchConditionsOptions readers = new MatchConditionsOptions()
-                            .reader("input", path -> input.containsKey(path) ? input.get(path) : ConditionReader.ABSENT);
-                        matched = api.get().matchConditions(conditions, context, readers);
-                    } else {
-                        matched = api.get().matchConditions(conditions, context);
-                    }
+                    boolean matched = api.get().evaluate(
+                        new PackageEvaluationRequest("schema", "subject").context(context),
+                        scope -> scope.matchConditions(conditions, readers));
                     assertEquals(expected, matched, testCase.get("name").asText());
                 }
             }));

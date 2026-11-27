@@ -12,6 +12,8 @@ public class EvaluateOptions {
     private String type;
     private String featureKey;
     private String variableKey;
+    /** A package entry's key, such as a schema's, when the evaluation is a package's own. */
+    private String key;
     private boolean globalVariable;
 
     // Dependencies
@@ -65,6 +67,8 @@ public class EvaluateOptions {
     public String getType() { return type; }
     public String getFeatureKey() { return featureKey; }
     public String getVariableKey() { return variableKey; }
+    /** A package entry's key, such as {@code signUp} when {@link #getType()} is {@code schema}. */
+    public String getKey() { return key; }
     public boolean isGlobalVariable() { return globalVariable; }
     public Map<String, Object> getContext() { return context; }
     DiagnosticReporter getDiagnostics() { return diagnostics; }
@@ -108,6 +112,7 @@ public class EvaluateOptions {
     }
     void setSession(EvaluationSession session) { this.session = session; }
     Map<String, ConditionReader> getReaders() { return readers; }
+    EvaluateOptions key(String value) { this.key = value; return this; }
     EvaluateOptions readers(Map<String, ConditionReader> value) { this.readers = value; return this; }
     public void setDependencyOf(DependencyOf dependencyOf) { this.dependencyOf = dependencyOf; }
     void setStickySource(StickySource source, boolean features, boolean variables) {
@@ -192,6 +197,7 @@ public class EvaluateOptions {
         copy.type = this.type;
         copy.featureKey = this.featureKey;
         copy.variableKey = this.variableKey;
+        copy.key = this.key;
         copy.context = this.context;
         copy.diagnostics = this.diagnostics;
         copy.modulesManager = this.modulesManager;

@@ -102,6 +102,41 @@ class ModuleConditionsTest {
     }
 
     @Test
+    void evaluateRunsTheModulesForTheEntryAsAGetterDoesAndAnswersInOneSession() {
+        List<String> before = new ArrayList<>();
+        List<String> after = new ArrayList<>();
+        FeaturevisorModule geo = new FeaturevisorModule("geo")
+            .beforeEvaluation(options -> {
+                if (options.getKey() != null) {
+                    before.add(options.getType() + " " + options.getKey() + " " + options.getContext().get("country"));
+                }
+                // A module that adds context, as one reading a request's country would.
+                Map<String, Object> context = new HashMap<>(options.getContext());
+                context.put("country", "nl");
+                return options.copy().context(context);
+            })
+            .afterEvaluation((evaluation, options) -> {
+                DependencyOf parent = options.getDependencyOf();
+                after.add(evaluation.getFeatureKey() + " for " + parent.getType() + " " + parent.getKey());
+                return evaluation;
+            });
+        FeaturevisorModuleApi api = setup(geo);
+
+        Map<String, Object> result = api.evaluate(
+            new PackageEvaluationRequest("schema", "signUp").context(Map.of("country", "de")),
+            scope -> Map.of(
+                "country", scope.getContext().get("country"),
+                "dutch", scope.matchConditions("dutch"),
+                "paid", scope.matchConditions(List.of(Map.of("feature", "paid"))),
+                "payingDutch", scope.matchConditions("payingDutch")));
+
+        assertEquals(Map.of("country", "nl", "dutch", true, "paid", true, "payingDutch", true), result);
+        assertEquals(List.of("schema signUp de"), before);
+        // The feature is read once in the evaluation's session, for the entry.
+        assertEquals(List.of("paid for schema signUp"), after);
+    }
+
+    @Test
     void aConditionThatCannotBeAnsweredReportsEvaluationErrorAndDoesNotMatch() {
         FeaturevisorModuleApi api = setup();
         MatchConditionsOptions readers = new MatchConditionsOptions().reader("input", path -> {

@@ -135,6 +135,12 @@ final class EvaluationSession {
         if (requirementFailure != null) throw requirementFailure;
     }
 
+    /** Lets a package evaluation's next condition answer after one that failed, as each call fails alone. */
+    void clearFatal() {
+        cycleDetected = false;
+        requirementFailure = null;
+    }
+
     <T> T segment(String key, Supplier<T> evaluate) {
         prepareFrames();
         if (segments == null) segments = new java.util.HashSet<>();

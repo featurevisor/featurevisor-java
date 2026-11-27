@@ -10,6 +10,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.Map;
 import java.util.HashMap;
+import java.util.Collections;
 import java.util.List;
 import java.util.ArrayList;
 import java.util.UUID;
@@ -328,7 +329,73 @@ public class Featurevisor {
             public boolean matchConditions(Object conditions, Map<String, Object> context, MatchConditionsOptions options) {
                 return Featurevisor.this.matchConditions(conditions, context, options, module);
             }
+
+            @Override
+            public <T> T evaluate(PackageEvaluationRequest request, java.util.function.Function<PackageEvaluationScope, T> callback) {
+                return Featurevisor.this.evaluatePackage(request, callback, module);
+            }
         };
+    }
+
+    /** A package's own entry, evaluated with the module phases a getter runs before evaluating. */
+    private <T> T evaluatePackage(PackageEvaluationRequest request,
+            java.util.function.Function<PackageEvaluationScope, T> callback, FeaturevisorModule module) {
+        String type = request.getType();
+        String key = request.getKey();
+        EvaluateOptions options = getEvaluationDependencies(request.getContext(), null).type(type).key(key);
+        EvaluationSession session = options.getSession();
+        // One session for every condition the package answers in this evaluation.
+        boolean ownsRoot = session.beginRoot(DependencyOf.ofEntry(type, key));
+        session.retainCallbackOptions(options);
+        try {
+            EvaluateOptions evaluated = options;
+            try {
+                evaluated = Evaluate.beforeModules(options);
+            } catch (RuntimeException error) {
+                reportPackageError("beforeEvaluation failed", type, key, error, null);
+            }
+            final EvaluateOptions scoped = evaluated;
+            final Map<String, Object> context = Collections.unmodifiableMap(
+                scoped.getContext() != null ? scoped.getContext() : new HashMap<>());
+            return callback.apply(new PackageEvaluationScope() {
+                @Override
+                public Map<String, Object> getContext() { return context; }
+
+                @Override
+                public boolean matchConditions(Object conditions, Map<String, ConditionReader> readers) {
+                    // A copy with this call's readers, in the same session.
+                    EvaluateOptions dependencies = scoped.copy()
+                        .readers(readers == null || readers.isEmpty() ? null : readers);
+                    try {
+                        Object parsed = conditions instanceof String && Normalize.stringified((String) conditions)
+                            ? dependencies.getInstanceEvaluationDataProvider().parseConditionsIfStringified(conditions)
+                            : conditions;
+                        boolean matched = Evaluate.conditionsAreMatched(parsed, dependencies);
+                        session.throwIfFatal();
+                        return matched;
+                    } catch (RuntimeException | StackOverflowError error) {
+                        session.clearFatal();
+                        reportPackageError("matchConditions failed", type, key, error, module);
+                        return false;
+                    }
+                }
+            });
+        } finally {
+            if (ownsRoot) session.endRoot();
+        }
+    }
+
+    private void reportPackageError(String message, String type, String key, Throwable error, FeaturevisorModule module) {
+        Map<String, Object> details = new HashMap<>();
+        details.put("type", type);
+        details.put("key", key);
+        reportDiagnostic(new FeaturevisorDiagnostic()
+            .level(FeaturevisorLogLevel.ERROR)
+            .code("evaluation_error")
+            .message(message)
+            .details(details)
+            .originalError(error),
+            module);
     }
 
     /** A package's conditions, answered in one dependency session of their own. */

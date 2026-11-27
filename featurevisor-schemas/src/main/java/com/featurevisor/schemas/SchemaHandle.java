@@ -13,6 +13,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.function.BiFunction;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -178,8 +179,10 @@ public final class SchemaHandle {
      */
     public CompletableFuture<ValidationResult> validateAsync(Object value, Map<String, Object> context) {
         Object input = Json.plain(value);
-        Run run = run(context);
-        Located located = applyRules(input, run);
+        // The rules run in the schema's evaluation, and checks in code after it.
+        Object[] ran = evaluated(context, run -> new Object[] {run, applyRules(input, run)});
+        Run run = (Run) ran[0];
+        Located located = (Located) ran[1];
         List<Check> checks = located == null ? List.of() : checks();
         if (checks.isEmpty()) return CompletableFuture.completedFuture(new ValidationResult(value, run.issues));
         return runChecks(value, input, context, run, located, checks);
@@ -210,9 +213,10 @@ public final class SchemaHandle {
     }
 
     public ValidationResult validateRules(Object value, Map<String, Object> context) {
-        Run run = run(context);
-        applyRules(Json.plain(value), run);
-        return new ValidationResult(value, run.issues);
+        return evaluated(context, run -> {
+            applyRules(Json.plain(value), run);
+            return new ValidationResult(value, run.issues);
+        });
     }
 
     /** Whether the handle has checks in code, which can make validation wait for an answer. */
@@ -220,17 +224,24 @@ public final class SchemaHandle {
         return !checks().isEmpty();
     }
 
-    private Run run(Map<String, Object> given) {
-        // A view's context, with one given to the call merged over it.
+    /**
+     * Runs the body with a run in the schema's package evaluation, so modules see it
+     * and its conditions read the context they leave. A view's context comes first,
+     * with one given to the call merged over it.
+     */
+    private <T> T evaluated(Map<String, Object> given, Function<Run, T> body) {
         Map<String, Object> merged = given;
         if (view != null && view.context != null) {
             merged = new LinkedHashMap<>(view.context);
             if (given != null) merged.putAll(given);
         }
-        Map<String, Object> finalContext = merged;
-        MessageInfo info = new MessageInfo(() -> context.store.f.getContext(finalContext));
+        return context.store.evaluate(key, merged, scope -> body.apply(run(scope)));
+    }
+
+    private Run run(Store.Scope scope) {
+        MessageInfo info = new MessageInfo(() -> scope.context);
         return new Run(key, new Messages.Sources(options == null ? null : options.getMessages(),
-            context.options.getMessages(), info), context.options.getTranslator());
+            context.options.getMessages(), info), context.options.getTranslator(), scope.match);
     }
 
     /**
@@ -244,7 +255,7 @@ public final class SchemaHandle {
         if (root == null) return null;
         Store.Walk walk = view == null ? null : new Store.Walk(
             Views.place(view.values, steps.subList(view.from, steps.size()), value), view.from,
-            Views.adjuster(store, run.sources.info.getContext(), key));
+            Views.adjuster(store, run.match));
         Store.Location field = Store.locate(store, root.node, steps, List.of(), List.of(), walk);
         if (field == null) return null;
         return new Located(store.compile(field.node), field.node, new Messages.Lookup(field.mpath, field.scopes, null, null));
@@ -438,9 +449,11 @@ public final class SchemaHandle {
     private List<SchemaIssue> rootRuleIssues(Object input, Map<String, Object> given) {
         Resolver.Resolved root = context.store.resolve(key);
         if (root == null) return List.of();
-        Run run = run(given).untranslated();
-        root.validate.validate(input, run, new Position(new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), null));
-        return run.issues;
+        return evaluated(given, base -> {
+            Run run = base.untranslated();
+            root.validate.validate(input, run, new Position(new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), null));
+            return run.issues;
+        });
     }
 
     private void reportCheck(Run run, Located located, List<SchemaIssue> slot, String code, Check check, List<Object> at) {
@@ -517,13 +530,18 @@ public final class SchemaHandle {
         Store store = context.store;
         Resolver.Resolved root = store.resolve(key);
         if (root == null) return null;
-        BiFunction<Object, Object, Object> adjust = view == null ? null
-            : Views.adjuster(store, store.f.getContext(view.context), key);
-        Store.Location field = Store.locate(store, root.node, steps, List.of(), List.of(),
-            adjust == null ? null : new Store.Walk(view.values, view.from, adjust));
-        if (field == null) return null;
-        if (adjust == null) return new Described(field.node, field.required);
-        return new Described(Views.resolveTree(field.node, field.value, adjust, store, List.of()), field.required);
+        if (view == null) {
+            Store.Location field = Store.locate(store, root.node, steps, List.of(), List.of(), null);
+            return field == null ? null : new Described(field.node, field.required);
+        }
+        // A view's mutations match in the schema's evaluation, with the view's context.
+        return store.evaluate(key, view.context, scope -> {
+            BiFunction<Object, Object, Object> adjust = Views.adjuster(store, scope.match);
+            Store.Location field = Store.locate(store, root.node, steps, List.of(), List.of(),
+                new Store.Walk(view.values, view.from, adjust));
+            if (field == null) return null;
+            return new Described(Views.resolveTree(field.node, field.value, adjust, store, List.of()), field.required);
+        });
     }
 
     /** What a member derives from the node, kept until the datafile changes, since a field's can come from a referenced schema. */
@@ -705,7 +723,7 @@ public final class SchemaHandle {
     }
 
     private CheckInfo sourceInfo(Map<String, Object> given) {
-        return new CheckInfo(view == null ? null : view.values, run(given).sources.info.getContext());
+        return new CheckInfo(view == null ? null : view.values, evaluated(given, run -> run.sources.info.getContext()));
     }
 
     // Changes

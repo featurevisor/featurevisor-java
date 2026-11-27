@@ -310,4 +310,47 @@ class SchemasTest {
         for (SchemaIssue issue : result.getIssues()) messages.add(issue.getMessage());
         return messages;
     }
+
+    @Test
+    void contextAModuleAddsReachesMutationsIssueEntriesAndViewsAsItReachesFlags() {
+        String schemas = "{\"signUp\":{\"hash\":\"s1\",\"type\":\"object\","
+            + "\"properties\":{\"taxId\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"}},"
+            + "\"mutations\":[{\"key\":\"dutch\","
+            + "  \"conditions\":[{\"attribute\":\"country\",\"operator\":\"equals\",\"value\":\"nl\"}],"
+            + "  \"operations\":[{\"op\":\"appendUnique\",\"path\":[\"required\"],\"value\":\"taxId\"}]}],"
+            + "\"issues\":[{\"key\":\"noAda\","
+            + "  \"conditions\":[\"dutch\",{\"input\":\"name\",\"operator\":\"equals\",\"value\":\"Ada\"}],"
+            + "  \"path\":\"name\",\"message\":\"Pick another name\"}]}}";
+        String datafile = "{\"schemaVersion\":\"4\",\"revision\":\"1\",\"features\":{},\"variables\":{},"
+            + "\"segments\":{\"dutch\":{\"conditions\":[{\"attribute\":\"country\",\"operator\":\"equals\",\"value\":\"nl\"}]}},"
+            + "\"schemas\":" + schemas + "}";
+        Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
+            .datafileString(datafile)
+            .logLevel(FeaturevisorLogLevel.FATAL));
+        List<String> seen = Collections.synchronizedList(new ArrayList<>());
+        f.addModule(new com.featurevisor.sdk.FeaturevisorModule("geo").beforeEvaluation(options -> {
+            seen.add(options.getType() + " " + options.getKey());
+            Map<String, Object> context = new java.util.HashMap<>(options.getContext());
+            context.put("country", "nl");
+            return options.copy().context(context);
+        }));
+        Schemas s = Schemas.create(f);
+
+        assertEquals(List.of("required taxId"), codesAt(s.validate("signUp", Map.of("name", "Ada"))));
+        assertEquals(List.of("refine name"), codesAt(s.validate("signUp", Map.of("name", "Ada", "taxId", "x"))));
+        assertTrue(s.get("signUp").withInput(Map.of()).at("taxId").getConstraints().isRequired());
+        // One evaluation per validation and per view, each the schema's own.
+        assertFalse(seen.isEmpty());
+        for (String evaluation : seen) assertEquals("schema signUp", evaluation);
+    }
+
+    private static List<String> codesAt(ValidationResult result) {
+        List<String> codes = new ArrayList<>();
+        for (SchemaIssue issue : result.getIssues()) {
+            StringBuilder path = new StringBuilder();
+            for (Object part : issue.getPath()) path.append(path.length() == 0 ? "" : ".").append(part);
+            codes.add(issue.getCode() + " " + path);
+        }
+        return codes;
+    }
 }

@@ -19,6 +19,38 @@ final class Evaluate {
         .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
     /**
+     * Runs every module's {@code beforeEvaluation} in registration order, as a
+     * getter and a package evaluation do, keeping the session, the requester and
+     * the sticky source each module's options would otherwise lose.
+     */
+    static EvaluateOptions beforeModules(EvaluateOptions opts) {
+        EvaluationSession session = opts.getSession();
+        ModulesManager modulesManager = opts.getModulesManager();
+        EvaluateOptions options = opts;
+        if (modulesManager != null) {
+            for (FeaturevisorModule module : modulesManager.phaseModules()) {
+                if (module.getBeforeEvaluation() != null) {
+                    Map<String, Object> previousFeatures = options.getStickyFeatures();
+                    Map<String, Object> previousVariables = options.getStickyVariables();
+                    EvaluateOptions.StickySource source = options.getStickySource();
+                    boolean inheritedFeatures = options.inheritsStickyFeatures();
+                    boolean inheritedVariables = options.inheritsStickyVariables();
+                    options = module.getBeforeEvaluation().apply(options);
+                    session.retainCallbackOptions(options);
+                    options.setSession(session);
+                    options.setDependencyOf(opts.getDependencyOf());
+                    options.setDependencyPurpose(opts.getDependencyPurpose());
+                    if (options.getStickySource() == null) options.setStickySource(source, inheritedFeatures, inheritedVariables);
+                    if (options.getStickyFeatures() != previousFeatures) options.setInheritedStickyFeatures(false);
+                    if (options.getStickyVariables() != previousVariables) options.setInheritedStickyVariables(false);
+                }
+            }
+        }
+        options.refreshSticky();
+        return options;
+    }
+
+    /**
      * Evaluate with modules
      * @param opts The evaluation options
      * @return The evaluation result
@@ -30,28 +62,7 @@ final class Evaluate {
         try {
             ModulesManager modulesManager = opts.getModulesManager();
 
-            // run before modules
-            EvaluateOptions options = opts;
-            if (modulesManager != null) {
-                for (FeaturevisorModule module : modulesManager.phaseModules()) {
-                    if (module.getBeforeEvaluation() != null) {
-                        Map<String, Object> previousFeatures = options.getStickyFeatures();
-                        Map<String, Object> previousVariables = options.getStickyVariables();
-                        EvaluateOptions.StickySource source = options.getStickySource();
-                        boolean inheritedFeatures = options.inheritsStickyFeatures();
-                        boolean inheritedVariables = options.inheritsStickyVariables();
-                        options = module.getBeforeEvaluation().apply(options);
-                        session.retainCallbackOptions(options);
-                        options.setSession(session);
-                        options.setDependencyOf(opts.getDependencyOf());
-                        options.setDependencyPurpose(opts.getDependencyPurpose());
-                        if (options.getStickySource() == null) options.setStickySource(source, inheritedFeatures, inheritedVariables);
-                        if (options.getStickyFeatures() != previousFeatures) options.setInheritedStickyFeatures(false);
-                        if (options.getStickyVariables() != previousVariables) options.setInheritedStickyVariables(false);
-                    }
-                }
-            }
-            options.refreshSticky();
+            EvaluateOptions options = beforeModules(opts);
             session.updateCurrent(DependencyOf.from(options));
 
             // evaluate
@@ -287,7 +298,7 @@ final class Evaluate {
             if (!(value.get("feature") instanceof String)) return false;
             EvaluateOptions clean = options.copy().featureKey((String) value.get("feature"))
                 .globalVariable(false).variableKey(null).defaultVariationValue(null)
-                .defaultVariableValue(null, false).readers(null);
+                .defaultVariableValue(null, false).readers(null).key(null);
             boolean enabled = !value.containsKey("enabled") || Boolean.TRUE.equals(value.get("enabled"));
             if (Boolean.TRUE.equals(readDependency(clean.type(Evaluation.TYPE_FLAG))) != enabled) return false;
             return !value.containsKey("variation")
@@ -367,7 +378,8 @@ final class Evaluate {
             .defaultVariationValue(null)
             .type(Evaluation.TYPE_VARIABLE)
             .variableKey(variableKey)
-            .readers(null);
+            .readers(null)
+            .key(null);
         if (featureValue instanceof String) {
             value = readDependency(clean.featureKey((String) featureValue).globalVariable(false));
         } else {

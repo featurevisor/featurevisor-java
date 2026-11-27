@@ -2,6 +2,7 @@ package com.featurevisor.sdk;
 
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 
 public interface FeaturevisorModuleApi {
     String getRevision();
@@ -44,5 +45,21 @@ public interface FeaturevisorModuleApi {
 
     default boolean matchConditions(Object conditions, Map<String, Object> context) {
         return matchConditions(conditions, context, null);
+    }
+
+    /**
+     * Evaluates a package's own entry as a getter evaluates a feature: the
+     * request's context is merged over the instance's, and every module's
+     * {@code beforeEvaluation} runs in registration order with options whose
+     * {@link EvaluateOptions#getType()} is the request's type and whose
+     * {@link EvaluateOptions#getKey()} is its key. The callback reads with the
+     * context that results, and every condition it matches answers in this one
+     * dependency session, with the entry as the requester of feature and variable
+     * leaves. A module that throws reports {@code evaluation_error}, and the
+     * evaluation goes on with the options before the modules. The callback's
+     * result is returned as it is.
+     */
+    default <T> T evaluate(PackageEvaluationRequest request, Function<PackageEvaluationScope, T> callback) {
+        throw new UnsupportedOperationException("This module API cannot evaluate a package entry");
     }
 }

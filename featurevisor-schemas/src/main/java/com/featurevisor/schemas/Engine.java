@@ -585,13 +585,12 @@ final class Engine {
     }
 
     /** Which of a node's mutations match the value at it, as an id such as {@code 0,2,}. */
-    static String matchingMutations(Map<String, Object> node, Object value, Map<String, Object> context, Resolver resolve,
-            String schema) {
+    static String matchingMutations(Map<String, Object> node, Object value, Matcher match) {
         List<Map<String, Object>> mutations = mutationsOf(node);
         ConditionReader input = inputReader(value);
         StringBuilder id = new StringBuilder();
         for (int index = 0; index < mutations.size(); index++) {
-            if (resolve.match(mutations.get(index).get("conditions"), context, input, schema)) id.append(index).append(',');
+            if (match.match(mutations.get(index).get("conditions"), input)) id.append(index).append(',');
         }
         return id.toString();
     }
@@ -644,7 +643,7 @@ final class Engine {
         List<Map<String, Object>> mutations = mutationsOf(node);
         Map<String, Variant> variants = new ConcurrentHashMap<>();
         return (value, run, at) -> {
-            String id = matchingMutations(node, value, run.sources.info.getContext(), resolve, run.schema);
+            String id = matchingMutations(node, value, run.match);
             Variant variant = variants.get(id);
             if (variant == null) {
                 try {
@@ -710,7 +709,7 @@ final class Engine {
             for (Object item : entries) {
                 Map<String, Object> entry = Json.map(item);
                 if (entry == null) continue;
-                if (!resolve.match(entry.get("conditions"), run.sources.info.getContext(), input, run.schema)) continue;
+                if (!run.match.match(entry.get("conditions"), input)) continue;
                 String path = Json.string(entry.get("path"));
                 List<String> parts = path == null || path.isEmpty() ? List.of() : Arrays.asList(path.split("\\.", -1));
                 List<Messages.Scope> scopes = new ArrayList<>(at.scopes);
