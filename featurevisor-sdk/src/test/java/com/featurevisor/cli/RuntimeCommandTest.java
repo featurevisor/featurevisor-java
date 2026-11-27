@@ -184,4 +184,26 @@ class RuntimeCommandTest {
             assertEquals(List.of("npx featurevisor config --json"), calls);
         }
     }
+
+    @Test
+    void asksForTestsAgainWithoutSchemaSpecsWhenTheNodeCliPredatesThem() {
+        List<String> listings = new ArrayList<>();
+        CLI.NodeCommand node = (directory, arguments) -> {
+            if (arguments.contains("config --json")) return "{}";
+            if (arguments.contains("list --tests")) {
+                listings.add(arguments);
+                if (arguments.contains("--with-schemas")) {
+                    throw new IOException("Command execution failed: {\"error\":{\"code\":\"invalid_cli_arguments\","
+                        + "\"message\":\"Unknown arguments: with-schemas, withSchemas\",\"details\":{}}}");
+                }
+                return "{\"kind\":\"featurevisor.test-execution\",\"schemaVersion\":1,\"tests\":[]}";
+            }
+            if (arguments.contains("list --segments") || arguments.contains("list --targets")) return "[]";
+            return DATAFILE;
+        };
+        assertEquals(0, new CommandLine(new CLI(node)).execute("test", "--json"));
+        assertEquals(2, listings.size());
+        assertTrue(listings.get(0).contains(" --with-schemas"));
+        assertFalse(listings.get(1).contains("--with-schemas"));
+    }
 }
