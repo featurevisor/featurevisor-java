@@ -18,6 +18,17 @@ public final class CompareVersions {
         Pattern.CASE_INSENSITIVE
     );
 
+    /** Whether the version operators can compare a value, as a schema's {@code format: semver} asks. */
+    public static boolean isValidVersion(Object version) {
+        if (!(version instanceof String)) return false;
+        try {
+            compareVersions((String) version, (String) version);
+            return true;
+        } catch (RuntimeException invalid) {
+            return false;
+        }
+    }
+
     /**
      * Compare two semantic version strings
      * @param v1 First version string

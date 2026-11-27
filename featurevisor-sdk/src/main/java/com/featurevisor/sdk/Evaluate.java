@@ -287,7 +287,7 @@ final class Evaluate {
             if (!(value.get("feature") instanceof String)) return false;
             EvaluateOptions clean = options.copy().featureKey((String) value.get("feature"))
                 .globalVariable(false).variableKey(null).defaultVariationValue(null)
-                .defaultVariableValue(null, false);
+                .defaultVariableValue(null, false).readers(null);
             boolean enabled = !value.containsKey("enabled") || Boolean.TRUE.equals(value.get("enabled"));
             if (Boolean.TRUE.equals(readDependency(clean.type(Evaluation.TYPE_FLAG))) != enabled) return false;
             return !value.containsKey("variation")
@@ -295,6 +295,13 @@ final class Evaluate {
         }
         if (value.containsKey("attribute")) {
             return options.getInstanceEvaluationDataProvider().allConditionsAreMatched(expression, options.getContext());
+        }
+        // A leaf only a package knows, such as `input`, is read through the package's reader.
+        Map<String, ConditionReader> readers = options.getReaders();
+        if (readers != null && !readers.isEmpty()) {
+            for (Object name : value.keySet()) {
+                if (readers.containsKey(name)) return readerCondition(value, readers, (String) name, options);
+            }
         }
         for (String group : List.of("and", "or", "not")) {
             if (!value.containsKey(group)) continue;
@@ -310,6 +317,43 @@ final class Evaluate {
         return false;
     }
 
+    private static boolean readerCondition(Map<?, ?> leaf, Map<String, ConditionReader> readers, String kind,
+            EvaluateOptions options) {
+        if (!(leaf.get("operator") instanceof String)) return false;
+        String operatorName = (String) leaf.get("operator");
+        Operator operator;
+        try { operator = Operator.fromValue(operatorName); }
+        catch (IllegalArgumentException unknown) { return false; }
+        // `value` is always a value. `valueFrom` reads the other side, such as another input.
+        Object compared = leaf.get("value");
+        boolean hasCompared = leaf.containsKey("value");
+        if (leaf.containsKey("valueFrom")) {
+            Object from = leaf.get("valueFrom");
+            String other = null;
+            if (from instanceof Map) {
+                for (Object name : ((Map<?, ?>) from).keySet()) {
+                    if (readers.containsKey(name)) { other = (String) name; break; }
+                }
+            }
+            // A source no reader answers matches nothing, and a pattern read from
+            // a value is one nobody reviewed, so it never runs.
+            if (other == null || operatorName.endsWith("atches")) return false;
+            Object read = readers.get(other).read(String.valueOf(((Map<?, ?>) from).get(other)));
+            hasCompared = read != ConditionReader.ABSENT;
+            compared = hasCompared ? read : null;
+        }
+        Object read = readers.get(kind).read(String.valueOf(leaf.get(kind)));
+        boolean present = read != ConditionReader.ABSENT;
+        if (!hasCompared) {
+            // Without a value to compare, JavaScript compares with undefined, which only an absent read equals.
+            if (operator == Operator.EQUALS) return !present;
+            if (operator == Operator.NOT_EQUALS) return present;
+        }
+        String regexFlags = leaf.get("regexFlags") instanceof String ? (String) leaf.get("regexFlags") : "";
+        return Conditions.valueIsMatched(present ? read : null, present, operator, compared, regexFlags,
+            (pattern, flags) -> options.getInstanceEvaluationDataProvider().getRegex(pattern, flags));
+    }
+
     private static boolean variableCondition(Object required, EvaluateOptions options) {
         if (!(required instanceof Map)) return false;
         Map<?, ?> map = (Map<?, ?>) required;
@@ -322,7 +366,8 @@ final class Evaluate {
             .defaultVariableValue(null, false)
             .defaultVariationValue(null)
             .type(Evaluation.TYPE_VARIABLE)
-            .variableKey(variableKey);
+            .variableKey(variableKey)
+            .readers(null);
         if (featureValue instanceof String) {
             value = readDependency(clean.featureKey((String) featureValue).globalVariable(false));
         } else {

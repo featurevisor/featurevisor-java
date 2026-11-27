@@ -30,6 +30,8 @@ public class EvaluateOptions {
     private EvaluationSession session;
     private DependencyOf dependencyOf;
     private String dependencyPurpose;
+    /** Readers for leaves only a package can answer, such as {@code input}. */
+    private Map<String, ConditionReader> readers;
     interface StickySource { StickyState read(); }
     static final class StickyState {
         final Map<String, Object> features;
@@ -105,6 +107,8 @@ public class EvaluateOptions {
         this.defaultVariableValueSet = true;
     }
     void setSession(EvaluationSession session) { this.session = session; }
+    Map<String, ConditionReader> getReaders() { return readers; }
+    EvaluateOptions readers(Map<String, ConditionReader> value) { this.readers = value; return this; }
     public void setDependencyOf(DependencyOf dependencyOf) { this.dependencyOf = dependencyOf; }
     void setStickySource(StickySource source, boolean features, boolean variables) {
         stickySource = source;
@@ -202,6 +206,7 @@ public class EvaluateOptions {
         copy.session = this.session;
         copy.dependencyOf = this.dependencyOf;
         copy.dependencyPurpose = this.dependencyPurpose;
+        copy.readers = this.readers;
         copy.stickySource = this.stickySource;
         copy.inheritedStickyFeatures = this.inheritedStickyFeatures;
         copy.inheritedStickyVariables = this.inheritedStickyVariables;

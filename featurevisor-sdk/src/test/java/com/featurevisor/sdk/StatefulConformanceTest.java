@@ -176,7 +176,10 @@ class StatefulConformanceTest {
         Map<String, Object> value = new LinkedHashMap<>();
         value.put("target", target);
         value.put("name", name.getValue());
-        value.put("details", new LinkedHashMap<>(details));
+        Map<String, Object> portable = new LinkedHashMap<>(details);
+        // `sections` in datafile_set is not yet part of the portable fixtures, as in JavaScript.
+        if (name == FeaturevisorEventName.DATAFILE_SET) portable.remove("sections");
+        value.put("details", portable);
         return value;
     }
 

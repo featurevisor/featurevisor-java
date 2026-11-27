@@ -10,12 +10,13 @@
     <packaging>pom</packaging>
 
     <name>Featurevisor Java</name>
-    <description>Featurevisor Java SDK and OpenFeature provider</description>
+    <description>Featurevisor Java SDK, OpenFeature provider and schemas</description>
     <url>https://github.com/featurevisor/featurevisor-java</url>
 
     <modules>
         <module>featurevisor-sdk</module>
         <module>featurevisor-openfeature</module>
+        <module>featurevisor-schemas</module>
     </modules>
 
     <properties>

@@ -46,6 +46,10 @@ Use the Featurevisor Java SDK to evaluate flags, variations and variables in Jav
 - [Child instance](#child-instance)
 - [Close](#close)
 - [OpenFeature](#openfeature)
+- [Schemas](#schemas)
+  - [Handles](#handles)
+  - [Messages](#messages)
+  - [Checks in code](#checks-in-code)
 - [CLI usage](#cli-usage)
   - [Test](#test)
   - [Benchmark](#benchmark)
@@ -805,6 +809,8 @@ FeaturevisorModule myCustomModule = new FeaturevisorModule("my-custom-module")
     });
 ```
 
+The API `setup` receives also reads a datafile's sections, the top level keys besides Featurevisor's own whose values are objects, such as `schemas`. `getEntry(section, key)` returns an entry as stored, so treat it as read only, and `getEntryKeys(section)` lists a section's keys. `matchConditions(conditions, context, options)` answers a package's own conditions with the instance's engine, segments and feature leaves included, and `MatchConditionsOptions.reader` answers leaves only the package knows, such as `input`. This is how the [schemas](#schemas) artifact reads its schemas.
+
 ### Registering modules
 
 Register modules when you create the instance:
@@ -952,6 +958,90 @@ An invalid initial datafile in an owned instance fails `setProviderAndWait` with
 Composed values map to `TARGETING_MATCH` without additional JSON decoding. Unmet root conditions map to `DISABLED`. Ordinary null values retain the provider default policy.
 
 See the [OpenFeature provider guide](https://featurevisor.com/docs/sdks/openfeature/) for resolution reasons, errors, metadata, tracking, lifecycle, and providers for other languages.
+
+## Schemas
+
+Schemas validate data against the [schemas](https://featurevisor.com/docs/schemas/) a datafile carries, such as a sign up form's request, with the same rules, messages and conditions as `@featurevisor/schemas` in JavaScript. They are published as a separate artifact, with the same version as the Featurevisor Java SDK:
+
+```xml
+<dependency>
+  <groupId>com.featurevisor</groupId>
+  <artifactId>featurevisor-schemas</artifactId>
+  <version>5.0.0</version>
+</dependency>
+```
+
+Create one `Schemas` instance per Featurevisor instance, and validate by a schema's key:
+
+```java
+import com.featurevisor.schemas.Schemas;
+import com.featurevisor.schemas.SchemaIssue;
+import com.featurevisor.schemas.ValidationResult;
+
+Schemas schemas = Schemas.create(f);
+
+ValidationResult result = schemas.validate("signUp", request);
+
+if (!result.isValid()) {
+    for (SchemaIssue issue : result.getIssues()) {
+        System.out.println(issue.getField() + ": " + issue.getMessage());
+    }
+}
+```
+
+A value can be maps, lists, strings, numbers, booleans and `null`, a Jackson `JsonNode`, or any object Jackson can convert, such as a request class with getters. `parse` returns the value when it passes and throws a `SchemaValidationException` with the issues when it does not. `flatten()` on a result or an exception groups the messages by field name, such as `displayName` or `items.0.name`, for an error response.
+
+Every call reads the current datafile, so a new datafile takes effect at the next validation. A context passed to `validate` is merged over the instance's, for rules that change by segment.
+
+### Handles
+
+`schemas.get(key)` returns a schema's handle, and `at(path)` a field's, such as `address.city` or `items[].name`. A handle describes what its rules imply for rendering a form:
+
+```java
+SchemaHandle signUp = schemas.get("signUp");
+
+signUp.getFieldKeys();                      // [accountType, displayName, taxId], in the schema's order
+signUp.at("displayName").getConstraints();  // required, minLength and maxLength
+signUp.at("accountType").getOptions();      // personal and business, with their titles
+signUp.at("accountType").getKind();         // FieldKind.SELECT
+```
+
+`getConstraints().toAttributes()` gives them as HTML attributes, such as `required` and `maxlength`. `withInput(values)` returns the same handle for the values a form has so far, so its members describe the rules every matching mutation sets, such as a VAT number that becomes required for a business account.
+
+### Messages
+
+Issues are worded by the form's messages, then the schema's, then the application's, then a default in English:
+
+```java
+Schemas schemas = Schemas.create(f, new SchemasOptions()
+    .message("required", "{title} is required")
+    .translator((issue, info) -> translations.get(issue.getCode())));
+```
+
+A translator returning `null` keeps the chosen message.
+
+### Checks in code
+
+Refinements check what rules cannot express, and option sources check a value against choices from the application. Both run after the rules, only where the rules found nothing:
+
+```java
+SchemaHandle signUp = schemas.get("signUp", new HandleOptions()
+    .refine(
+        Refinement.of("passwordsMatch", "confirmPassword",
+            (value, info) -> value.equals(info.read("password")))
+            .reads("password")
+            .message("Passwords must match"),
+        Refinement.async("usernameFree", "username",
+            (value, info) -> users.isFreeAsync((String) value)))
+    .optionSource(
+        OptionSource.of("cities", "city")
+            .search((query, info) -> cities.search(query))
+            .lookup((value, info) -> cities.find((String) value))));
+```
+
+`validate` waits for checks that answer later, and `validateAsync` returns a `CompletableFuture` instead. A lookup that finds nothing reports `enum`, and a check that throws reports `refineError`. `search(query)` on the field's handle returns the source's suggestions.
+
+Handles are safe to share between threads. `close()` on the instance stops its subscriptions and removes its module from the Featurevisor instance.
 
 ## CLI usage
 

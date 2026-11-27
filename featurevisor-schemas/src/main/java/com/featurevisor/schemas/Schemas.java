@@ -1,0 +1,115 @@
+package com.featurevisor.schemas;
+
+import com.featurevisor.sdk.Featurevisor;
+import com.featurevisor.sdk.FeaturevisorEventName;
+import com.featurevisor.sdk.FeaturevisorUnsubscribe;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * Validates data against the schemas a Featurevisor instance's datafile
+ * carries. It holds no copy of them: every handle reads the current datafile
+ * when it is used, so a new datafile takes effect at the next validation.
+ *
+ * <pre>{@code
+ * Schemas schemas = Schemas.create(f);
+ * ValidationResult result = schemas.validate("signUp", request);
+ * if (!result.isValid()) return badRequest(result.flatten());
+ * }</pre>
+ */
+public final class Schemas implements AutoCloseable {
+    /** The first featurevisor-java release whose modules can read datafile sections, which this package needs. */
+    static final String FIRST_RELEASE = "5.1.0";
+
+    private final Store store;
+    private final SchemaHandle.Context context;
+    private final Map<String, SchemaHandle> handles = new ConcurrentHashMap<>();
+    private final Set<FeaturevisorUnsubscribe> listeners = ConcurrentHashMap.newKeySet();
+
+    private Schemas(Featurevisor f, SchemasOptions options) {
+        this.store = new Store(f);
+        this.context = new SchemaHandle.Context(store, options == null ? new SchemasOptions() : options, this);
+    }
+
+    /** Schemas for the instance {@code Featurevisor.createFeaturevisor} returns. Pass a child's context to validate instead of a child. */
+    public static Schemas create(Featurevisor f) {
+        return new Schemas(f, null);
+    }
+
+    public static Schemas create(Featurevisor f, SchemasOptions options) {
+        return new Schemas(f, options);
+    }
+
+    /** A schema's handle, the same one for the same key. */
+    public SchemaHandle get(String key) {
+        SchemaHandle handle = handles.get(key);
+        if (handle == null) {
+            handle = new SchemaHandle(context, key, null);
+            SchemaHandle existing = handles.putIfAbsent(key, handle);
+            if (existing != null) handle = existing;
+        }
+        return handle;
+    }
+
+    /** A schema's handle with a form's messages, refinements and option sources. */
+    public SchemaHandle get(String key, HandleOptions options) {
+        return options == null ? get(key) : new SchemaHandle(context, key, options);
+    }
+
+    public ValidationResult validate(String key, Object value) {
+        return get(key).validate(value);
+    }
+
+    public ValidationResult validate(String key, Object value, Map<String, Object> context) {
+        return get(key).validate(value, context);
+    }
+
+    public boolean isValid(String key, Object value) {
+        return get(key).isValid(value);
+    }
+
+    public boolean isValid(String key, Object value, Map<String, Object> context) {
+        return get(key).isValid(value, context);
+    }
+
+    /** The value, or a {@link SchemaValidationException} with the issues found. */
+    public Object parse(String key, Object value) {
+        return get(key).parse(value);
+    }
+
+    public Object parse(String key, Object value, Map<String, Object> context) {
+        return get(key).parse(value, context);
+    }
+
+    /** The keys of the schemas the datafile carries. */
+    public List<String> getKeys() {
+        return store.keys();
+    }
+
+    /** Whether the datafile carries a schema. */
+    public boolean has(String key) {
+        return store.entry(key) != null;
+    }
+
+    /** Calls back on every datafile the SDK instance accepts, until closed. */
+    FeaturevisorUnsubscribe listen(Runnable callback) {
+        FeaturevisorUnsubscribe[] stop = new FeaturevisorUnsubscribe[1];
+        FeaturevisorUnsubscribe subscription = store.f.on(FeaturevisorEventName.DATAFILE_SET, details -> callback.run());
+        stop[0] = () -> {
+            listeners.remove(stop[0]);
+            subscription.unsubscribe();
+        };
+        listeners.add(stop[0]);
+        return stop[0];
+    }
+
+    /** Stops every subscription and removes the module from the SDK instance. */
+    @Override
+    public void close() {
+        for (FeaturevisorUnsubscribe stop : listeners.toArray(new FeaturevisorUnsubscribe[0])) stop.unsubscribe();
+        listeners.clear();
+        store.close();
+    }
+}

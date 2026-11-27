@@ -470,6 +470,16 @@ public class Conditions {
         return contextDate.isAfter(conditionDate);
     }
 
+    /**
+     * A portable timestamp, as {@code before}, {@code after} and a schema's
+     * {@code format: date-time} read it, to the millisecond, or null for any other
+     * value: years 0001 to 9999, offsets up to 14 hours, and fractions up to nine
+     * digits.
+     */
+    public static Instant getPortableTimestamp(Object value) {
+        return parseDate(value);
+    }
+
     private static Instant parseDate(Object value) {
         try {
             return parsePortableDate(value);

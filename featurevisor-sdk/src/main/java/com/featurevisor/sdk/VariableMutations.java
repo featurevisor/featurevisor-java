@@ -6,13 +6,33 @@ import java.util.List;
 import java.util.Map;
 
 /** Immutable interpreter for compiled variable override operations. */
-final class VariableMutations {
+public final class VariableMutations {
+    private static final com.fasterxml.jackson.databind.ObjectMapper JSON = new com.fasterxml.jackson.databind.ObjectMapper();
+
     private static final List<String> OPERATIONS = List.of(
         "set", "append", "prepend", "appendUnique", "removeValue", "before", "after", "remove"
     );
     private static final List<String> DANGEROUS_KEYS = List.of("__proto__", "prototype", "constructor");
 
     private VariableMutations() {}
+
+    /**
+     * Applies compiled operations, such as a schema mutation's, to a copy of a
+     * value made of maps, lists and primitives, which is left unchanged. Each
+     * operation is a {@link VariableMutationOperation} or a map as a datafile
+     * holds it. Throws {@link IllegalArgumentException} for an operation the
+     * interpreter refuses, such as an unknown {@code op} or an unsafe key.
+     */
+    public static Object applyVariableOperations(Object value, List<?> operations) {
+        if (operations == null) throw new IllegalArgumentException("Invalid variable mutation operations");
+        List<VariableMutationOperation> typed = new ArrayList<>(operations.size());
+        for (Object operation : operations) {
+            if (operation instanceof VariableMutationOperation) typed.add((VariableMutationOperation) operation);
+            else if (operation instanceof Map) typed.add(JSON.convertValue(operation, VariableMutationOperation.class));
+            else throw new IllegalArgumentException("Invalid variable mutation operation");
+        }
+        return apply(value, typed);
+    }
 
     static Object apply(Object value, List<VariableMutationOperation> operations) {
         if (operations == null) throw new IllegalArgumentException("Invalid variable mutation operations");

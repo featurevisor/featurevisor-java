@@ -311,7 +311,60 @@ public class Featurevisor {
             public void reportDiagnostic(FeaturevisorDiagnostic diagnostic) {
                 Featurevisor.this.reportDiagnostic(diagnostic, module);
             }
+
+            @Override
+            public Object getEntry(String section, String key) {
+                Map<String, Object> entries = Featurevisor.this.evaluationData.getSection(section);
+                return entries != null && key != null ? entries.get(key) : null;
+            }
+
+            @Override
+            public List<String> getEntryKeys(String section) {
+                Map<String, Object> entries = Featurevisor.this.evaluationData.getSection(section);
+                return entries != null ? new ArrayList<>(entries.keySet()) : new ArrayList<>();
+            }
+
+            @Override
+            public boolean matchConditions(Object conditions, Map<String, Object> context, MatchConditionsOptions options) {
+                return Featurevisor.this.matchConditions(conditions, context, options, module);
+            }
         };
+    }
+
+    /** A package's conditions, answered in one dependency session of their own. */
+    private boolean matchConditions(Object conditions, Map<String, Object> context,
+            MatchConditionsOptions options, FeaturevisorModule module) {
+        if (options == null) options = new MatchConditionsOptions();
+        String type = options.getType() != null ? options.getType()
+            : module != null && module.getName() != null ? module.getName() : "package";
+        EvaluateOptions evaluateOptions = getEvaluationDependencies(context, null);
+        if (!options.getReaders().isEmpty()) evaluateOptions.readers(options.getReaders());
+        EvaluationSession session = evaluateOptions.getSession();
+        // A session opens for this call, so feature and variable leaves read as dependencies of the entry.
+        boolean ownsRoot = session.beginRoot(DependencyOf.ofEntry(type, options.getKey()));
+        session.retainCallbackOptions(evaluateOptions);
+        try {
+            Object parsed = conditions instanceof String && Normalize.stringified((String) conditions)
+                ? evaluateOptions.getInstanceEvaluationDataProvider().parseConditionsIfStringified(conditions)
+                : conditions;
+            boolean matched = Evaluate.conditionsAreMatched(parsed, evaluateOptions);
+            session.throwIfFatal();
+            return matched;
+        } catch (RuntimeException | StackOverflowError error) {
+            Map<String, Object> details = new HashMap<>();
+            details.put("type", type);
+            details.put("key", options.getKey());
+            reportDiagnostic(new FeaturevisorDiagnostic()
+                .level(FeaturevisorLogLevel.ERROR)
+                .code("evaluation_error")
+                .message("matchConditions failed")
+                .details(details)
+                .originalError(error),
+                module);
+            return false;
+        } finally {
+            if (ownsRoot) session.endRoot();
+        }
     }
 
     private void clearModuleDiagnosticSubscriptions(FeaturevisorModule module) {
@@ -539,6 +592,22 @@ public class Featurevisor {
         if (previous.getVariables() != null) { variables.putAll(previous.getVariables()); }
         if (incoming.getVariables() != null) { variables.putAll(incoming.getVariables()); }
         merged.setVariables(variables);
+
+        // Sections merge by entry, as segments do. A top level value that is not an
+        // object is carried and replaced whole.
+        Map<String, Object> others = new java.util.LinkedHashMap<>(previous.getOthers());
+        for (Map.Entry<String, Object> entry : incoming.getOthers().entrySet()) {
+            Map<String, Object> current = DatafileContent.asSection(others.get(entry.getKey()));
+            Map<String, Object> next = DatafileContent.asSection(entry.getValue());
+            if (current != null && next != null) {
+                Map<String, Object> section = new java.util.LinkedHashMap<>(current);
+                section.putAll(next);
+                others.put(entry.getKey(), section);
+            } else {
+                others.put(entry.getKey(), entry.getValue());
+            }
+        }
+        merged.replaceOthers(others);
 
         return merged;
     }

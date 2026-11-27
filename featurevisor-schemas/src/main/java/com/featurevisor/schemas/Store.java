@@ -1,0 +1,335 @@
+package com.featurevisor.schemas;
+
+import com.featurevisor.sdk.ConditionReader;
+import com.featurevisor.sdk.Featurevisor;
+import com.featurevisor.sdk.FeaturevisorDiagnostic;
+import com.featurevisor.sdk.FeaturevisorEventName;
+import com.featurevisor.sdk.FeaturevisorLogLevel;
+import com.featurevisor.sdk.FeaturevisorModule;
+import com.featurevisor.sdk.FeaturevisorModuleApi;
+import com.featurevisor.sdk.FeaturevisorUnsubscribe;
+import com.featurevisor.sdk.MatchConditionsOptions;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiFunction;
+import java.util.function.Supplier;
+
+/**
+ * What a {@link Schemas} instance reads through its SDK instance: the module
+ * API, and schemas compiled by the entry the datafile holds, so a datafile that
+ * changes one compiles it again and references resolve at call time.
+ */
+final class Store implements Resolver {
+    static final String SECTION = "schemas";
+
+    final Featurevisor f;
+    final FeaturevisorModuleApi api;
+    private final Runnable removeModule;
+    private FeaturevisorUnsubscribe stopListening;
+
+    private static final class Compiled {
+        final Object entry;
+        final Validator validate;
+
+        Compiled(Object entry, Validator validate) {
+            this.entry = entry;
+            this.validate = validate;
+        }
+    }
+
+    /** A key that compares by identity, for caches of the datafile's own nodes. */
+    private static final class Identity {
+        final Object value;
+
+        Identity(Object value) { this.value = value; }
+
+        @Override public boolean equals(Object other) { return other instanceof Identity && ((Identity) other).value == value; }
+        @Override public int hashCode() { return System.identityHashCode(value); }
+    }
+
+    private final Map<String, Compiled> compiled = new ConcurrentHashMap<>();
+    private volatile Map<Identity, Map<String, Map<String, Object>>> mutated = new ConcurrentHashMap<>();
+    private volatile Map<Identity, Validator> nodes = new ConcurrentHashMap<>();
+    private final Set<String> reported = ConcurrentHashMap.newKeySet();
+    private final Set<String> reportedPatterns = ConcurrentHashMap.newKeySet();
+    private final Set<String> reportedDepths = ConcurrentHashMap.newKeySet();
+
+    /** SDK instances whose schemas module holds the package's name, which only one module on an instance can. */
+    private static final Map<Featurevisor, Boolean> NAMED = Collections.synchronizedMap(new WeakHashMap<>());
+    private static final String NAME = "@featurevisor/schemas";
+
+    private final boolean named;
+
+    Store(Featurevisor f) {
+        if (f == null) throw new IllegalArgumentException("Schemas need a Featurevisor instance");
+        this.f = f;
+        AtomicReference<FeaturevisorModuleApi> captured = new AtomicReference<>();
+        boolean takesName = NAMED.putIfAbsent(f, Boolean.TRUE) == null;
+        // A module without evaluation hooks costs evaluations nothing.
+        Runnable remove = f.addModule(new FeaturevisorModule(takesName ? NAME : null).setup(captured::set));
+        if (remove == null && takesName) {
+            // A module of the same name was added by hand.
+            NAMED.remove(f);
+            takesName = false;
+            remove = f.addModule(new FeaturevisorModule(null).setup(captured::set));
+        }
+        this.named = takesName;
+        this.removeModule = remove != null ? remove : () -> {};
+        FeaturevisorModuleApi moduleApi = captured.get();
+        if (moduleApi == null || !readsSections(moduleApi)) {
+            close(false);
+            throw new IllegalStateException(
+                "featurevisor-schemas needs a featurevisor-java whose modules can read datafile sections, "
+                    + Schemas.FIRST_RELEASE + " or later.");
+        }
+        this.api = moduleApi;
+        // Caches keyed by the datafile's nodes start afresh with every datafile, whose
+        // entries are new objects even when their hashes stay, so they never outgrow one.
+        this.stopListening = f.on(FeaturevisorEventName.DATAFILE_SET, details -> {
+            mutated = new ConcurrentHashMap<>();
+            nodes = new ConcurrentHashMap<>();
+        });
+    }
+
+    private static boolean readsSections(FeaturevisorModuleApi api) {
+        try {
+            api.getEntryKeys(SECTION);
+            return true;
+        } catch (UnsupportedOperationException old) {
+            return false;
+        }
+    }
+
+    void close() {
+        close(true);
+    }
+
+    private void close(boolean listening) {
+        if (listening) stopListening.unsubscribe();
+        removeModule.run();
+        if (named) NAMED.remove(f);
+    }
+
+    /** The entry as the datafile holds it, or null. */
+    Map<String, Object> entry(String key) {
+        return Json.map(api.getEntry(SECTION, key));
+    }
+
+    List<String> keys() {
+        return Collections.unmodifiableList(new ArrayList<>(api.getEntryKeys(SECTION)));
+    }
+
+    /** What changes when the schema does, through the schemas it references too, since its hash covers them. */
+    Object version(String key) {
+        Map<String, Object> node = entry(key);
+        if (node == null) return null;
+        Object hash = node.get("hash");
+        return hash != null ? hash : node;
+    }
+
+    @Override
+    public Map<String, Object> node(String key) {
+        return entry(key);
+    }
+
+    /**
+     * The schema's node and validator, compiled once per entry. Compiling reads only the nodes
+     * of the schemas it references, so a schema that references itself compiles.
+     */
+    @Override
+    public Resolved resolve(String key) {
+        Map<String, Object> node = entry(key);
+        if (node == null) return null;
+        Compiled cached = compiled.get(key);
+        if (cached != null && cached.entry == node) return new Resolved(node, cached.validate);
+        Validator validate = Engine.compileNode(node, this);
+        compiled.put(key, new Compiled(node, validate));
+        return new Resolved(node, validate);
+    }
+
+    /** A node's validator, kept per node, since a view's nodes are the same object for the same mutations. */
+    Validator compile(Object node) {
+        if (!(node instanceof Map)) return Engine.compileNode(node, this);
+        Identity key = new Identity(node);
+        Map<Identity, Validator> current = nodes;
+        Validator validate = current.get(key);
+        if (validate == null) {
+            validate = Engine.compileNode(node, this);
+            current.putIfAbsent(key, validate);
+        }
+        return validate;
+    }
+
+    @Override
+    public boolean match(Object conditions, Map<String, Object> context, ConditionReader input, String schema) {
+        // Conditions read through the SDK, so a segment means in a schema what it means in a flag.
+        return api.matchConditions(conditions, context,
+            new MatchConditionsOptions().type("schema").key(schema).reader("input", input));
+    }
+
+    @Override
+    public Map<String, Object> mutated(Map<String, Object> node, String id, Supplier<Map<String, Object>> make) {
+        Map<Identity, Map<String, Map<String, Object>>> current = mutated;
+        Identity key = new Identity(node);
+        Map<String, Map<String, Object>> byId = current.get(key);
+        if (byId == null) {
+            current.putIfAbsent(key, new ConcurrentHashMap<>());
+            byId = current.get(key);
+        }
+        Map<String, Object> rules = byId.get(id);
+        if (rules == null) {
+            rules = make.get();
+            Map<String, Object> existing = byId.putIfAbsent(id, rules);
+            if (existing != null) rules = existing;
+        }
+        return rules;
+    }
+
+    @Override
+    public void unsupportedPattern(String pattern) {
+        if (!reportedPatterns.add(pattern)) return;
+        api.reportDiagnostic(new FeaturevisorDiagnostic()
+            .level(FeaturevisorLogLevel.ERROR)
+            .code("schema_pattern_unsupported")
+            .message("Pattern " + Json.stringify(pattern) + " does not compile in Java, so it fails every value.")
+            .details(Map.of("pattern", pattern)));
+    }
+
+    @Override
+    public void referenceTooDeep(String schema) {
+        if (!reportedDepths.add(schema)) return;
+        api.reportDiagnostic(new FeaturevisorDiagnostic()
+            .level(FeaturevisorLogLevel.ERROR)
+            .code("schema_reference_depth")
+            .message("Schema " + Json.stringify(schema) + " follows references more than "
+                + Engine.MAX_REFERENCE_DEPTH + " deep, so it fails the value. A schema that references itself"
+                + " must read deeper into the value each time.")
+            .details(Map.of("schemaKey", schema)));
+    }
+
+    /** Reports {@code schema_not_found} once per key. */
+    void reportMissing(String key) {
+        if (!reported.add(key)) return;
+        api.reportDiagnostic(new FeaturevisorDiagnostic()
+            .level(FeaturevisorLogLevel.WARN)
+            .code("schema_not_found")
+            .message("Schema \"" + key + "\" is not in the datafile. Check that a target delivers it.")
+            .details(Map.of("schemaKey", key)));
+    }
+
+    /** A field inside a schema: its node, and the message path and messages around it. */
+    static final class Location {
+        final Object node;
+        final List<String> mpath;
+        /** Schema messages of the nodes on the way, not the field's own, which validating it adds. */
+        final List<Messages.Scope> scopes;
+        /** The field's value in a view's values. */
+        final Object value;
+        /** Whether the object the field sits in requires it, after that object's mutations in a view. */
+        final boolean required;
+
+        Location(Object node, List<String> mpath, List<Messages.Scope> scopes, Object value, boolean required) {
+            this.node = node;
+            this.mpath = mpath;
+            this.scopes = scopes;
+            this.value = value;
+            this.required = required;
+        }
+    }
+
+    /** How a view walks: its values, from which step they apply, and what applies a node's matching mutations. */
+    static final class Walk {
+        final Object value;
+        final int from;
+        final BiFunction<Object, Object, Object> adjust;
+
+        Walk(Object value, int from, BiFunction<Object, Object, Object> adjust) {
+            this.value = value;
+            this.from = from;
+            this.adjust = adjust;
+        }
+    }
+
+    /**
+     * Follows a path from a node, through references, {@code properties}, array
+     * items and the values an open object allows. It stops at {@code oneOf}, and
+     * gives null for a path the schema does not describe. In a view, each node on
+     * the way, and each schema it references, has its matching mutations applied
+     * for the value there.
+     */
+    static Location locate(Resolver resolve, Object root, List<Paths.Step> steps, List<String> startMpath,
+            List<Messages.Scope> startScopes, Walk walk) {
+        Object node = root;
+        Object value = walk != null ? walk.value : null;
+        boolean required = false;
+        List<String> mpath = new ArrayList<>(startMpath);
+        List<Messages.Scope> scopes = new ArrayList<>(startScopes);
+
+        for (int index = 0; index < steps.size(); index++) {
+            Paths.Step step = steps.get(index);
+            BiFunction<Object, Object, Object> adjust = walk != null && index >= walk.from ? walk.adjust : null;
+            // The node's messages, then those of each schema it references, at the same depth.
+            List<String> seen = new ArrayList<>();
+            Object resolved = adjust != null ? adjust.apply(node, value) : node;
+            Map<String, Object> current;
+            while (true) {
+                current = Json.map(resolved);
+                if (current == null) return null;
+                Map<String, Object> messages = Json.map(current.get("messages"));
+                if (messages != null) scopes.add(new Messages.Scope(messages, mpath.size()));
+                String key = Json.string(current.get("schema"));
+                if (key == null) break;
+                if (seen.contains(key)) return null;
+                seen.add(key);
+                Object targetNode = resolve.node(key);
+                resolved = adjust != null ? adjust.apply(targetNode, value) : targetNode;
+            }
+            if (current.get("oneOf") instanceof List) return null;
+            boolean inView = walk != null && index >= walk.from;
+
+            if (step.kind == Paths.Kind.KEY) {
+                Map<String, Object> properties = Json.map(current.get("properties"));
+                required = false;
+                if (properties != null && properties.containsKey(step.key)) {
+                    node = properties.get(step.key);
+                    mpath.add(step.key);
+                    required = current.get("required") instanceof List && ((List<?>) current.get("required")).contains(step.key);
+                } else if (current.get("additionalProperties") instanceof Map) {
+                    node = current.get("additionalProperties");
+                    mpath.add("*");
+                } else {
+                    return null;
+                }
+                if (inView) value = Json.get(value, step.key);
+                continue;
+            }
+
+            required = false;
+            if (step.kind == Paths.Kind.VALUES) {
+                if (!(current.get("additionalProperties") instanceof Map)) return null;
+                node = current.get("additionalProperties");
+                mpath.add("*");
+                // `*` names no one value.
+                if (inView) value = null;
+                continue;
+            }
+
+            // An index or `[]`: every item of an array is described alike.
+            if (!"array".equals(current.get("type"))) return null;
+            node = current.containsKey("items") ? current.get("items") : Map.of("type", "string");
+            mpath.add("[]");
+            if (inView) {
+                List<?> list = Json.list(value);
+                value = step.kind == Paths.Kind.INDEX && list != null && step.index < list.size() ? list.get(step.index) : null;
+            }
+        }
+
+        return new Location(node, mpath, scopes, value, required);
+    }
+}

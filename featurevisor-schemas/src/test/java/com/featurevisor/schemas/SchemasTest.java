@@ -1,0 +1,311 @@
+package com.featurevisor.schemas;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.featurevisor.sdk.Featurevisor;
+import com.featurevisor.sdk.FeaturevisorLogLevel;
+import com.featurevisor.sdk.FeaturevisorUnsubscribe;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.Test;
+
+class SchemasTest {
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    private static final String SCHEMAS = "{"
+        + "\"signUp\":{\"hash\":\"s1\",\"type\":\"object\","
+        + "  \"properties\":{"
+        + "    \"username\":{\"type\":\"string\",\"minLength\":3,\"annotations\":{\"title\":\"Username\"}},"
+        + "    \"password\":{\"type\":\"string\",\"minLength\":8},"
+        + "    \"confirm\":{\"type\":\"string\"},"
+        + "    \"city\":{\"type\":\"string\"},"
+        + "    \"country\":{\"type\":\"string\",\"enum\":[\"nl\",\"de\"]},"
+        + "    \"code\":{\"type\":\"string\",\"pattern\":\"^[A-Z]{2}$\"},"
+        + "    \"tags\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}"
+        + "  },"
+        + "  \"required\":[\"username\",\"password\"]},"
+        + "\"spaced\":{\"hash\":\"p1\",\"type\":\"string\",\"pattern\":\"^a\\\\sb$\"},"
+        + "\"braces\":{\"hash\":\"b1\",\"type\":\"string\",\"pattern\":\"^a{$\"},"
+        + "\"dots\":{\"hash\":\"d1\",\"type\":\"string\",\"pattern\":\"^a.b$\"},"
+        + "\"broken\":{\"hash\":\"x1\",\"type\":\"string\",\"pattern\":\"(\"}"
+        + "}";
+
+    private static String datafile(String revision, String schemas) {
+        return "{\"schemaVersion\":\"4\",\"revision\":\"" + revision + "\",\"segments\":{},\"features\":{},\"variables\":{},\"schemas\":" + schemas + "}";
+    }
+
+    private final List<String> diagnostics = Collections.synchronizedList(new ArrayList<>());
+
+    private Featurevisor instance() {
+        return Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
+            .datafileString(datafile("1", SCHEMAS))
+            .logLevel(FeaturevisorLogLevel.WARN)
+            .onDiagnostic(diagnostic -> diagnostics.add(diagnostic.getCode())));
+    }
+
+    private static Map<String, Object> valid() {
+        return Map.of("username", "ada", "password", "long enough", "confirm", "long enough");
+    }
+
+    public static final class Request {
+        private final String username;
+        private final String password;
+
+        Request(String username, String password) {
+            this.username = username;
+            this.password = password;
+        }
+
+        public String getUsername() { return username; }
+        public String getPassword() { return password; }
+    }
+
+    @Test
+    void validatesMapsJsonNodesAndObjectsJacksonCanConvert() {
+        Schemas schemas = Schemas.create(instance());
+        assertTrue(schemas.validate("signUp", valid()).isValid());
+        assertTrue(schemas.isValid("signUp", JSON.valueToTree(valid())));
+        ValidationResult result = schemas.validate("signUp", new Request("ad", "short"));
+        assertEquals(List.of("minLength", "minLength"), codes(result));
+        assertEquals(List.of(List.of("username"), List.of("password")), paths(result));
+        // A list can be an array or a collection too.
+        assertTrue(schemas.isValid("signUp", Map.of("username", "ada", "password", "long enough", "tags", new String[] { "a" })));
+        assertTrue(schemas.isValid("signUp", Map.of("username", "ada", "password", "long enough", "tags", new LinkedHashSet<>(List.of("a")))));
+        assertEquals("number", schemas.validate("signUp", Map.of("username", 5, "password", "long enough")).getIssues().get(0).getParams().get("received"));
+    }
+
+    @Test
+    void parseThrowsWithTheIssuesAndFlattensThem() {
+        Schemas schemas = Schemas.create(instance());
+        Map<String, Object> value = valid();
+        assertSame(value, schemas.parse("signUp", value));
+        SchemaValidationException error = assertThrows(SchemaValidationException.class,
+            () -> schemas.parse("signUp", Map.of("password", "x")));
+        assertEquals("signUp", error.getSchema());
+        assertEquals("signUp: 2 issues. Value at \"username\" is required.", error.getMessage());
+        assertEquals(List.of("Value at \"username\" is required."), error.flatten().getFieldErrors().get("username"));
+        assertEquals(List.of("Value at \"password\" must be at least 8 characters long (got 1)."),
+            error.flatten().getFieldErrors().get("password"));
+    }
+
+    @Test
+    void wordsIssuesFromTheFormTheApplicationAndTheTranslator() {
+        SchemasOptions options = new SchemasOptions()
+            .message("required", "{title} is needed")
+            .message("minLength", (params, info) -> "At least " + params.get("minLength"));
+        Schemas schemas = Schemas.create(instance(), options);
+        ValidationResult result = schemas.validate("signUp", Map.of("password", "x"));
+        assertEquals(List.of("Username is needed", "At least 8"), messages(result));
+
+        HandleOptions form = new HandleOptions().message("password", "minLength", "Use {minLength} characters or more");
+        assertEquals(List.of("Username is needed", "Use 8 characters or more"),
+            messages(schemas.get("signUp", form).validate(Map.of("password", "x"))));
+
+        Schemas translated = Schemas.create(instance(), new SchemasOptions()
+            .translator((issue, info) -> issue.getCode().equals("required") ? "Vereist" : null));
+        assertEquals("Vereist", translated.validate("signUp", Map.of("password", "long enough")).getIssues().get(0).getMessage());
+    }
+
+    @Test
+    void refinementsRunAfterTheRulesWhereTheyFoundNothing() {
+        Refinement match = Refinement.of("passwordsMatch", "confirm", (value, info) -> value.equals(info.read("password")))
+            .reads("password").message("Passwords must match");
+        Refinement taken = Refinement.async("usernameFree", "username",
+            (value, info) -> CompletableFuture.supplyAsync(() -> !"taken".equals(value)));
+        Refinement broken = Refinement.of("broken", "city", (value, info) -> { throw new IllegalStateException("down"); });
+        SchemaHandle signUp = Schemas.create(instance()).get("signUp", new HandleOptions().refine(match, taken, broken));
+        assertTrue(signUp.hasChecks());
+
+        assertTrue(signUp.validate(valid()).isValid());
+        Map<String, Object> wrong = Map.of("username", "taken", "password", "long enough", "confirm", "other", "city", "Utrecht");
+        ValidationResult result = signUp.validateAsync(wrong).join();
+        assertEquals(List.of("refine", "refine", "refineError"), codes(result));
+        assertEquals("Passwords must match", result.getIssues().get(0).getMessage());
+        assertEquals(Map.of("refine", "usernameFree", "title", "Username"), result.getIssues().get(1).getParams());
+        assertEquals("Value at \"city\" could not be checked.", result.getIssues().get(2).getMessage());
+
+        // A rule's issue at the field, or in a field a check reads, holds the check back.
+        ValidationResult held = signUp.validate(Map.of("username", "ab", "password", "short", "confirm", "other"));
+        assertEquals(List.of("minLength", "minLength"), codes(held));
+        // The rules alone never wait.
+        assertTrue(signUp.validateRules(Map.of("username", "taken", "password", "long enough")).isValid());
+    }
+
+    @Test
+    void optionSourcesLookUpValuesAndSuggestChoices() {
+        Map<String, String> cities = Map.of("utrecht", "Utrecht", "rotterdam", "Rotterdam", "amsterdam", "Amsterdam");
+        OptionSource source = OptionSource.of("cities", "city")
+            .search((query, info) -> {
+                List<Object> found = new ArrayList<>();
+                cities.forEach((value, title) -> {
+                    if (title.toLowerCase().startsWith(query.toLowerCase())) found.add(Map.of("value", value, "title", title));
+                });
+                return found;
+            })
+            .lookup((value, info) -> cities.containsKey(value) ? Map.of("title", cities.get(value)) : null);
+        SchemaHandle signUp = Schemas.create(instance()).get("signUp", new HandleOptions().optionSource(source));
+        SchemaHandle city = signUp.at("city");
+
+        assertTrue(city.canSearch());
+        assertFalse(signUp.at("username").canSearch());
+        List<SchemaOption> suggestions = city.search("ut").join();
+        assertEquals(1, suggestions.size());
+        assertEquals("utrecht", suggestions.get(0).getValue());
+        assertEquals("Utrecht", suggestions.get(0).getTitle());
+        assertEquals("Rotterdam", city.lookup("rotterdam").join().getTitle());
+        assertNull(city.lookup("amstelveen").join());
+        // The schema's own choices come first.
+        assertEquals("nl", signUp.at("country").lookup("nl").join().getValue());
+
+        Map<String, Object> value = Map.of("username", "ada", "password", "long enough", "city", "amstelveen");
+        ValidationResult result = signUp.validate(value);
+        assertEquals(List.of("enum"), codes(result));
+        assertEquals(Map.of("optionSource", "cities"), result.getIssues().get(0).getParams());
+        assertEquals("Value at \"city\" is not one of its choices.", result.getIssues().get(0).getMessage());
+
+        SchemaHandle async = Schemas.create(instance()).get("signUp", new HandleOptions().optionSource(
+            OptionSource.of("cities", "city").lookupAsync((found, info) -> CompletableFuture.completedFuture(Optional.empty()))));
+        assertEquals(List.of("enum"), codes(async.validate(value)));
+    }
+
+    @Test
+    void patternsMeanWhatTheyMeanInJavaScript() {
+        Schemas schemas = Schemas.create(instance());
+        // A dollar sign is the end of the value, never a final line break.
+        assertTrue(schemas.isValid("signUp", Map.of("username", "ada", "password", "long enough", "code", "DE")));
+        assertFalse(schemas.isValid("signUp", Map.of("username", "ada", "password", "long enough", "code", "DE\n")));
+        // A whitespace class takes JavaScript's whitespace, such as a no break space.
+        assertTrue(schemas.isValid("spaced", "a b"));
+        assertTrue(schemas.isValid("spaced", "a﻿b"));
+        // A brace that starts no quantifier is a brace.
+        assertTrue(schemas.isValid("braces", "a{"));
+        // A dot takes U+0085, as JavaScript's does, and no line break.
+        assertTrue(schemas.isValid("dots", "a\u0085b"));
+        assertFalse(schemas.isValid("dots", "a\nb"));
+        // A pattern Java cannot compile fails every value, and says so once.
+        assertEquals(List.of("pattern"), codes(schemas.validate("broken", "x")));
+        schemas.validate("broken", "y");
+        assertEquals(1, Collections.frequency(diagnostics, "schema_pattern_unsupported"));
+    }
+
+    @Test
+    void aMissingSchemaOrFieldIsAnIssueReportedOnce() {
+        Schemas schemas = Schemas.create(instance());
+        ValidationResult missing = schemas.validate("nothing", Map.of());
+        assertEquals(List.of("schemaNotFound"), codes(missing));
+        assertEquals("Schema \"nothing\" was not found.", missing.getIssues().get(0).getMessage());
+        schemas.validate("nothing", Map.of());
+        assertEquals(1, Collections.frequency(diagnostics, "schema_not_found"));
+        assertEquals(Map.of("schema", "signUp", "field", "address.city"),
+            schemas.get("signUp").at("address.city").validate("x").getIssues().get(0).getParams());
+        assertEquals(List.of("signUp", "spaced", "braces", "dots", "broken"), schemas.getKeys());
+        assertTrue(schemas.has("signUp"));
+        assertFalse(schemas.has("nothing"));
+    }
+
+    @Test
+    void handlesReadTheCurrentDatafileAndTellWhenTheirSchemaChanges() {
+        Featurevisor f = instance();
+        Schemas schemas = Schemas.create(f);
+        SchemaHandle signUp = schemas.get("signUp");
+        assertSame(signUp, schemas.get("signUp"));
+        assertSame(signUp.at("username"), signUp.at("username"));
+        AtomicInteger changes = new AtomicInteger();
+        FeaturevisorUnsubscribe stop = signUp.subscribe(changes::incrementAndGet);
+        assertEquals(3, signUp.at("username").getConstraints().getMinLength());
+
+        // A datafile that leaves the schema alone changes nothing.
+        f.setDatafile(datafile("2", "{}"));
+        assertEquals(0, changes.get());
+        f.setDatafile(datafile("3", "{\"signUp\":{\"hash\":\"s2\",\"type\":\"object\",\"properties\":{\"username\":{\"type\":\"string\",\"minLength\":5}}}}"));
+        assertEquals(1, changes.get());
+        assertEquals(5, signUp.at("username").getConstraints().getMinLength());
+        assertEquals(List.of("minLength"), codes(signUp.validate(Map.of("username", "ada"))));
+        stop.unsubscribe();
+        f.setDatafile(datafile("4", "{\"signUp\":{\"hash\":\"s3\",\"type\":\"object\"}}"));
+        assertEquals(1, changes.get());
+    }
+
+    @Test
+    void aSchemaThatReferencesItselfFollowsTheValueAndFailsALoopClosed() {
+        Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
+            .datafileString(datafile("1", "{"
+                + "\"list\":{\"hash\":\"l1\",\"type\":\"array\",\"items\":{\"oneOf\":[{\"schema\":\"list\"},{\"type\":\"string\"}]}},"
+                + "\"tree\":{\"hash\":\"t1\",\"oneOf\":[{\"schema\":\"tree\"},{\"type\":\"string\"}]}}"))
+            .logLevel(FeaturevisorLogLevel.WARN)
+            .onDiagnostic(diagnostic -> diagnostics.add(diagnostic.getCode())));
+        Schemas schemas = Schemas.create(f);
+        assertTrue(schemas.isValid("list", List.of("a", List.of("b", List.of("c")))));
+        assertEquals(List.of("oneOf"), codes(schemas.validate("list", List.of(1))));
+        assertTrue(schemas.isValid("tree", "a"));
+        assertEquals(List.of("oneOf"), codes(schemas.validate("tree", 1)));
+        assertEquals(1, Collections.frequency(diagnostics, "schema_reference_depth"));
+    }
+
+    @Test
+    void instancesShareAnSdkInstanceAndCloseCleanly() {
+        Featurevisor f = instance();
+        Schemas first = Schemas.create(f);
+        Schemas second = Schemas.create(f);
+        assertTrue(first.isValid("signUp", valid()));
+        assertTrue(second.isValid("signUp", valid()));
+        assertFalse(diagnostics.contains("duplicate_module"));
+        first.close();
+        assertTrue(second.isValid("signUp", valid()));
+        try (Schemas third = Schemas.create(f)) {
+            assertTrue(third.isValid("signUp", valid()));
+        }
+        assertFalse(diagnostics.contains("duplicate_module"));
+    }
+
+    @Test
+    void validatesFromManyThreadsAtOnce() throws Exception {
+        Schemas schemas = Schemas.create(instance());
+        SchemaHandle signUp = schemas.get("signUp");
+        ExecutorService pool = Executors.newFixedThreadPool(8);
+        List<Future<Boolean>> results = new ArrayList<>();
+        for (int index = 0; index < 400; index++) {
+            int at = index;
+            results.add(pool.submit(() -> at % 2 == 0
+                ? signUp.isValid(valid())
+                : !signUp.isValid(Map.of("username", "a", "password", "b"))));
+        }
+        for (Future<Boolean> result : results) assertTrue(result.get());
+        pool.shutdown();
+        assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS));
+    }
+
+    private static List<String> codes(ValidationResult result) {
+        List<String> codes = new ArrayList<>();
+        for (SchemaIssue issue : result.getIssues()) codes.add(issue.getCode());
+        return codes;
+    }
+
+    private static List<Object> paths(ValidationResult result) {
+        List<Object> paths = new ArrayList<>();
+        for (SchemaIssue issue : result.getIssues()) paths.add(issue.getPath());
+        return paths;
+    }
+
+    private static List<String> messages(ValidationResult result) {
+        List<String> messages = new ArrayList<>();
+        for (SchemaIssue issue : result.getIssues()) messages.add(issue.getMessage());
+        return messages;
+    }
+}
