@@ -1,0 +1,74 @@
+package com.featurevisor.sdk;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.DynamicTest;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestFactory;
+
+/** Runs conformance/sdk-package-conditions.json: matchConditions with readers, as packages call it. */
+class PackageConditionsConformanceTest {
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    private JsonNode fixture() throws Exception {
+        try (InputStream stream = getClass().getResourceAsStream("/conformance/sdk-package-conditions.json")) {
+            return JSON.readTree(stream);
+        }
+    }
+
+    @Test
+    void isTheVersionThisRunnerKnows() throws Exception {
+        JsonNode fixture = fixture();
+        assertEquals("featurevisor.sdk-package-conditions", fixture.get("kind").asText());
+        assertEquals(1, fixture.get("schemaVersion").asInt());
+        assertTrue(fixture.get("cases").size() > 0);
+    }
+
+    @TestFactory
+    @SuppressWarnings("unchecked")
+    Stream<DynamicTest> cases() throws Exception {
+        JsonNode fixture = fixture();
+        String datafile = JSON.writeValueAsString(fixture.get("datafile"));
+        Map<String, Object> instanceContext = JSON.convertValue(fixture.get("context"), Map.class);
+        List<DynamicTest> tests = new ArrayList<>();
+        for (JsonNode testCase : fixture.get("cases")) {
+            tests.add(DynamicTest.dynamicTest(testCase.get("name").asText(), () -> {
+                Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
+                    .datafileString(datafile)
+                    .context(instanceContext)
+                    .logLevel(FeaturevisorLogLevel.FATAL));
+                AtomicReference<FeaturevisorModuleApi> api = new AtomicReference<>();
+                f.addModule(new FeaturevisorModule("package").setup(api::set));
+                Object conditions = JSON.convertValue(testCase.get("conditions"), Object.class);
+                Map<String, Object> context = testCase.has("context")
+                    ? JSON.convertValue(testCase.get("context"), Map.class)
+                    : Map.of();
+                boolean expected = testCase.get("expected").asBoolean();
+                // Twice, so a cached answer is the answer.
+                for (int attempt = 0; attempt < 2; attempt++) {
+                    boolean matched;
+                    if (testCase.has("input")) {
+                        Map<String, Object> input = JSON.convertValue(testCase.get("input"), Map.class);
+                        // An absent key reads as nothing, which differs from null.
+                        MatchConditionsOptions readers = new MatchConditionsOptions()
+                            .reader("input", path -> input.containsKey(path) ? input.get(path) : ConditionReader.ABSENT);
+                        matched = api.get().matchConditions(conditions, context, readers);
+                    } else {
+                        matched = api.get().matchConditions(conditions, context);
+                    }
+                    assertEquals(expected, matched, testCase.get("name").asText());
+                }
+            }));
+        }
+        return tests.stream();
+    }
+}

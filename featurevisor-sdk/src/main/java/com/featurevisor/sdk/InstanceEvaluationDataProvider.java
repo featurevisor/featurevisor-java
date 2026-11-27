@@ -238,7 +238,7 @@ class InstanceEvaluationDataProvider {
         }
 
         try {
-            Pattern regex = Pattern.compile(Conditions.normalizePortableRegex(regexString), getPatternFlags(flags));
+            Pattern regex = Pattern.compile(Conditions.normalizePortableRegex(regexString, flags), getPatternFlags(flags));
             regexCache.put(cacheKey, regex);
             return regex;
         } catch (IllegalArgumentException e) {
