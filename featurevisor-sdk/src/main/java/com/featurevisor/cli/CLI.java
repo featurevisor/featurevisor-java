@@ -322,7 +322,10 @@ public class CLI implements java.util.concurrent.Callable<Integer> {
     private Map<String, Segment> getSegments(String featurevisorProjectPath) throws IOException {
         progress("Getting segments...");
         String segmentsOutput = executeCommandInDirectory(featurevisorProjectPath, "npx featurevisor list --segments --json", selectionArguments());
-        List<Segment> segments = objectMapper.readValue(segmentsOutput, new TypeReference<List<Segment>>() {});
+        // Definitions carry authoring fields, such as metadata, which the SDK's segments do not hold.
+        List<Segment> segments = objectMapper.readerFor(new TypeReference<List<Segment>>() {})
+            .without(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+            .readValue(segmentsOutput);
         Map<String, Segment> segmentsByKey = new HashMap<>();
         for (Segment segment : segments) {
             segmentsByKey.put(segment.getKey(), segment);
