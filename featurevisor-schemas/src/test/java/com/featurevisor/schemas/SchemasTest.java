@@ -130,7 +130,6 @@ class SchemasTest {
             (value, info) -> CompletableFuture.supplyAsync(() -> !"taken".equals(value)));
         Refinement broken = Refinement.of("broken", "city", (value, info) -> { throw new IllegalStateException("down"); });
         SchemaHandle signUp = Schemas.create(instance()).get("signUp", new HandleOptions().refine(match, taken, broken));
-        assertTrue(signUp.hasChecks());
 
         assertTrue(signUp.validate(valid()).isValid());
         Map<String, Object> wrong = Map.of("username", "taken", "password", "long enough", "confirm", "other", "city", "Utrecht");
@@ -143,8 +142,6 @@ class SchemasTest {
         // A rule's issue at the field, or in a field a check reads, holds the check back.
         ValidationResult held = signUp.validate(Map.of("username", "ab", "password", "short", "confirm", "other"));
         assertEquals(List.of("minLength", "minLength"), codes(held));
-        // The rules alone never wait.
-        assertTrue(signUp.validateRules(Map.of("username", "taken", "password", "long enough")).isValid());
     }
 
     @Test

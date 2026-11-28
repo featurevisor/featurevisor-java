@@ -207,23 +207,6 @@ public final class SchemaHandle {
         return value;
     }
 
-    /** The schema's own rules, without checks in code, which always answers at once. */
-    ValidationResult validateRules(Object value) {
-        return validateRules(value, null);
-    }
-
-    ValidationResult validateRules(Object value, Map<String, Object> context) {
-        return evaluated(context, run -> {
-            applyRules(Json.plain(value), run);
-            return new ValidationResult(value, run.issues);
-        });
-    }
-
-    /** Whether the handle has checks in code, which can make validation wait for an answer. */
-    boolean hasChecks() {
-        return !checks().isEmpty();
-    }
-
     /**
      * Runs the body with a run in the schema's package evaluation, so modules see it
      * and its conditions read the context they leave. A view's context comes first,
