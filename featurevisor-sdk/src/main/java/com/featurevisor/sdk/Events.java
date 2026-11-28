@@ -118,6 +118,7 @@ final class Events {
             details.put("revisionChanged", !Objects.equals(previousDatafileContent.getRevision(), newDatafileContent.getRevision()));
             details.put("features", newDatafileContent.getFeatures() == null ? new ArrayList<>() : new ArrayList<>(newDatafileContent.getFeatures().keySet()));
             details.put("variables", newDatafileContent.getVariables() == null ? new ArrayList<>() : new ArrayList<>(newDatafileContent.getVariables().keySet()));
+            details.put("segments", newDatafileContent.getSegments() == null ? new ArrayList<>() : new ArrayList<>(newDatafileContent.getSegments().keySet()));
             details.put("sections", getChangedSections(previousDatafileContent, newDatafileContent));
             details.put("replaced", replace);
             return details;
@@ -170,6 +171,8 @@ final class Events {
             currentProvider == null ? Dependencies.create(newDatafileContent) : currentProvider.deriveDependencyIndex(previousProvider));
         details.put("features", new ArrayList<>(changedFeatures));
         details.put("variables", new ArrayList<>(variableKeys));
+        // The dependency changes add features and variables only, so these are the changed definitions.
+        details.put("segments", new ArrayList<>(changedSegments));
         details.put("sections", getChangedSections(previousDatafileContent, newDatafileContent));
         details.put("replaced", replace);
 

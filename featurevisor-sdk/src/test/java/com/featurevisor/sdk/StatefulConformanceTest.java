@@ -177,8 +177,12 @@ class StatefulConformanceTest {
         value.put("target", target);
         value.put("name", name.getValue());
         Map<String, Object> portable = new LinkedHashMap<>(details);
-        // `sections` in datafile_set is not yet part of the portable fixtures, as in JavaScript.
-        if (name == FeaturevisorEventName.DATAFILE_SET) portable.remove("sections");
+        // The historical stateful cases predate `segments` and `sections` in datafile_set,
+        // which sdk-events.json and sdk-sections.json pin instead.
+        if (name == FeaturevisorEventName.DATAFILE_SET) {
+            portable.remove("sections");
+            portable.remove("segments");
+        }
         value.put("details", portable);
         return value;
     }

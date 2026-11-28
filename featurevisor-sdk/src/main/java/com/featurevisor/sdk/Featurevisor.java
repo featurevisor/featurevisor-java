@@ -795,13 +795,21 @@ public class Featurevisor {
 
     public void setContext(Map<String, Object> context, boolean replace) {
         FeaturevisorEventDetails eventDetails = new FeaturevisorEventDetails();
+        // Only a listener or a debug diagnostic receiver reads the changed keys, so
+        // only then are they worked out.
+        boolean wantsKeys = emitter.hasListeners(FeaturevisorEventName.CONTEXT_SET)
+            || hasDiagnosticInterest(FeaturevisorLogLevel.DEBUG);
         synchronized (stateLock) {
+            Map<String, Object> previous = this.context;
             Map<String, Object> next = replace ? new HashMap<>() : new HashMap<>(this.context);
             next.putAll(context);
             this.context = next;
             stateGeneration.incrementAndGet();
             eventDetails.put("context", next);
             eventDetails.put("replaced", replace);
+            if (wantsKeys) {
+                eventDetails.put("keys", ContextKeys.changed(previous, next, replace ? null : context));
+            }
         }
 
         this.emitter.trigger(FeaturevisorEventName.CONTEXT_SET, eventDetails);
