@@ -551,8 +551,14 @@ public class Featurevisor {
         if (this.closed) {
             return false;
         }
-        FeaturevisorEventDetails details;
+        FeaturevisorEventDetails details = null;
         List<Map<String, Object>> normalizationErrors = new ArrayList<>();
+        // Only a datafile_set listener or an info diagnostic receiver reads the details, so
+        // only then are they and the dependency closure worked out. Without them the new
+        // provider keeps no index, and the next update that is read builds it again from the
+        // datafile it has.
+        boolean wantsDetails = emitter.hasListeners(FeaturevisorEventName.DATAFILE_SET)
+            || hasDiagnosticInterest(FeaturevisorLogLevel.INFO);
         try {
             if (datafile == null) {
                 throw new IllegalArgumentException("Datafile must be an object");
@@ -569,8 +575,10 @@ public class Featurevisor {
                     .datafile(nextDatafile)
                     .diagnostics(this.diagnostics));
 
-                details = Events.getParamsForProviderSetEvent(
-                    this.evaluationData, newInstanceEvaluationDataProvider, replace);
+                if (wantsDetails) {
+                    details = Events.getParamsForProviderSetEvent(
+                        this.evaluationData, newInstanceEvaluationDataProvider, replace);
+                }
 
                 if (!replace) newInstanceEvaluationDataProvider.retainCaches(this.evaluationData, incoming);
                 this.evaluationData = newInstanceEvaluationDataProvider;
@@ -585,12 +593,14 @@ public class Featurevisor {
             return false;
         }
         this.evaluationData.reportErrors(normalizationErrors);
-        reportDiagnostic(new FeaturevisorDiagnostic()
-            .level(FeaturevisorLogLevel.INFO)
-            .code("datafile_set")
-            .message("Datafile set")
-            .details(details), null);
-        this.emitter.trigger(FeaturevisorEventName.DATAFILE_SET, details);
+        if (details != null) {
+            reportDiagnostic(new FeaturevisorDiagnostic()
+                .level(FeaturevisorLogLevel.INFO)
+                .code("datafile_set")
+                .message("Datafile set")
+                .details(details), null);
+            this.emitter.trigger(FeaturevisorEventName.DATAFILE_SET, details);
+        }
         return true;
     }
 
