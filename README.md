@@ -794,20 +794,20 @@ SchemaHandle signUp = s.get("signUp");
 
 A handle is stable, and reads the current datafile whenever it is used, so keep one for the life of the application.
 
-| Member                                               | What it is                                                                |
-| ---------------------------------------------------- | ------------------------------------------------------------------------- |
-| `validate`, `isValid`, `parse`                       | As on `s`, without the key                                                |
-| `validateAsync`                                      | Validation as a `CompletableFuture`, for [checks in code](#check-in-code) |
-| `at(path)`                                           | The handle of one field, such as `at("displayName")`                      |
-| `getFields()`, `getFieldKeys()`                      | An object's fields' handles and names, in [order](#read-annotations)      |
-| `getConstraints()`, `getFieldConstraints()`          | HTML validation attributes, [below](#read-constraints-and-choices)        |
-| `getOptions()`, `getFieldOptions()`, `option(value)` | Its choices, and one of them by value                                     |
-| `getKind()`                                          | What its rules make the field, such as `FieldKind.SELECT`                 |
-| `getAnnotations()`                                   | Its [annotations](#read-annotations)                                      |
-| `withInput(input)`                                   | The same handle with an [input](#follow-the-values-typed-so-far)          |
-| `getReads()`                                         | The fields its rules' conditions read                                     |
-| `subscribe(listener)`                                | A call when a [new datafile](#listen-for-changes) changes the schema      |
-| `getKey()`, `getPath()`, `getName()`                 | The schema's key, and the field's path and own name                       |
+| Member                                               | What it is                                                                            |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `validate`, `isValid`, `parse`                       | As on `s`, without the key                                                            |
+| `validateAsync`                                      | Validation as a `CompletableFuture`, for [checks in code](#check-in-code)             |
+| `at(path)`                                           | The handle of one field, such as `at("displayName")`                                  |
+| `getFields()`                                        | An object's fields' handles, in [order](#read-annotations), each with its `getName()` |
+| `getConstraints()`, `getFieldConstraints()`          | HTML validation attributes, [below](#read-constraints-and-choices)                    |
+| `getOptions()`, `getFieldOptions()`, `option(value)` | Its choices, and one of them by value                                                 |
+| `getKind()`                                          | What its rules make the field, such as `FieldKind.SELECT`                             |
+| `getAnnotations()`                                   | Its [annotations](#read-annotations)                                                  |
+| `withInput(input)`                                   | The same handle with an [input](#follow-the-values-typed-so-far)                      |
+| `getReads()`                                         | The fields its rules' conditions read                                                 |
+| `subscribe(listener)`                                | A call when a [new datafile](#listen-for-changes) changes the schema                  |
+| `getKey()`, `getPath()`, `getName()`                 | The schema's key, and the field's path and own name                                   |
 
 `at` takes a field name as form libraries write it: `address.city`, `items.0.name` or `items[0].name`, and `items[].name` for every item alike. It follows references and stops at `oneOf`. A path the schema lacks fails closed with `schemaNotFound`.
 
@@ -1064,7 +1064,7 @@ Every call reads the current datafile, so a new datafile takes effect at the nex
 ```java
 SchemaHandle signUp = schemas.get("signUp");
 
-signUp.getFieldKeys();                      // [accountType, displayName, taxId], in the schema's order
+signUp.getFields();                         // handles for accountType, displayName and taxId, in the schema's order
 signUp.at("displayName").getConstraints();  // required, minLength and maxLength
 signUp.at("accountType").getOptions();      // personal and business, with their titles
 signUp.at("accountType").getKind();         // FieldKind.SELECT

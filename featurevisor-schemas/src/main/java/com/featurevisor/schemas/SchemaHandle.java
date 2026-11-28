@@ -208,11 +208,11 @@ public final class SchemaHandle {
     }
 
     /** The schema's own rules, without checks in code, which always answers at once. */
-    public ValidationResult validateRules(Object value) {
+    ValidationResult validateRules(Object value) {
         return validateRules(value, null);
     }
 
-    public ValidationResult validateRules(Object value, Map<String, Object> context) {
+    ValidationResult validateRules(Object value, Map<String, Object> context) {
         return evaluated(context, run -> {
             applyRules(Json.plain(value), run);
             return new ValidationResult(value, run.issues);
@@ -220,7 +220,7 @@ public final class SchemaHandle {
     }
 
     /** Whether the handle has checks in code, which can make validation wait for an answer. */
-    public boolean hasChecks() {
+    boolean hasChecks() {
         return !checks().isEmpty();
     }
 
@@ -493,7 +493,7 @@ public final class SchemaHandle {
      * {@code at} gives when the key reads as itself, and its own for a key such as
      * {@code a.b}, {@code *} or {@code 2024}, which a path would read otherwise.
      */
-    public SchemaHandle child(String key) {
+    SchemaHandle child(String key) {
         if (key.matches("[^.\\[\\]*\\d][^.\\[\\]]*")) return at(key);
         return handle("\u0000" + key, () -> List.of(Paths.Step.key(key)));
     }
@@ -582,7 +582,7 @@ public final class SchemaHandle {
     }
 
     /** The keys of an object's fields, in its {@code order}. */
-    public List<String> getFieldKeys() {
+    List<String> getFieldKeys() {
         return derive("fieldKeys", (node, required) -> Derived.fieldKeys(node, context.store), List.of());
     }
 
