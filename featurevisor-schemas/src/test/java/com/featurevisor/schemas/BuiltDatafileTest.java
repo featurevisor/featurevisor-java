@@ -80,6 +80,7 @@ class BuiltDatafileTest {
         handles.put("businessTaxId", business.at("taxId"));
         handles.put("newsletter", signUp.at("newsletter"));
         handles.put("businessNewsletter", business.at("newsletter"));
+        handles.put("profile", schemas.get("profile"));
         handles.put("business", business);
         handles.put("checkout", schemas.get("checkout"));
         handles.put("register", schemas.get("register"));

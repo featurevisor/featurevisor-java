@@ -108,7 +108,7 @@ final class Views {
     }
 
     /** Calls back with the input paths conditions read, in {@code input} and {@code valueFrom}, through every group. */
-    private static void inputsOf(Object conditions, Consumer<Object> found) {
+    static void inputsOf(Object conditions, Consumer<Object> found) {
         // Datafiles can carry conditions as JSON text, as features' are.
         if (conditions instanceof String) {
             String text = ((String) conditions).stripLeading();

@@ -196,7 +196,24 @@ final class Derived {
         }
     }
 
-    /** The keys of an object's fields, the ones its {@code order} lists first, then the rest as written. */
+    /**
+     * Orders names by their Unicode code points, which every SDK can do whatever its
+     * strings' encoding, where {@code String.compareTo} compares UTF-16 units.
+     */
+    static int compareNames(String a, String b) {
+        int i = 0;
+        int j = 0;
+        while (i < a.length() && j < b.length()) {
+            int x = a.codePointAt(i);
+            int y = b.codePointAt(j);
+            if (x != y) return Integer.compare(x, y);
+            i += Character.charCount(x);
+            j += Character.charCount(y);
+        }
+        return (i < a.length() ? 1 : 0) - (j < b.length() ? 1 : 0);
+    }
+
+    /** The keys of an object's fields, the ones its {@code order} lists first, then the rest in name order. */
     static List<String> fieldKeys(Object node, Resolver resolve) {
         Map<String, Object> resolved = Engine.resolveNode(node, resolve);
         Map<String, Object> properties = resolved == null ? null : Json.map(resolved.get("properties"));
@@ -209,7 +226,10 @@ final class Derived {
                 if (key instanceof String && keys.contains(key) && !ordered.contains(key)) ordered.add((String) key);
             }
         }
-        for (String key : keys) if (!ordered.contains(key)) ordered.add(key);
+        List<String> rest = new ArrayList<>();
+        for (String key : keys) if (!ordered.contains(key)) rest.add(key);
+        rest.sort(Derived::compareNames);
+        ordered.addAll(rest);
         return Collections.unmodifiableList(ordered);
     }
 

@@ -31,7 +31,7 @@ final class Engine {
     static void report(Run run, Position at, String code, Map<String, Object> params, List<Object> path,
             Messages.Lookup lookup, String ownMessage) {
         run.failed = true;
-        if (SHAPE_CODES.contains(code)) run.shape++;
+        if (SHAPE_CODES.contains(code)) run.shapes.add(path);
         if (run.trial) return;
         // The field's title, so a message can say `{title} is required`.
         if (lookup.title != null) {
@@ -694,21 +694,51 @@ final class Engine {
         return false;
     }
 
+    /** Whether {@code inner}, a path relative to an object, is {@code outer} or a path inside it. */
+    private static boolean atOrInside(List<Object> inner, List<String> outer) {
+        if (inner.size() < outer.size()) return false;
+        for (int index = 0; index < outer.size(); index++) {
+            if (!String.valueOf(inner.get(index)).equals(outer.get(index))) return false;
+        }
+        return true;
+    }
+
     /**
-     * An object's {@code issues}: after its own rules, unless an issue of shape
-     * sits anywhere inside it, each entry whose conditions match reports its issue
-     * at its path, with that field's title and the messages around it.
+     * An object's {@code issues}: after its own rules, each entry whose conditions
+     * match reports its issue at its path, with that field's title and the messages
+     * around it. An entry waits while an issue of shape sits at or inside its path,
+     * or anywhere in the object for an entry without one, as a check in code does,
+     * or at or inside a field its conditions read.
      */
     private static Validator compileIssues(Map<String, Object> node, Validator rules, Resolver resolve) {
         List<?> entries = (List<?>) node.get("issues");
+        List<List<List<String>>> waits = new ArrayList<>();
+        for (Object item : entries) {
+            Map<String, Object> entry = Json.map(item);
+            List<List<String>> own = new ArrayList<>();
+            String ownPath = entry == null ? null : Json.string(entry.get("path"));
+            own.add(ownPath == null || ownPath.isEmpty() ? List.of() : Arrays.asList(ownPath.split("\\.", -1)));
+            if (entry != null) {
+                Views.inputsOf(entry.get("conditions"), read -> {
+                    if (read instanceof String) own.add(Arrays.asList(((String) read).split("\\.", -1)));
+                });
+            }
+            waits.add(own);
+        }
         return (value, run, at) -> {
-            int shape = run.shape;
+            int before = run.shapes.size();
             rules.validate(value, run, at);
-            if (run.shape != shape || !(value instanceof Map)) return;
+            if (!(value instanceof Map)) return;
+            List<List<Object>> found = new ArrayList<>();
+            for (List<Object> path : run.shapes.subList(before, run.shapes.size())) {
+                found.add(path.subList(Math.min(at.path.size(), path.size()), path.size()));
+            }
             ConditionReader input = inputReader(value);
-            for (Object item : entries) {
-                Map<String, Object> entry = Json.map(item);
+            for (int entryIndex = 0; entryIndex < entries.size(); entryIndex++) {
+                Map<String, Object> entry = Json.map(entries.get(entryIndex));
                 if (entry == null) continue;
+                List<List<String>> wait = waits.get(entryIndex);
+                if (found.stream().anyMatch(path -> wait.stream().anyMatch(scope -> atOrInside(path, scope)))) continue;
                 if (!run.match.match(entry.get("conditions"), input)) continue;
                 String path = Json.string(entry.get("path"));
                 List<String> parts = path == null || path.isEmpty() ? List.of() : Arrays.asList(path.split("\\.", -1));

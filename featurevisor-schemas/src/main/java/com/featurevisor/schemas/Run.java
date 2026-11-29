@@ -12,8 +12,8 @@ final class Run {
     /** Counting {@code oneOf} branches only notes whether a branch failed, without wording anything. */
     final boolean trial;
     boolean failed;
-    /** How many issues of shape were found, which hold back the {@code issues} of every object around them. */
-    int shape;
+    /** The paths of the issues of shape found so far, which hold back the {@code issues} entries that read them. */
+    final List<List<Object>> shapes = new ArrayList<>();
     /** How many references the walk follows at this point, which only a value nested as deep can need. */
     int depth;
     /** Answers conditions in the schema's package evaluation, with the context its modules leave. */
@@ -36,7 +36,6 @@ final class Run {
     /** A run for one {@code oneOf} branch, which only notes whether it fails. */
     Run trial() {
         Run trial = new Run(schema, new ArrayList<>(), sources, translate, true, match);
-        trial.shape = shape;
         trial.depth = depth;
         return trial;
     }

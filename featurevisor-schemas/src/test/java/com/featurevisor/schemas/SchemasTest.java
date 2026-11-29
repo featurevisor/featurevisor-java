@@ -333,7 +333,8 @@ class SchemasTest {
         }));
         Schemas s = Schemas.create(f);
 
-        assertEquals(List.of("required taxId"), codesAt(s.validate("signUp", Map.of("name", "Ada"))));
+        // The entry about the name reads no field, so a missing VAT number does not hold it back.
+        assertEquals(List.of("required taxId", "refine name"), codesAt(s.validate("signUp", Map.of("name", "Ada"))));
         assertEquals(List.of("refine name"), codesAt(s.validate("signUp", Map.of("name", "Ada", "taxId", "x"))));
         assertTrue(s.get("signUp").withInput(Map.of()).at("taxId").getConstraints().isRequired());
         // One evaluation per validation and per view, each the schema's own.
