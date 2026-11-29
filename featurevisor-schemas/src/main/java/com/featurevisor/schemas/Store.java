@@ -34,18 +34,8 @@ final class Store implements Resolver {
     private final Runnable removeModule;
     private FeaturevisorUnsubscribe stopListening;
 
-    private static final class Compiled {
-        final Object entry;
-        final Validator validate;
-
-        Compiled(Object entry, Validator validate) {
-            this.entry = entry;
-            this.validate = validate;
-        }
-    }
-
     /** A key that compares by identity, for caches of the datafile's own nodes. */
-    private static final class Identity {
+    static final class Identity {
         final Object value;
 
         Identity(Object value) { this.value = value; }
@@ -54,13 +44,41 @@ final class Store implements Resolver {
         @Override public int hashCode() { return System.identityHashCode(value); }
     }
 
-    private final Map<String, Compiled> compiled = new ConcurrentHashMap<>();
-    private volatile Map<Identity, Map<String, Map<String, Object>>> mutated = new ConcurrentHashMap<>();
-    private volatile Map<Identity, Validator> nodes = new ConcurrentHashMap<>();
+    private final Generations<Map<String, Map<String, Object>>> mutated = new Generations<>();
+    private final Generations<Validator> nodes = new Generations<>();
     private final Set<String> reported = ConcurrentHashMap.newKeySet();
     private final Set<String> reportedPatterns = ConcurrentHashMap.newKeySet();
     private final Set<String> reportedDepths = ConcurrentHashMap.newKeySet();
     private final Set<String> reportedMutations = ConcurrentHashMap.newKeySet();
+
+    /**
+     * A cache keyed by the datafile's own nodes, in two generations. A datafile change starts a new
+     * one, and a lookup that misses it moves a hit from the one before, so a node the new datafile
+     * keeps stays cached, and one unused for two changes goes. Memory holds two datafiles' worth.
+     */
+    static final class Generations<V> {
+        private volatile Map<Identity, V> current = new ConcurrentHashMap<>();
+        private volatile Map<Identity, V> previous = new ConcurrentHashMap<>();
+
+        V get(Identity key) {
+            V found = current.get(key);
+            if (found != null) return found;
+            found = previous.get(key);
+            if (found == null) return null;
+            V existing = current.putIfAbsent(key, found);
+            return existing != null ? existing : found;
+        }
+
+        V putIfAbsent(Identity key, V value) {
+            V existing = current.putIfAbsent(key, value);
+            return existing != null ? existing : value;
+        }
+
+        void next() {
+            previous = current;
+            current = new ConcurrentHashMap<>();
+        }
+    }
 
     /** SDK instances whose schemas module holds the package's name, which only one module on an instance can. */
     private static final Map<Featurevisor, Boolean> NAMED = Collections.synchronizedMap(new WeakHashMap<>());
@@ -91,11 +109,10 @@ final class Store implements Resolver {
                     + Schemas.FIRST_RELEASE + " or later.");
         }
         this.api = moduleApi;
-        // Caches keyed by the datafile's nodes start afresh with every datafile, whose
-        // entries are new objects even when their hashes stay, so they never outgrow one.
+        // Caches keyed by the datafile's nodes keep what a datafile leaves alone, for two datafiles at most.
         this.stopListening = f.on(FeaturevisorEventName.DATAFILE_SET, details -> {
-            mutated = new ConcurrentHashMap<>();
-            nodes = new ConcurrentHashMap<>();
+            mutated.next();
+            nodes.next();
         });
     }
 
@@ -147,25 +164,18 @@ final class Store implements Resolver {
     @Override
     public Resolved resolve(String key) {
         Map<String, Object> node = entry(key);
-        if (node == null) return null;
-        Compiled cached = compiled.get(key);
-        if (cached != null && cached.entry == node) return new Resolved(node, cached.validate);
-        Validator validate = Engine.compileNode(node, this);
-        compiled.put(key, new Compiled(node, validate));
-        return new Resolved(node, validate);
+        return node == null ? null : new Resolved(node, compile(node));
     }
 
-    /** A node's validator, kept per node, since a view's nodes are the same object for the same mutations. */
+    /**
+     * A node's validator, kept per node and shared by every handle, since a datafile's entries
+     * and a view's nodes are the same object for the same mutations.
+     */
     Validator compile(Object node) {
         if (!(node instanceof Map)) return Engine.compileNode(node, this);
         Identity key = new Identity(node);
-        Map<Identity, Validator> current = nodes;
-        Validator validate = current.get(key);
-        if (validate == null) {
-            validate = Engine.compileNode(node, this);
-            current.putIfAbsent(key, validate);
-        }
-        return validate;
+        Validator validate = nodes.get(key);
+        return validate != null ? validate : nodes.putIfAbsent(key, Engine.compileNode(node, this));
     }
 
     /** What a schema's package evaluation gives: its context and a matcher for its conditions. */
@@ -192,13 +202,9 @@ final class Store implements Resolver {
 
     @Override
     public Map<String, Object> mutated(Map<String, Object> node, String id, Supplier<Map<String, Object>> make) {
-        Map<Identity, Map<String, Map<String, Object>>> current = mutated;
         Identity key = new Identity(node);
-        Map<String, Map<String, Object>> byId = current.get(key);
-        if (byId == null) {
-            current.putIfAbsent(key, new ConcurrentHashMap<>());
-            byId = current.get(key);
-        }
+        Map<String, Map<String, Object>> byId = mutated.get(key);
+        if (byId == null) byId = mutated.putIfAbsent(key, new ConcurrentHashMap<>());
         Map<String, Object> rules = byId.get(id);
         if (rules == null) {
             rules = make.get();
@@ -272,6 +278,9 @@ final class Store implements Resolver {
         }
     }
 
+    /** The node of every item of an array without {@code items}, one object so a cache keyed by node hits. */
+    private static final Map<String, Object> STRING_ITEMS = Map.of("type", "string");
+
     /** How a view walks: its values, from which step they apply, and what applies a node's matching mutations. */
     static final class Walk {
         final Object value;
@@ -302,7 +311,8 @@ final class Store implements Resolver {
 
         for (int index = 0; index < steps.size(); index++) {
             Paths.Step step = steps.get(index);
-            BiFunction<Object, Object, Object> adjust = walk != null && index >= walk.from ? walk.adjust : null;
+            boolean inView = walk != null && index >= walk.from;
+            BiFunction<Object, Object, Object> adjust = inView ? walk.adjust : null;
             // The node's messages, then those of each schema it references, at the same depth.
             List<String> seen = new ArrayList<>();
             Object resolved = adjust != null ? adjust.apply(node, value) : node;
@@ -320,11 +330,10 @@ final class Store implements Resolver {
                 resolved = adjust != null ? adjust.apply(targetNode, value) : targetNode;
             }
             if (current.get("oneOf") instanceof List) return null;
-            boolean inView = walk != null && index >= walk.from;
+            required = false;
 
             if (step.kind == Paths.Kind.KEY) {
                 Map<String, Object> properties = Json.map(current.get("properties"));
-                required = false;
                 if (properties != null && properties.containsKey(step.key)) {
                     node = properties.get(step.key);
                     mpath.add(step.key);
@@ -339,7 +348,6 @@ final class Store implements Resolver {
                 continue;
             }
 
-            required = false;
             if (step.kind == Paths.Kind.VALUES) {
                 if (!(current.get("additionalProperties") instanceof Map)) return null;
                 node = current.get("additionalProperties");
@@ -351,7 +359,7 @@ final class Store implements Resolver {
 
             // An index or `[]`: every item of an array is described alike.
             if (!"array".equals(current.get("type"))) return null;
-            node = current.containsKey("items") ? current.get("items") : Map.of("type", "string");
+            node = current.containsKey("items") ? current.get("items") : STRING_ITEMS;
             mpath.add("[]");
             if (inView) {
                 List<?> list = Json.list(value);

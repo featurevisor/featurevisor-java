@@ -56,9 +56,7 @@ final class Paths {
                 int end = path.indexOf(']', index);
                 String inside = end == -1 ? path.substring(index + 1) : path.substring(index + 1, end);
                 if (inside.isEmpty()) steps.add(Step.ITEMS);
-                else if (inside.equals("*")) steps.add(Step.VALUES);
-                else if (isIndex(inside)) steps.add(Step.index(Integer.parseInt(inside)));
-                else steps.add(Step.key(inside.replaceAll("^[\"']|[\"']$", "")));
+                else steps.add(stepOf(inside, inside.replaceAll("^[\"']|[\"']$", "")));
                 index = end == -1 ? path.length() : end + 1;
             } else {
                 key.append(character);
@@ -69,16 +67,20 @@ final class Paths {
         return steps;
     }
 
-    private static boolean isIndex(String text) {
+    /** A step from its text: {@code *}, an index, or a key, which is {@code key} when quotes were taken off it. */
+    private static Step stepOf(String text, String key) {
+        if (text.equals("*")) return Step.VALUES;
+        return isIndex(text) ? Step.index(Integer.parseInt(text)) : Step.key(key);
+    }
+
+    static boolean isIndex(String text) {
         return text.length() < 10 && INDEX.matcher(text).matches();
     }
 
     private static void flush(StringBuilder key, List<Step> steps) {
         if (key.length() == 0) return;
         String text = key.toString();
-        if (text.equals("*")) steps.add(Step.VALUES);
-        else if (isIndex(text)) steps.add(Step.index(Integer.parseInt(text)));
-        else steps.add(Step.key(text));
+        steps.add(stepOf(text, text));
         key.setLength(0);
     }
 

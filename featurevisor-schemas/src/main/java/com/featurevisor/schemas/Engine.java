@@ -6,6 +6,7 @@ import com.featurevisor.sdk.Conditions;
 import com.featurevisor.sdk.VariableMutations;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -25,21 +26,21 @@ final class Engine {
         "format"));
 
     static void report(Run run, Position at, String code, Map<String, Object> params) {
-        report(run, at, code, params, at.path, at, null);
+        report(run, at, code, params, null);
     }
 
-    static void report(Run run, Position at, String code, Map<String, Object> params, List<Object> path,
-            Messages.Lookup lookup, String ownMessage) {
+    /** Reports an issue at a position, with the message a check in code brings, which wins over every other. */
+    static void report(Run run, Position at, String code, Map<String, Object> params, String ownMessage) {
         run.failed = true;
-        if (SHAPE_CODES.contains(code)) run.shapes.add(path);
+        if (SHAPE_CODES.contains(code)) run.shapes.add(at.path);
         if (run.trial) return;
         // The field's title, so a message can say `{title} is required`.
-        if (lookup.title != null) {
+        if (at.title != null) {
             params = new LinkedHashMap<>(params);
-            params.put("title", lookup.title);
+            params.put("title", at.title);
         }
-        String message = Messages.choose(code, params, path, lookup, run.sources, ownMessage);
-        SchemaIssue issue = new SchemaIssue(message, new ArrayList<>(path), code, params, run.schema, null);
+        String message = Messages.choose(code, params, at.path, at, run.sources, ownMessage);
+        SchemaIssue issue = new SchemaIssue(message, new ArrayList<>(at.path), code, params, run.schema, null);
         if (run.translate != null) {
             String translated = run.translate.translate(issue, run.sources.info);
             if (translated != null) issue = issue.withMessage(translated);
@@ -118,13 +119,15 @@ final class Engine {
 
     /** The node a reference resolves to, through any chain of references. */
     static Map<String, Object> resolveNode(Object node, Resolver resolve) {
-        Set<String> seen = new HashSet<>();
+        // Only a reference needs to remember where it has been.
+        Set<String> seen = null;
         Object current = node;
         while (true) {
             Map<String, Object> map = Json.map(current);
             if (map == null) return null;
             String schema = Json.string(map.get("schema"));
             if (schema == null) return map;
+            if (seen == null) seen = new HashSet<>();
             if (!seen.add(schema)) return null;
             current = resolve.node(schema);
         }
@@ -175,16 +178,15 @@ final class Engine {
         };
     }
 
-    /** The kinds each branch takes, kept until a branch's reference resolves to another schema. */
-    private static final class OneOfKinds {
+    /** The branches a {@code oneOf} selects by the kind of the value, kept until a branch's reference resolves to another schema. */
+    private static final class OneOfSelect {
         final List<Map<String, Object>> nodes;
-        final List<Set<String>> kinds;
-        final boolean disjoint;
+        /** The branch each kind of value selects, or null when the branches do not tell their values apart by kind. */
+        final Map<String, Integer> select;
 
-        OneOfKinds(List<Map<String, Object>> nodes, List<Set<String>> kinds, boolean disjoint) {
+        OneOfSelect(List<Map<String, Object>> nodes, Map<String, Integer> select) {
             this.nodes = nodes;
-            this.kinds = kinds;
-            this.disjoint = disjoint;
+            this.select = select;
         }
     }
 
@@ -193,43 +195,31 @@ final class Engine {
         List<?> branchNodes = (List<?>) node.get("oneOf");
         List<Validator> branches = new ArrayList<>();
         for (Object branch : branchNodes) branches.add(compileNode(branch, resolve));
-        OneOfKinds[] cached = new OneOfKinds[1];
+        OneOfSelect[] cached = new OneOfSelect[1];
 
         return (value, run, at) -> {
             List<Map<String, Object>> nodes = new ArrayList<>();
             for (Object branch : branchNodes) nodes.add(resolveNode(branch, resolve));
-            OneOfKinds kinds = cached[0];
-            if (kinds == null || !sameNodes(kinds.nodes, nodes)) {
-                List<Set<String>> sets = new ArrayList<>();
-                boolean all = true;
-                for (Map<String, Object> resolved : nodes) {
-                    Set<String> set = resolved == null ? null : branchKinds(resolved);
-                    if (set == null) all = false;
-                    sets.add(set);
-                }
-                boolean disjoint = all;
-                for (int index = 0; disjoint && index < sets.size(); index++) {
-                    for (int other = 0; other < sets.size(); other++) {
-                        if (other == index) continue;
-                        for (String kind : sets.get(index)) {
-                            if (sets.get(other).contains(kind)) { disjoint = false; break; }
-                        }
+            OneOfSelect current = cached[0];
+            if (current == null || !sameNodes(current.nodes, nodes)) {
+                // The branches are disjoint when no kind of value is taken by two of them, so a kind selects its branch.
+                Map<String, Integer> select = new HashMap<>();
+                for (int index = 0; select != null && index < nodes.size(); index++) {
+                    Set<String> kinds = nodes.get(index) == null ? null : branchKinds(nodes.get(index));
+                    if (kinds == null) select = null;
+                    else for (String kind : kinds) {
+                        if (select.putIfAbsent(kind, index) != null) { select = null; break; }
                     }
                 }
-                kinds = new OneOfKinds(nodes, sets, disjoint);
-                cached[0] = kinds;
+                current = new OneOfSelect(nodes, select);
+                cached[0] = current;
             }
 
-            if (kinds.disjoint) {
+            if (current.select != null) {
                 // The value's type selects a branch, whose own issues are the ones reported.
-                String kind = Json.kindOf(value);
-                for (int index = 0; index < kinds.kinds.size(); index++) {
-                    if (kinds.kinds.get(index).contains(kind)) {
-                        branches.get(index).validate(value, run, at);
-                        return;
-                    }
-                }
-                report(run, at, "oneOf", params("matches", 0));
+                Integer selected = current.select.get(Json.kindOf(value));
+                if (selected == null) report(run, at, "oneOf", params("matches", 0));
+                else branches.get(selected).validate(value, run, at);
                 return;
             }
 
@@ -334,11 +324,6 @@ final class Engine {
         };
     }
 
-    /** An object's messages for a key it has no field for, which has no title of its own. */
-    private static Messages.Lookup untitled(Position at) {
-        return new Messages.Lookup(at.mpath, at.scopes, null, null);
-    }
-
     private static Validator compileObject(Map<String, Object> node, Resolver resolve) {
         Map<String, Object> properties = Json.map(node.get("properties"));
         Map<String, Validator> compiled = new LinkedHashMap<>();
@@ -367,8 +352,8 @@ final class Engine {
                     List<String> mpath = append(at.mpath, key);
                     List<Messages.Scope> scopes = new ArrayList<>(at.scopes);
                     ownScopes(properties.get(key), mpath.size(), resolve, scopes);
-                    report(run, at, "required", params("key", key), append(at.path, key),
-                        new Messages.Lookup(mpath, scopes, titleOf(properties.get(key), resolve), null), null);
+                    report(run, new Position(append(at.path, key), mpath, scopes, titleOf(properties.get(key), resolve)),
+                        "required", params("key", key));
                 }
             }
 
@@ -384,11 +369,12 @@ final class Engine {
                     compiledAdditional.validate(child, run, new Position(append(at.path, key), append(at.mpath, "*"), at.scopes, null));
                 } else if (properties != null || closed) {
                     // An extra key has no field of its own, so the object that rejects it words its issue, without a title.
-                    report(run, at, "additionalProperties", params("key", key), append(at.path, key), untitled(at), null);
+                    report(run, new Position(append(at.path, key), at.mpath, at.scopes, null),
+                        "additionalProperties", params("key", key));
                 } else if (!Json.isPrimitive(child)) {
                     // Without `properties` or `additionalProperties`, an object is flat.
-                    report(run, at, "type", params("type", "primitive", "received", Json.kindOf(child)),
-                        append(at.path, key), untitled(at), null);
+                    report(run, new Position(append(at.path, key), at.mpath, at.scopes, null),
+                        "type", params("type", "primitive", "received", Json.kindOf(child)));
                 }
             }
         };
@@ -595,6 +581,13 @@ final class Engine {
         return id.toString();
     }
 
+    /** The indexes of the mutations an id such as {@code 0,2,} names, in order. */
+    private static List<Integer> matchedOf(String id) {
+        List<Integer> matched = new ArrayList<>();
+        for (String index : id.split(",")) if (!index.isEmpty()) matched.add(Integer.parseInt(index));
+        return matched;
+    }
+
     /** A node's rules with the mutations an id names applied in order, without {@code mutations}, the same object for the same id. */
     @SuppressWarnings("unchecked")
     static Map<String, Object> mutatedRules(Map<String, Object> node, String id, Resolver resolve) {
@@ -602,9 +595,8 @@ final class Engine {
             List<Map<String, Object>> mutations = mutationsOf(node);
             Object rules = new LinkedHashMap<>(node);
             ((Map<String, Object>) rules).remove("mutations");
-            for (String index : id.split(",")) {
-                if (index.isEmpty()) continue;
-                Object operations = mutations.get(Integer.parseInt(index)).get("operations");
+            for (int index : matchedOf(id)) {
+                Object operations = mutations.get(index).get("operations");
                 rules = VariableMutations.applyVariableOperations(rules, operations instanceof List ? (List<?>) operations : null);
             }
             return (Map<String, Object>) rules;
@@ -648,9 +640,7 @@ final class Engine {
             if (variant == null) {
                 try {
                     Map<String, Object> rules = mutatedRules(node, id, resolve);
-                    List<Integer> matched = new ArrayList<>();
-                    for (String index : id.split(",")) if (!index.isEmpty()) matched.add(Integer.parseInt(index));
-                    variant = new Variant(compileNode(rules, resolve), rules, matched);
+                    variant = new Variant(compileNode(rules, resolve), rules, matchedOf(id));
                 } catch (RuntimeException failure) {
                     variant = new Variant(failure);
                 }
@@ -670,8 +660,9 @@ final class Engine {
                 // A mutation inside the node applies last, so its claim stands.
                 if (issue.getMutation() != null) continue;
                 List<Object> relative = issue.getPath().subList(Math.min(at.path.size(), issue.getPath().size()), issue.getPath().size());
+                // An `issues` entry is claimed by the node's `issues`, which no rule's place says.
                 List<Object> rule = new ArrayList<>();
-                boolean whole = ruleOf(variant.rules, relative, issue.getCode(), rule);
+                boolean whole = !issue.getCode().equals("refine") && ruleOf(variant.rules, relative, issue.getCode(), rule);
                 for (int index = variant.matched.size() - 1; index >= 0; index--) {
                     Map<String, Object> mutation = mutations.get(variant.matched.get(index));
                     if (setsRule(mutation, issue, rule, whole)) {
@@ -719,9 +710,7 @@ final class Engine {
             String ownPath = entry == null ? null : Json.string(entry.get("path"));
             own.add(ownPath == null || ownPath.isEmpty() ? List.of() : Arrays.asList(ownPath.split("\\.", -1)));
             if (entry != null) {
-                Views.inputsOf(entry.get("conditions"), read -> {
-                    if (read instanceof String) own.add(Arrays.asList(((String) read).split("\\.", -1)));
-                });
+                Views.inputsOf(entry.get("conditions"), read -> own.add(Arrays.asList(read.split("\\.", -1))));
             }
             waits.add(own);
         }
@@ -740,8 +729,8 @@ final class Engine {
                 List<List<String>> wait = waits.get(entryIndex);
                 if (found.stream().anyMatch(path -> wait.stream().anyMatch(scope -> atOrInside(path, scope)))) continue;
                 if (!run.match.match(entry.get("conditions"), input)) continue;
-                String path = Json.string(entry.get("path"));
-                List<String> parts = path == null || path.isEmpty() ? List.of() : Arrays.asList(path.split("\\.", -1));
+                // The entry's own path, split once when compiled.
+                List<String> parts = wait.get(0);
                 List<Messages.Scope> scopes = new ArrayList<>(at.scopes);
                 Object field = node;
                 for (int index = 0; index < parts.size(); index++) {
@@ -754,9 +743,8 @@ final class Engine {
                 issuePath.addAll(parts);
                 List<String> mpath = new ArrayList<>(at.mpath);
                 mpath.addAll(parts);
-                report(run, at, "refine", params("refine", entry.get("key")), issuePath,
-                    new Messages.Lookup(mpath, scopes, parts.isEmpty() ? at.title : titleOf(field, resolve),
-                        Json.string(entry.get("message"))), null);
+                report(run, new Position(issuePath, mpath, scopes, parts.isEmpty() ? at.title : titleOf(field, resolve),
+                    Json.string(entry.get("message"))), "refine", params("refine", entry.get("key")));
             }
         };
     }

@@ -342,6 +342,65 @@ class SchemasTest {
         for (String evaluation : seen) assertEquals("schema signUp", evaluation);
     }
 
+    @Test
+    void aFieldKeyThatStartsWithADigitButIsNotAnIndexGivesTheHandleAtGives() {
+        Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
+            .datafileString(datafile("1", "{\"login\":{\"hash\":\"l1\",\"type\":\"object\",\"properties\":{"
+                + "\"2fa\":{\"type\":\"string\"},\"01\":{\"type\":\"string\"},\"a.b\":{\"type\":\"string\"}}}}"))
+            .logLevel(FeaturevisorLogLevel.WARN));
+        SchemaHandle login = Schemas.create(f).get("login");
+        List<SchemaHandle> fields = login.getFields();
+        assertEquals(List.of("01", "2fa", "a.b"), List.of(fields.get(0).getName(), fields.get(1).getName(), fields.get(2).getName()));
+        assertSame(login.at("01"), fields.get(0));
+        assertSame(login.at("2fa"), fields.get(1));
+        assertEquals("2fa", fields.get(1).getPath());
+    }
+
+    @Test
+    void aNodeCompilesOnceForTheInstanceWhateverHandleAsksForIt() {
+        Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
+            .datafileString(datafile("1", "{\"list\":{\"hash\":\"l1\",\"type\":\"array\"}}"))
+            .logLevel(FeaturevisorLogLevel.WARN));
+        Store store = new Store(f);
+        try {
+            Resolver.Resolved root = store.resolve("list");
+            assertSame(root.validate, store.resolve("list").validate);
+            assertSame(root.validate, store.compile(root.node));
+            // Every item of an array without `items` is the same node, so a view's fields share a validator too.
+            Store.Location first = Store.locate(store, root.node, Paths.parse("[0]"), List.of(), List.of(), null);
+            Store.Location second = Store.locate(store, root.node, Paths.parse("[1]"), List.of(), List.of(), null);
+            assertSame(first.node, second.node);
+        } finally {
+            store.close();
+        }
+    }
+
+    @Test
+    void compiledNodesSurviveADatafileThatLeavesThemAloneForOneChangeAndGoAfterTwo() {
+        Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
+            .datafileString(datafile("1", SCHEMAS))
+            .logLevel(FeaturevisorLogLevel.WARN));
+        Store store = new Store(f);
+        try {
+            Resolver.Resolved first = store.resolve("signUp");
+            // A merge whose patch leaves the schemas section out keeps the entry objects.
+            f.setDatafile("{\"schemaVersion\":\"4\",\"revision\":\"2\",\"segments\":{},\"features\":{},\"variables\":{}}", false);
+            assertSame(first.node, store.entry("signUp"));
+            assertSame(first.validate, store.resolve("signUp").validate);
+            // The hit moved into the new generation, so it outlives the next change as well.
+            f.setDatafile("{\"schemaVersion\":\"4\",\"revision\":\"3\",\"segments\":{},\"features\":{},\"variables\":{}}", false);
+            assertSame(first.validate, store.resolve("signUp").validate);
+            // A node nobody asked for through two changes is gone.
+            Resolver.Resolved unused = store.resolve("spaced");
+            f.setDatafile("{\"schemaVersion\":\"4\",\"revision\":\"4\",\"segments\":{},\"features\":{},\"variables\":{}}", false);
+            f.setDatafile("{\"schemaVersion\":\"4\",\"revision\":\"5\",\"segments\":{},\"features\":{},\"variables\":{}}", false);
+            assertSame(unused.node, store.entry("spaced"));
+            assertFalse(unused.validate == store.resolve("spaced").validate);
+        } finally {
+            store.close();
+        }
+    }
+
     private static List<String> codesAt(ValidationResult result) {
         List<String> codes = new ArrayList<>();
         for (SchemaIssue issue : result.getIssues()) {

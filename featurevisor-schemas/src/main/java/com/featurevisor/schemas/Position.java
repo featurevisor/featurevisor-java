@@ -7,12 +7,12 @@ final class Position extends Messages.Lookup {
     final List<Object> path;
 
     Position(List<Object> path, List<String> mpath, List<Messages.Scope> scopes, String title) {
-        super(mpath, scopes, title, null);
-        this.path = path;
+        this(path, mpath, scopes, title, null);
     }
 
-    Position(List<Object> path, Messages.Lookup lookup) {
-        super(lookup.mpath, lookup.scopes, lookup.title, lookup.own);
+    /** With the message an {@code issues} entry words its issue by. */
+    Position(List<Object> path, List<String> mpath, List<Messages.Scope> scopes, String title, String own) {
+        super(mpath, scopes, title, own);
         this.path = path;
     }
 }

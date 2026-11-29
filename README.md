@@ -45,10 +45,10 @@ The Featurevisor Java SDK evaluates flags, variations and variables in Java and 
   - [Get a handle](#get-a-handle)
   - [Read constraints and choices](#read-constraints-and-choices)
   - [Read annotations](#read-annotations)
+  - [Follow the values typed so far](#follow-the-values-typed-so-far)
   - [Choose the messages](#choose-the-messages)
   - [Check in code](#check-in-code)
   - [Options from your application](#options-from-your-application)
-  - [Follow the values typed so far](#follow-the-values-typed-so-far)
   - [Validate on the server](#validate-on-the-server)
   - [Listen for changes](#listen-for-changes)
   - [Patterns](#patterns)
@@ -739,13 +739,13 @@ It holds no copy of the schemas. Every call reads the datafile `f` has now, so a
 ### Validate a value
 
 ```java
-Map<String, Object> signUp = Map.of(
+Map<String, Object> value = Map.of(
     "email", "user-1@example.com",
     "displayName", "A",
     "country", "nl"
 );
 
-ValidationResult result = s.validate("signUp", signUp);
+ValidationResult result = s.validate("signUp", value);
 
 if (!result.isValid()) {
     // show result.getIssues() beside the form's fields
@@ -788,7 +788,7 @@ Validation reports every issue it finds, so a form can mark every field at once.
 
 ### Get a handle
 
-`s.get(key)` gives the schema's handle:
+A handle is one schema as an object your code holds: it validates, and describes the schema's fields, constraints, choices and annotations for a form. `s.get(key)` gives one:
 
 ```java
 SchemaHandle signUp = s.get("signUp");
@@ -796,20 +796,20 @@ SchemaHandle signUp = s.get("signUp");
 
 A handle is stable, and reads the current datafile whenever it is used, so keep one for the life of the application.
 
-| Member                                               | What it is                                                                            |
-| ---------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `validate`, `isValid`, `parse`                       | As on `s`, without the key                                                            |
-| `validateAsync`                                      | Validation as a `CompletableFuture`, for [checks in code](#check-in-code)             |
-| `at(path)`                                           | The handle of one field, such as `at("displayName")`                                  |
-| `getFields()`                                        | An object's fields' handles, in [order](#read-annotations), each with its `getName()` |
-| `getConstraints()`, `getFieldConstraints()`          | HTML validation attributes, [below](#read-constraints-and-choices)                    |
-| `getOptions()`, `getFieldOptions()`, `option(value)` | Its choices, and one of them by value                                                 |
-| `getKind()`                                          | What its rules make the field, such as `FieldKind.SELECT`                             |
-| `getAnnotations()`                                   | Its [annotations](#read-annotations)                                                  |
-| `withInput(input)`                                   | The same handle with an [input](#follow-the-values-typed-so-far)                      |
-| `getReads()`                                         | The fields its rules' conditions read                                                 |
-| `subscribe(listener)`                                | A call when a [new datafile](#listen-for-changes) changes the schema                  |
-| `getKey()`, `getPath()`, `getName()`                 | The schema's key, and the field's path and own name                                   |
+| Member                                               | What it is                                                                                     |
+| ---------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `validate`, `isValid`, `parse`                       | As on `s`, without the key                                                                     |
+| `validateAsync`                                      | Validation as a `CompletableFuture`, for [checks in code](#check-in-code)                      |
+| `at(path)`                                           | The handle of one field, such as `at("displayName")`                                           |
+| `getFields()`                                        | An object's fields' handles, in [order](#read-annotations), each with its `getName()`          |
+| `getConstraints()`, `getFieldConstraints()`          | HTML validation attributes, by field path on an object, [below](#read-constraints-and-choices) |
+| `getOptions()`, `getFieldOptions()`, `option(value)` | Its choices, by field path on an object, and one choice by value                               |
+| `getKind()`                                          | What its rules make the field, such as `FieldKind.SELECT`                                      |
+| `getAnnotations()`                                   | Its [annotations](#read-annotations)                                                           |
+| `withInput(input)`                                   | The same handle with an [input](#follow-the-values-typed-so-far)                               |
+| `getReads()`                                         | The fields its rules' conditions read                                                          |
+| `subscribe(listener)`                                | A call when a [new datafile](#listen-for-changes) changes the schema                           |
+| `getKey()`, `getPath()`, `getName()`                 | The schema's key, and the field's path and own name                                            |
 
 `at` takes a field name as form libraries write it: `address.city`, `items.0.name` or `items[0].name`, and `items[].name` for every item alike. It follows references and stops at `oneOf`. A path the schema lacks fails closed with `schemaNotFound`.
 
@@ -858,6 +858,22 @@ signUp.getFields().stream().map(SchemaHandle::getPath).toList();
 
 `default` is the value a form starts a field with, and a handle from `withInput` has the one a [mutation sets](https://featurevisor.com/docs/schemas/#start-a-field-with-a-value). Fields an `order` annotation leaves out come after it, in name order by Unicode code point, as in every SDK. A field or schema the datafile lacks has no annotations. [Annotations](https://featurevisor.com/docs/schemas/#annotations) on Schemas writes them.
 
+### Follow the values typed so far
+
+A handle's constraints and choices describe the schema's own rules, which no condition changes. `withInput(input)` gives the same handle with an input, such as a form's values, with the [mutations](https://featurevisor.com/docs/schemas/#mutations) that match it applied, so a tax ID shows as required once a business account is chosen:
+
+```java
+Map<String, Object> values = Map.of(
+    "accountType", "business",
+    "country", "nl"
+);
+
+signUp.at("taxId").getConstraints().isRequired();                  // false
+signUp.withInput(values).at("taxId").getConstraints().isRequired(); // true
+```
+
+Every member follows the input, at every depth. `getReads()` lists the fields the conditions of a handle's mutations and issues read, so a form can validate again only when one of them changes.
+
 ### Choose the messages
 
 `SchemasOptions` words every schema's issues, per code, as a template or a `SchemaMessage`:
@@ -874,11 +890,11 @@ Schemas s = Schemas.create(f, new SchemasOptions()
 3. The application's, from `SchemasOptions`.
 4. The default, in English.
 
-A `translator` on `SchemasOptions` gets each issue, with the message chosen, and returns what the issue says, or `null` to keep it. Keep the text in your translation system, and let schemas and messages hold keys, such as `errors.required`, which the translator turns into text.
+A `translator` on `SchemasOptions` gets each issue, with the message chosen, and returns what the issue says, or `null` to keep it. With translations, messages hold keys, such as `errors.required`, and the translator turns each into text.
 
 ### Check in code
 
-Some checks need your application, such as whether a display name is taken. Give them to a handle with `HandleOptions.refine`, each a `Refinement` with a key, a path, a check and a message:
+Some checks need your application, such as whether a display name is taken. Give them to a handle with `HandleOptions.refine`, each a `Refinement` with a key and a check, and the path it checks, a message and `reads` as it needs them:
 
 ```java
 SchemaHandle signUp = s.get("signUp", new HandleOptions()
@@ -891,6 +907,7 @@ ValidationResult result = signUp.validate(value);
 
 - A check gets the value at its path, and a `CheckInfo` with the whole input and the context, where `info.read("country")` reads another field. It returns `true` when the value passes.
 - It runs after the schema's rules, and only when nothing at or inside its path has an issue already, so a name that is too short never reaches your database.
+- Without a path, the check gets the whole value, and runs only when the value has no issue at all. `reads` names other fields whose issues hold it back too, such as `items` for a check of an order's total.
 - Its issue has code `refine` and the `refine` param `"nameAvailable"`, with the field's title. A check that throws gives `refineError`, and validation fails closed.
 - `Refinement.async` takes a check returning a `CompletionStage`. `validate` waits for it, and `validateAsync` returns a `CompletableFuture` instead.
 
@@ -915,22 +932,6 @@ List<SchemaOption> suggestions = city.search("am").join();
 - `search` returns choices shaped like `getOptions()`, or values alone. A handle's `search` passes it the values given to `withInput`, so the cities follow the country. `canSearch()` says whether a field has one.
 - `lookup` returns the choice for a value, `true` when it carries nothing more, or `null` when there is none. A handle's `lookup(value)` returns the schema's own choice first, then the source's.
 - Validation runs `lookup` as a [check in code](#check-in-code), after the schema's rules, only for a value that is there, and not while a field `reads` names has an issue. A value it cannot find has code `enum`, worded by its message. `searchAsync` and `lookupAsync` take sources that answer later.
-
-### Follow the values typed so far
-
-A handle's constraints and choices describe the schema's own rules, which no condition changes. `withInput(input)` gives the same handle with an input, such as a form's values, with the [mutations](https://featurevisor.com/docs/schemas/#mutations) that match it applied, so a tax ID shows as required once a business account is chosen:
-
-```java
-Map<String, Object> values = Map.of(
-    "accountType", "business",
-    "country", "nl"
-);
-
-signUp.at("taxId").getConstraints().isRequired();                  // false
-signUp.withInput(values).at("taxId").getConstraints().isRequired(); // true
-```
-
-Every member follows the input, at every depth. `getReads()` lists the fields the conditions of a handle's mutations and issues read, so a form can validate again only when one of them changes.
 
 ### Validate on the server
 

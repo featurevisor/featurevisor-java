@@ -7,6 +7,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BiFunction;
 
 /** What a handle derives from its node: constraints, choices, kind, field order and annotations. */
 final class Derived {
@@ -99,26 +100,35 @@ final class Derived {
         return new FieldConstraints(isRequired, minLength, maxLength, min, max, step, multiple);
     }
 
-    /** An object's fields' constraints by dot path, nested objects included and lists left to their rows' handles. */
-    static Map<String, FieldConstraints> fieldConstraints(Object node, Resolver resolve) {
+    /**
+     * What {@code read} makes of each field of an object, by dot path, nested objects
+     * included and lists left to their rows' handles. A field it reads null for has no entry.
+     */
+    private static <T> Map<String, T> byPath(Object node, Resolver resolve, BiFunction<Object, Boolean, T> read) {
         Map<String, Object> resolved = Engine.resolveNode(node, resolve);
-        Map<String, FieldConstraints> result = new LinkedHashMap<>();
-        if (isObjectNode(resolved)) collectConstraints(resolved, "", resolve, result, identitySet());
+        Map<String, T> result = new LinkedHashMap<>();
+        if (isObjectNode(resolved)) walk(resolved, "", resolve, read, result, identitySet());
         return Collections.unmodifiableMap(result);
     }
 
-    private static void collectConstraints(Map<String, Object> node, String prefix, Resolver resolve,
-            Map<String, FieldConstraints> result, Set<Object> seen) {
+    private static <T> void walk(Map<String, Object> node, String prefix, Resolver resolve,
+            BiFunction<Object, Boolean, T> read, Map<String, T> result, Set<Object> seen) {
         if (!seen.add(node)) return;
         Map<String, Object> properties = Json.map(node.get("properties"));
         if (properties == null) return;
         List<?> required = node.get("required") instanceof List ? (List<?>) node.get("required") : List.of();
         for (Map.Entry<String, Object> entry : properties.entrySet()) {
             String path = prefix + entry.getKey();
-            result.put(path, constraints(entry.getValue(), required.contains(entry.getKey()), resolve));
+            T found = read.apply(entry.getValue(), required.contains(entry.getKey()));
+            if (found != null) result.put(path, found);
             Map<String, Object> child = Engine.resolveNode(entry.getValue(), resolve);
-            if (isObjectNode(child)) collectConstraints(child, path + ".", resolve, result, seen);
+            if (isObjectNode(child)) walk(child, path + ".", resolve, read, result, seen);
         }
+    }
+
+    /** An object's fields' constraints by dot path. */
+    static Map<String, FieldConstraints> fieldConstraints(Object node, Resolver resolve) {
+        return byPath(node, resolve, (property, required) -> constraints(property, required, resolve));
     }
 
     /**
@@ -176,24 +186,10 @@ final class Derived {
 
     /** An object's fields' choices by dot path, only for fields that list some. */
     static Map<String, List<SchemaOption>> fieldOptions(Object node, Resolver resolve) {
-        Map<String, Object> resolved = Engine.resolveNode(node, resolve);
-        Map<String, List<SchemaOption>> result = new LinkedHashMap<>();
-        if (isObjectNode(resolved)) collectOptions(resolved, "", resolve, result, identitySet());
-        return Collections.unmodifiableMap(result);
-    }
-
-    private static void collectOptions(Map<String, Object> node, String prefix, Resolver resolve,
-            Map<String, List<SchemaOption>> result, Set<Object> seen) {
-        if (!seen.add(node)) return;
-        Map<String, Object> properties = Json.map(node.get("properties"));
-        if (properties == null) return;
-        for (Map.Entry<String, Object> entry : properties.entrySet()) {
-            String path = prefix + entry.getKey();
-            List<SchemaOption> choices = choicesOf(entry.getValue(), resolve, false, identitySet());
-            if (choices != null) result.put(path, Collections.unmodifiableList(choices));
-            Map<String, Object> child = Engine.resolveNode(entry.getValue(), resolve);
-            if (isObjectNode(child)) collectOptions(child, path + ".", resolve, result, seen);
-        }
+        return byPath(node, resolve, (property, required) -> {
+            List<SchemaOption> choices = choicesOf(property, resolve, false, identitySet());
+            return choices == null ? null : Collections.unmodifiableList(choices);
+        });
     }
 
     /**

@@ -108,7 +108,7 @@ final class Views {
     }
 
     /** Calls back with the input paths conditions read, in {@code input} and {@code valueFrom}, through every group. */
-    static void inputsOf(Object conditions, Consumer<Object> found) {
+    static void inputsOf(Object conditions, Consumer<String> found) {
         // Datafiles can carry conditions as JSON text, as features' are.
         if (conditions instanceof String) {
             String text = ((String) conditions).stripLeading();
@@ -125,8 +125,8 @@ final class Views {
         }
         Map<String, Object> map = Json.map(conditions);
         if (map == null) return;
-        found.accept(map.get("input"));
-        if (map.get("valueFrom") instanceof Map) found.accept(Json.get(map.get("valueFrom"), "input"));
+        if (map.get("input") instanceof String) found.accept((String) map.get("input"));
+        if (Json.get(map.get("valueFrom"), "input") instanceof String) found.accept((String) Json.get(map.get("valueFrom"), "input"));
         for (String group : List.of("and", "or", "not")) inputsOf(map.get(group), found);
     }
 
@@ -148,8 +148,7 @@ final class Views {
             if (!(current.get(list) instanceof List)) continue;
             for (Object entry : (List<?>) current.get(list)) {
                 inputsOf(Json.get(entry, "conditions"), path -> {
-                    if (!(path instanceof String)) return;
-                    String joined = at.isEmpty() ? (String) path : at + "." + path;
+                    String joined = join(at, path);
                     if (!reads.contains(joined)) reads.add(joined);
                 });
             }

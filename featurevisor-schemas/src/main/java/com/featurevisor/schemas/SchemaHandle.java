@@ -457,7 +457,7 @@ public final class SchemaHandle {
         // Answers can arrive on other threads, and the run's list is not theirs to share.
         synchronized (run) {
             int before = run.issues.size();
-            Engine.report(run, new Position(at, lookup), code, params, at, lookup, own);
+            Engine.report(run, new Position(at, lookup.mpath, lookup.scopes, lookup.title), code, params, own);
             List<SchemaIssue> added = run.issues.subList(before, run.issues.size());
             slot.addAll(added);
             added.clear();
@@ -477,7 +477,10 @@ public final class SchemaHandle {
      * {@code a.b}, {@code *} or {@code 2024}, which a path would read otherwise.
      */
     SchemaHandle child(String key) {
-        if (key.matches("[^.\\[\\]*\\d][^.\\[\\]]*")) return at(key);
+        if (!key.isEmpty() && !key.equals("*") && !Paths.isIndex(key) && key.indexOf('.') < 0 && key.indexOf('[') < 0
+                && key.indexOf(']') < 0) {
+            return at(key);
+        }
         return handle("\u0000" + key, () -> List.of(Paths.Step.key(key)));
     }
 
