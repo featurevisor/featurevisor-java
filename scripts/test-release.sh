@@ -20,8 +20,13 @@ if [[ -f pom.xml ]]; then
   mkdir -p "$directory/featurevisor-sdk/src/main/java/com/featurevisor/cli"
   cp featurevisor-sdk/src/main/java/com/featurevisor/cli/CLI.java "$directory/featurevisor-sdk/src/main/java/com/featurevisor/cli/"
 fi
-# Both installation examples must agree, even when the other is correct.
-for occurrence in 1 2; do
+# Every installation example must agree, even when the others are correct.
+occurrences="$(grep -Ec "<version>$version</version>|from: .*$version" README.md)"
+if [[ "$occurrences" -lt 3 ]]; then
+  echo "Expected an installation version for the SDK, schemas and provider, found $occurrences" >&2
+  exit 1
+fi
+for occurrence in $(seq 1 "$occurrences"); do
   awk -v version="$version" -v occurrence="$occurrence" '
     index($0, version) && (/from: / || /<version>/) {
       count++
@@ -34,7 +39,7 @@ for occurrence in 1 2; do
     exit 1
   fi
 done
-checks=9
+checks=$((7 + occurrences))
 if [[ -f pom.xml ]]; then
   cp README.md "$directory/"
   for file in pom.xml featurevisor-sdk/src/main/java/com/featurevisor/cli/CLI.java; do

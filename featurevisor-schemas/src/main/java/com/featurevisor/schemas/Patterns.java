@@ -27,6 +27,12 @@ final class Patterns {
 
     private static final Object FAILED = new Object();
     private static final Map<String, Object> CACHE = new ConcurrentHashMap<>();
+    /** The most patterns kept, compiled or failed, so patterns a datafile never repeats cannot grow it. */
+    static final int MAX_CACHED = 4096;
+
+    static int cached() {
+        return CACHE.size();
+    }
 
     /** The pattern compiled, or null when Java cannot compile it. */
     static Pattern compile(String source) {
@@ -37,7 +43,10 @@ final class Patterns {
             } catch (IllegalArgumentException failed) {
                 cached = FAILED;
             }
-            if (CACHE.size() < 4096) CACHE.put(source, cached);
+            // Failures too, and never more than the bound, which a check and a put apart could pass.
+            synchronized (CACHE) {
+                if (CACHE.size() < MAX_CACHED) CACHE.put(source, cached);
+            }
         }
         return cached == FAILED ? null : (Pattern) cached;
     }

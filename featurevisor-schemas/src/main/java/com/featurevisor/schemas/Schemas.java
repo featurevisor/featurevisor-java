@@ -42,20 +42,28 @@ public final class Schemas implements AutoCloseable {
         return new Schemas(f, options);
     }
 
-    /** A schema's handle, the same one for the same key. */
+    /** A schema's handle, the same one for the same key. A key the datafile lacks keeps no handle. */
     public SchemaHandle get(String key) {
         SchemaHandle handle = handles.get(key);
         if (handle == null) {
             handle = new SchemaHandle(context, key, null);
-            SchemaHandle existing = handles.putIfAbsent(key, handle);
-            if (existing != null) handle = existing;
+            // Only for a key the datafile has, so asking for keys it lacks keeps nothing.
+            if (store.entry(key) != null) {
+                SchemaHandle existing = handles.putIfAbsent(key, handle);
+                if (existing != null) handle = existing;
+            }
         }
         return handle;
     }
 
-    /** A schema's handle with a form's messages, refinements and option sources. */
+    /**
+     * A schema's handle with a form's messages, refinements and option sources, the same one for the
+     * same options object, compared by identity. The handles are kept with the options object, so they
+     * go when it does.
+     */
     public SchemaHandle get(String key, HandleOptions options) {
-        return options == null ? get(key) : new SchemaHandle(context, key, options);
+        if (options == null) return get(key);
+        return options.handle(context, key, store.entry(key) != null);
     }
 
     public ValidationResult validate(String key, Object value) {

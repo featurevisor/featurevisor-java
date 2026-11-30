@@ -40,12 +40,28 @@ final class Engine {
             params.put("title", at.title);
         }
         String message = Messages.choose(code, params, at.path, at, run.sources, ownMessage);
-        SchemaIssue issue = new SchemaIssue(message, new ArrayList<>(at.path), code, params, run.schema, null);
-        if (run.translate != null) {
+        run.issues.add(new SchemaIssue(message, new ArrayList<>(at.path), code, params, run.schema, null));
+    }
+
+    /**
+     * Hands each issue from an index on to the instance's message translator, the last step of
+     * its wording, once mutations have named their issues, so a translator sees {@code mutation}.
+     */
+    static void translate(Run run, int from) {
+        if (run.translate == null) return;
+        for (int index = from; index < run.issues.size(); index++) {
+            SchemaIssue issue = run.issues.get(index);
             String translated = run.translate.translate(issue, run.sources.info);
-            if (translated != null) issue = issue.withMessage(translated);
+            if (translated != null) run.issues.set(index, issue.withMessage(translated));
         }
-        run.issues.add(issue);
+    }
+
+    /** Where a missing field's issue sits: at the field, worded by the messages for that field, with its title. */
+    static Position missingField(List<Object> path, List<String> mpath, List<Messages.Scope> scopes, Object field,
+            Resolver resolve) {
+        List<Messages.Scope> all = new ArrayList<>(scopes);
+        ownScopes(field, mpath.size(), resolve, all);
+        return new Position(path, mpath, all, titleOf(field, resolve));
     }
 
     static Map<String, Object> params(Object... pairs) {
@@ -345,16 +361,12 @@ final class Engine {
         return (value, run, at) -> {
             Map<?, ?> object = (Map<?, ?>) value;
 
-            if (properties != null) {
-                for (String key : required) {
-                    if (object.containsKey(key)) continue;
-                    // A missing key's issue is at the key, worded by the messages for that field, with its title.
-                    List<String> mpath = append(at.mpath, key);
-                    List<Messages.Scope> scopes = new ArrayList<>(at.scopes);
-                    ownScopes(properties.get(key), mpath.size(), resolve, scopes);
-                    report(run, new Position(append(at.path, key), mpath, scopes, titleOf(properties.get(key), resolve)),
-                        "required", params("key", key));
-                }
+            // Each key `required` lists must be there, whatever `properties` holds.
+            for (String key : required) {
+                if (object.containsKey(key)) continue;
+                // A missing key's issue is at the key, worded by the messages for that field, with its title.
+                report(run, missingField(append(at.path, key), append(at.mpath, key), at.scopes,
+                    properties == null ? null : properties.get(key), resolve), "required", params("key", key));
             }
 
             for (Map.Entry<?, ?> entry : object.entrySet()) {
@@ -393,8 +405,10 @@ final class Engine {
     }
 
     /**
-     * References a walk follows inside one another. Only a schema that references itself
-     * without reading deeper into the value gets this far, so the walk fails closed there.
+     * The most references a validation follows inside one another, which limits how deep a value
+     * can nest through them: a tree whose nodes each reference the tree's schema can be 128 levels
+     * deep. A loop of references at one value, which lint rejects, reaches the limit too. Past it,
+     * the walk fails closed.
      */
     static final int MAX_REFERENCE_DEPTH = 128;
 
@@ -457,6 +471,8 @@ final class Engine {
     /** A node's rules by its type: the type itself, then the keywords that type takes. */
     private static Validator compileTyped(Map<String, Object> node, Resolver resolve) {
         String type = Json.string(node.get("type"));
+        // A type it does not know, such as `null` or any other name, fails every value.
+        boolean typed = node.containsKey("type");
         boolean known = type != null && List.of("string", "integer", "number", "boolean", "array", "object").contains(type);
         // With a type, only its own keywords can apply, so only they are compiled.
         Validator string = type == null || type.equals("string") ? compileString(node, resolve) : null;
@@ -465,8 +481,8 @@ final class Engine {
         Validator object = type == null || type.equals("object") ? compileObject(node, resolve) : null;
 
         return (value, run, at) -> {
-            if (known && !typeMatches(type, value)) {
-                report(run, at, "type", params("type", type, "received", Json.kindOf(value)));
+            if (typed && (!known || !typeMatches(type, value))) {
+                report(run, at, "type", params("type", node.get("type"), "received", Json.kindOf(value)));
                 return;
             }
             if (value instanceof String) { if (string != null) string.validate(value, run, at); }

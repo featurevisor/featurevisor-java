@@ -113,7 +113,18 @@ final class Derived {
 
     private static <T> void walk(Map<String, Object> node, String prefix, Resolver resolve,
             BiFunction<Object, Boolean, T> read, Map<String, T> result, Set<Object> seen) {
+        // The objects on the way to this one, so a schema that comes back to itself stops,
+        // while one used by two fields, such as an address, is walked for each.
         if (!seen.add(node)) return;
+        try {
+            walkFields(node, prefix, resolve, read, result, seen);
+        } finally {
+            seen.remove(node);
+        }
+    }
+
+    private static <T> void walkFields(Map<String, Object> node, String prefix, Resolver resolve,
+            BiFunction<Object, Boolean, T> read, Map<String, T> result, Set<Object> seen) {
         Map<String, Object> properties = Json.map(node.get("properties"));
         if (properties == null) return;
         List<?> required = node.get("required") instanceof List ? (List<?>) node.get("required") : List.of();
@@ -140,7 +151,17 @@ final class Derived {
      */
     private static List<SchemaOption> choicesOf(Object node, Resolver resolve, boolean branch, Set<Object> seen) {
         Map<String, Object> resolved = Engine.resolveNode(node, resolve);
+        // The nodes on the way, so a loop stops while two branches naming one schema both count.
         if (resolved == null || !seen.add(resolved)) return null;
+        try {
+            return choicesFrom(node, resolved, resolve, branch, seen);
+        } finally {
+            seen.remove(resolved);
+        }
+    }
+
+    private static List<SchemaOption> choicesFrom(Object node, Map<String, Object> resolved, Resolver resolve,
+            boolean branch, Set<Object> seen) {
         if (resolved.get("enum") instanceof List) {
             List<SchemaOption> choices = new ArrayList<>();
             for (Object value : (List<?>) resolved.get("enum")) choices.add(new SchemaOption(value, Engine.optionEntry(resolved, value)));
@@ -237,22 +258,35 @@ final class Derived {
 
     /** What a node's rules make a field, or null for a {@code oneOf} of shapes. */
     static FieldKind kind(Object node, Resolver resolve) {
+        return kind(node, resolve, identitySet());
+    }
+
+    /** With the nodes on the way, so a schema that comes back to itself, such as a list of such lists, stops. */
+    private static FieldKind kind(Object node, Resolver resolve, Set<Object> seen) {
         Map<String, Object> resolved = Engine.resolveNode(node, resolve);
-        if (resolved == null) return null;
+        if (resolved == null || !seen.add(resolved)) return null;
+        try {
+            return kindOf(resolved, resolve, seen);
+        } finally {
+            seen.remove(resolved);
+        }
+    }
+
+    private static FieldKind kindOf(Map<String, Object> resolved, Resolver resolve, Set<Object> seen) {
         if (resolved.get("enum") instanceof List || resolved.containsKey("const") || Engine.isConstList(resolved, resolve)) {
             return isBooleanChoice(valuesOf(resolved, resolve)) ? FieldKind.BOOLEAN : FieldKind.SELECT;
         }
         if (resolved.get("oneOf") instanceof List) {
             // A nullable field is what its other branch is.
             Map<String, Object> rules = nonNullBranch(resolved, resolve);
-            return rules == null ? null : kind(rules, resolve);
+            return rules == null ? null : kind(rules, resolve, seen);
         }
         Object type = resolved.get("type");
         if ("string".equals(type)) {
             Object format = resolved.get("format");
             return "date-time".equals(format) ? FieldKind.DATE_TIME : "semver".equals(format) ? FieldKind.VERSION : FieldKind.TEXT;
         }
-        if ("array".equals(type)) return kind(resolved.get("items"), resolve) == FieldKind.SELECT ? FieldKind.MULTISELECT : FieldKind.LIST;
+        if ("array".equals(type)) return kind(resolved.get("items"), resolve, seen) == FieldKind.SELECT ? FieldKind.MULTISELECT : FieldKind.LIST;
         if ("integer".equals(type) || "number".equals(type)) return FieldKind.NUMBER;
         if ("boolean".equals(type)) return FieldKind.BOOLEAN;
         return isObjectNode(resolved) ? FieldKind.OBJECT : null;

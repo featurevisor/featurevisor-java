@@ -12,6 +12,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -97,12 +98,15 @@ public final class SchemaHandle {
     private static final class Memo {
         final Object entry;
         final String revision;
+        /** For a view, how many times the context or sticky values had changed, or null for a handle without one. */
+        final Long contextVersion;
         final Described described;
         final Map<String, Object> made = new ConcurrentHashMap<>();
 
-        Memo(Object entry, String revision, Described described) {
+        Memo(Object entry, String revision, Long contextVersion, Described described) {
             this.entry = entry;
             this.revision = revision;
+            this.contextVersion = contextVersion;
             this.described = described;
         }
     }
@@ -175,7 +179,8 @@ public final class SchemaHandle {
 
     /**
      * Validates a value, completing when every check in code has answered. The
-     * rules and checks that answer at once run on the calling thread.
+     * rules and checks that answer at once run on the calling thread. Cancelling the
+     * future stops waiting for the checks, and does not reach the application's own work.
      */
     public CompletableFuture<ValidationResult> validateAsync(Object value, Map<String, Object> context) {
         Object input = Json.plain(value);
@@ -247,13 +252,16 @@ public final class SchemaHandle {
     private Located applyRules(Object value, Run run) {
         Located located = locate(value, run);
         if (located == null) {
-            context.store.reportMissing(key);
+            // A field the schema lacks is not a schema the datafile lacks.
+            if (context.store.entry(key) == null) context.store.reportMissing(key);
             Position position = new Position(new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), null);
             Engine.report(run, position, "schemaNotFound",
                 steps.isEmpty() ? Engine.params("schema", key) : Engine.params("schema", key, "field", path));
-            return null;
+        } else {
+            located.validate.validate(value, run, new Position(new ArrayList<>(), located.lookup.mpath, located.lookup.scopes, null));
         }
-        located.validate.validate(value, run, new Position(new ArrayList<>(), located.lookup.mpath, located.lookup.scopes, null));
+        // Last, once mutations have named their issues.
+        Engine.translate(run, 0);
         return located;
     }
 
@@ -366,6 +374,8 @@ public final class SchemaHandle {
         // Each check's issues keep their place, whatever order answers arrive in.
         List<List<SchemaIssue>> slots = new ArrayList<>();
         List<CompletableFuture<?>> pending = new ArrayList<>();
+        // Set once the validation is cancelled, since a check that fails then says nothing.
+        AtomicBoolean stopped = new AtomicBoolean();
 
         for (Check check : checks) {
             List<Target> targets = new ArrayList<>();
@@ -380,12 +390,16 @@ public final class SchemaHandle {
                         ? ((Refinement) check.owner).run(target.value, info)
                         : ((OptionSource) check.owner).runLookup(target.value, info);
                 } catch (RuntimeException failed) {
+                    broke(check, failed, stopped);
                     reportCheck(run, located, slot, "refineError", check, target.path);
                     continue;
                 }
                 if (outcome instanceof CompletionStage) {
                     pending.add(((CompletionStage<?>) outcome).toCompletableFuture().handle((answer, error) -> {
-                        if (error != null) reportCheck(run, located, slot, "refineError", check, target.path);
+                        if (error != null) {
+                            broke(check, error, stopped);
+                            reportCheck(run, located, slot, "refineError", check, target.path);
+                        }
                         else if (!passes(check.kind, answer)) reportCheck(run, located, slot, failure(check.kind), check, target.path);
                         return null;
                     }));
@@ -404,11 +418,23 @@ public final class SchemaHandle {
         if (pending.isEmpty()) return CompletableFuture.completedFuture(finish.get());
         CompletableFuture<ValidationResult> result = CompletableFuture.allOf(pending.toArray(new CompletableFuture[0]))
             .thenApply(done -> finish.get());
-        // Cancelling the validation cancels what it waits for.
+        // Cancelling the validation stops waiting for the checks. It does not reach the application's own work.
         result.whenComplete((done, error) -> {
-            if (result.isCancelled()) for (CompletableFuture<?> future : pending) future.cancel(true);
+            if (result.isCancelled()) {
+                stopped.set(true);
+                for (CompletableFuture<?> future : pending) future.cancel(true);
+            }
         });
         return result;
+    }
+
+    /** A check that threw or completed exceptionally says why once per datafile, unless cancelling made it. */
+    private void broke(Check check, Throwable error, AtomicBoolean stopped) {
+        if (stopped.get()) return;
+        Throwable cause = error instanceof CompletionException && error.getCause() != null ? error.getCause() : error;
+        String owner = check.owner instanceof Refinement ? ((Refinement) check.owner).getKey() : ((OptionSource) check.owner).getKey();
+        String at = check.owner instanceof Refinement ? ((Refinement) check.owner).getPath() : ((OptionSource) check.owner).getPath();
+        context.store.checkFailed(key, owner, at, cause);
     }
 
     private static boolean blocked(Target target, Check check, List<SchemaIssue> ruleIssues, List<SchemaIssue> readIssues) {
@@ -458,6 +484,7 @@ public final class SchemaHandle {
         synchronized (run) {
             int before = run.issues.size();
             Engine.report(run, new Position(at, lookup.mpath, lookup.scopes, lookup.title), code, params, own);
+            Engine.translate(run, before);
             List<SchemaIssue> added = run.issues.subList(before, run.issues.size());
             slot.addAll(added);
             added.clear();
@@ -530,16 +557,22 @@ public final class SchemaHandle {
         });
     }
 
-    /** What a member derives from the node, kept until the datafile changes, since a field's can come from a referenced schema. */
+    /**
+     * What a member derives from the node, kept until the datafile changes, since a field's can come from a
+     * referenced schema. A view's is kept until the context or sticky values change too, since its mutations'
+     * conditions read them.
+     */
     @SuppressWarnings("unchecked")
     private <T> T derive(String kind, BiFunction<Object, Boolean, T> make, T otherwise) {
         Store store = context.store;
         Object entry = store.entry(key);
         if (entry == null) return otherwise;
         String revision = store.api.getRevision();
+        Long contextVersion = view == null ? null : store.contextVersion();
         Memo current = memo;
-        if (current == null || current.entry != entry || !java.util.Objects.equals(current.revision, revision)) {
-            current = new Memo(entry, revision, describe(view));
+        if (current == null || current.entry != entry || !java.util.Objects.equals(current.revision, revision)
+                || !java.util.Objects.equals(current.contextVersion, contextVersion)) {
+            current = new Memo(entry, revision, contextVersion, describe(view));
             memo = current;
         }
         Described described = current.described;

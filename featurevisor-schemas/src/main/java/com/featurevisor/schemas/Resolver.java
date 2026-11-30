@@ -10,17 +10,20 @@ interface Resolver {
     /** A schema's node, without compiling it, for what reads a node: references, annotations and messages. */
     Map<String, Object> node(String key);
 
-    /** Reports, once, a schema that follows references deeper than any value can need, which fails the value. */
+    /** Reports, once per datafile revision, a value nested too many references deep, which fails closed. */
     void referenceTooDeep(String schema);
 
     /** A node's rules with a combination of its mutations applied, the same object for the same combination. */
     Map<String, Object> mutated(Map<String, Object> node, String id, java.util.function.Supplier<Map<String, Object>> make);
 
-    /** Reports, once, a pattern Java cannot compile, which fails every value. */
+    /** Reports, once per datafile revision, a pattern Java cannot compile, which fails every value. */
     void unsupportedPattern(String pattern);
 
-    /** Reports, once per schema, mutations whose operations cannot be applied, which fail the value. */
+    /** Reports, once per schema and datafile revision, mutations whose operations cannot be applied, which fail the value. */
     void mutationFailed(String schema, RuntimeException error);
+
+    /** Reports, once per schema and check and datafile revision, a check or lookup that threw or completed exceptionally. */
+    void checkFailed(String schema, String check, String path, Throwable error);
 
     final class Resolved {
         final Map<String, Object> node;

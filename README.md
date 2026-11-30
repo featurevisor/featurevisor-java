@@ -52,13 +52,9 @@ The Featurevisor Java SDK evaluates flags, variations and variables in Java and 
   - [Validate on the server](#validate-on-the-server)
   - [Listen for changes](#listen-for-changes)
   - [Patterns](#patterns)
+  - [When a schema fails values closed](#when-a-schema-fails-values-closed)
 - [Close](#close)
 - [OpenFeature](#openfeature)
-- [Schemas](#schemas)
-  - [Handles](#handles)
-  - [Messages](#messages)
-  - [Checks in code](#checks-in-code)
-  - [Patterns](#patterns)
 - [CLI usage](#cli-usage)
   - [Test](#test)
   - [Benchmark](#benchmark)
@@ -796,7 +792,7 @@ A handle is one schema as an object your code holds: it validates, and describes
 SchemaHandle signUp = s.get("signUp");
 ```
 
-A handle is stable, and reads the current datafile whenever it is used, so keep one for the life of the application.
+A handle is stable, and reads the current datafile whenever it is used, so keep one for the life of the application. `s.get(key, options)` gives the same handle for the same `HandleOptions` object, so build the options once. A key the datafile lacks keeps no handle.
 
 | Member                                               | What it is                                                                                     |
 | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
@@ -854,7 +850,7 @@ A handle's `getAnnotations()` are its node's own, and `getFields()` gives an obj
 ```java
 signUp.getAnnotations().get("title"); // "Create your account"
 
-signUp.getFields().stream().map(SchemaHandle::getPath).toList();
+signUp.getFields().stream().map(SchemaHandle::getPath).collect(Collectors.toList());
 // [displayName, email, country]
 ```
 
@@ -907,11 +903,12 @@ SchemaHandle signUp = s.get("signUp", new HandleOptions()
 ValidationResult result = signUp.validate(value);
 ```
 
-- A check gets the value at its path, and a `CheckInfo` with the whole input and the context, where `info.read("country")` reads another field. It returns `true` when the value passes.
+- A check gets the value at its path, and a `CheckInfo` with the context and the input, where `info.read("country")` reads another field. The input is the whole value, except in a field's handle outside a [view](#follow-the-values-typed-so-far) taken at the schema's root, where it is the field's value. It returns `true` when the value passes.
 - It runs after the schema's rules, and only when nothing at or inside its path has an issue already, so a name that is too short never reaches your database.
 - Without a path, the check gets the whole value, and runs only when the value has no issue at all. `reads` names other fields whose issues hold it back too, such as `items` for a check of an order's total.
 - Its issue has code `refine` and the `refine` param `"nameAvailable"`, with the field's title. A check that throws gives `refineError`, and validation fails closed.
-- `Refinement.async` takes a check returning a `CompletionStage`. `validate` waits for it, and `validateAsync` returns a `CompletableFuture` instead.
+- `Refinement.async` takes a check returning a `CompletionStage`. `validate` waits for it, and `validateAsync` returns a `CompletableFuture` instead. Cancelling that future stops waiting for the checks. It does not reach the work your application started.
+- A check that throws, or completes exceptionally, also reports one `schema_check_error` [diagnostic](#when-a-schema-fails-values-closed).
 
 ### Options from your application
 
@@ -966,7 +963,20 @@ A datafile whose schema is unchanged calls nothing. `s.close()` stops every list
 
 ### Patterns
 
-Schema patterns are JavaScript regular expressions with the `u` flag, and they mean the same here: `$` is the end of the value, `\s` is JavaScript's whitespace, and `.` reads an emoji as one character, as lengths do. A pattern that does not compile with `u`, such as `[a-z\_]`, fails every value with one `schema_pattern_unsupported` diagnostic. A mutation whose operations cannot be applied fails the value with `refineError` and one `schema_mutation_error` diagnostic, and so does a schema that follows references more than 128 deep without reading deeper into the value, with `schema_reference_depth`.
+Schema patterns are JavaScript regular expressions with the `u` flag, and they mean the same here: `$` is the end of the value, `\s` is JavaScript's whitespace, and `.` reads an emoji as one character, as lengths do. A pattern that does not compile with `u`, such as `[a-z\_]`, fails every value.
+
+### When a schema fails values closed
+
+A schema that cannot answer fails the value closed and says why with an `ERROR` [diagnostic](#diagnostics), once per schema and datafile revision:
+
+- `schema_pattern_unsupported`: a pattern does not compile.
+- `schema_mutation_error`: a mutation's operations cannot be applied. The value fails with `refineError`.
+- `schema_reference_depth`: the value is nested more than 128 references deep, which is how deep a tree of nodes that each reference the tree's schema can go. The 129th fails with `refineError`.
+- `schema_check_error`: a [check in code](#check-in-code) or an option source's lookup threw, or completed exceptionally. The value fails with `refineError`. `details` holds `schemaKey`, `check` and `path`, and `originalError` the exception. A check that fails because the validation was cancelled reports nothing.
+
+A `type` the package does not know fails every value with a `type` issue. `required` lists keys that must be there whatever `properties` holds, so an object with `additionalProperties` only, or no `properties` at all, still reports each missing key.
+
+A field handle for a field the schema lacks reports its `schemaNotFound` issue, with `field`, and no `schema_not_found` diagnostic, which is for a schema the datafile lacks. Java has no "no value" for a field handle to validate, since `null` is a value, so a field validated alone is never read as absent. Validate the whole value to have `required` reported.
 
 ## Close
 
@@ -1028,94 +1038,6 @@ Composed values map to `TARGETING_MATCH` without additional JSON decoding. Unmet
 
 See the [OpenFeature provider guide](https://featurevisor.com/docs/sdks/openfeature/) for resolution reasons, errors, metadata, tracking, lifecycle, and providers for other languages.
 
-## Schemas
-
-Schemas validate data against the [schemas](https://featurevisor.com/docs/schemas/) a datafile carries, such as a sign up form's request, with the same rules, messages and conditions as `@featurevisor/schemas` in JavaScript. They are published as a separate artifact, with the same version as the Featurevisor Java SDK:
-
-```xml
-<dependency>
-  <groupId>com.featurevisor</groupId>
-  <artifactId>featurevisor-schemas</artifactId>
-  <version>5.0.0</version>
-</dependency>
-```
-
-Create one `Schemas` instance per Featurevisor instance, and validate by a schema's key:
-
-```java
-import com.featurevisor.schemas.Schemas;
-import com.featurevisor.schemas.SchemaIssue;
-import com.featurevisor.schemas.ValidationResult;
-
-Schemas schemas = Schemas.create(f);
-
-ValidationResult result = schemas.validate("signUp", request);
-
-if (!result.isValid()) {
-    for (SchemaIssue issue : result.getIssues()) {
-        System.out.println(issue.getField() + ": " + issue.getMessage());
-    }
-}
-```
-
-A value can be maps, lists, strings, numbers, booleans and `null`, a Jackson `JsonNode`, or any object Jackson can convert, such as a request class with getters. `parse` returns the value when it passes and throws a `SchemaValidationException` with the issues when it does not. `flatten()` on a result or an exception groups the messages by field name, such as `displayName` or `items.0.name`, for an error response.
-
-Every call reads the current datafile, so a new datafile takes effect at the next validation. A context passed to `validate` is merged over the instance's, for rules that change by segment. Validation runs as the schema's evaluation, so a module's `beforeEvaluation` sees type `schema` and the schema's key, and context it adds reaches every condition, as it does for flags.
-
-### Handles
-
-`schemas.get(key)` returns a schema's handle, and `at(path)` a field's, such as `address.city` or `items[].name`. A handle describes what its rules imply for rendering a form:
-
-```java
-SchemaHandle signUp = schemas.get("signUp");
-
-signUp.getFields();                         // handles for accountType, displayName and taxId, in the schema's order
-signUp.at("displayName").getConstraints();  // required, minLength and maxLength
-signUp.at("accountType").getOptions();      // personal and business, with their titles
-signUp.at("accountType").getKind();         // FieldKind.SELECT
-```
-
-`getConstraints().toAttributes()` gives them as HTML attributes, such as `required` and `maxlength`. `withInput(values)` returns the same handle for the values a form has so far, so its members describe the rules every matching mutation sets, such as a VAT number that becomes required for a business account.
-
-### Messages
-
-Issues are worded by the form's messages, then the schema's, then the application's, then a default in English:
-
-```java
-Schemas schemas = Schemas.create(f, new SchemasOptions()
-    .message("required", "{title} is required")
-    .translator((issue, info) -> translations.get(issue.getCode())));
-```
-
-A translator returning `null` keeps the chosen message.
-
-### Checks in code
-
-Refinements check what rules cannot express, and option sources check a value against choices from the application. Both run after the rules, only where the rules found nothing:
-
-```java
-SchemaHandle signUp = schemas.get("signUp", new HandleOptions()
-    .refine(
-        Refinement.of("passwordsMatch", "confirmPassword",
-            (value, info) -> value.equals(info.read("password")))
-            .reads("password")
-            .message("Passwords must match"),
-        Refinement.async("usernameFree", "username",
-            (value, info) -> users.isFreeAsync((String) value)))
-    .optionSource(
-        OptionSource.of("cities", "city")
-            .search((query, info) -> cities.search(query))
-            .lookup((value, info) -> cities.find((String) value))));
-```
-
-`validate` waits for checks that answer later, and `validateAsync` returns a `CompletableFuture` instead. A lookup that finds nothing reports `enum`, and a check that throws reports `refineError`. `search(query)` on the field's handle returns the source's suggestions.
-
-Handles are safe to share between threads. `close()` on the instance stops its subscriptions and removes its module from the Featurevisor instance.
-
-### Patterns
-
-Schema patterns are JavaScript regular expressions with the `u` flag, and they mean the same here: `$` is the end of the value, `\s` is JavaScript's whitespace, and `.` reads an emoji as one character, as lengths do. A pattern that does not compile with `u`, such as `[a-z\_]`, fails every value with one `schema_pattern_unsupported` diagnostic. A mutation whose operations cannot be applied fails the value with `refineError` and one `schema_mutation_error` diagnostic, and so does a schema that follows references more than 128 deep without reading deeper into the value, with `schema_reference_depth`.
-
 ## CLI usage
 
 Compile the CLI module from this SDK repository:
@@ -1124,7 +1046,7 @@ Compile the CLI module from this SDK repository:
 mvn -pl featurevisor-sdk compile
 ```
 
-The native test runner requires `@featurevisor/cli` 4.0.0 or later and Node.js 24 or later. Install the Node.js CLI in your Featurevisor project:
+The native test runner requires Node.js 24 or later. Install the Node.js CLI in your Featurevisor project:
 
 ```bash
 npm install --save-dev @featurevisor/cli@^4.0.0
@@ -1240,10 +1162,13 @@ bash scripts/test-release.sh 5.0.0
 
 These checks create temporary flat, environment and sets projects without changing the monorepo or downloading packages. The classpath command above uses the POSIX `:` separator.
 
-The repository is a Maven reactor with two published libraries:
+The repository is a Maven reactor with three published libraries:
 
 - `com.featurevisor:featurevisor-java`
+- `com.featurevisor:featurevisor-schemas`
 - `com.featurevisor:featurevisor-openfeature`
+
+Every installation example in this README must match the release version, whichever artifact it installs.
 
 To verify their published JAR and POM boundaries locally:
 
@@ -1253,11 +1178,11 @@ $ make verify-artifacts
 
 ### Releasing
 
-The SDK, provider and parent POM share version `5.0.0`. Before tagging, run `bash scripts/verify-release.sh v5.0.0` to check the Maven revision, CLI and both README installation examples.
+The SDK, schemas, provider and parent POM share version `5.0.0`. Before tagging, run `bash scripts/verify-release.sh v5.0.0` to check the Maven revision, CLI and every README installation example.
 
 1. Merge the release changes into `main`.
 2. Tag the release with a `v` prefix, such as `vX.Y.Z`, and push the tag.
-3. GitHub Actions verifies and publishes the parent POM, Java SDK, and OpenFeature provider to [GitHub Packages](https://github.com/orgs/featurevisor/packages?repo_name=featurevisor-java).
+3. GitHub Actions verifies and publishes the parent POM, Java SDK, schemas and OpenFeature provider to [GitHub Packages](https://github.com/orgs/featurevisor/packages?repo_name=featurevisor-java).
 4. Create the corresponding [GitHub release](https://github.com/featurevisor/featurevisor-java/releases).
 
 ## License

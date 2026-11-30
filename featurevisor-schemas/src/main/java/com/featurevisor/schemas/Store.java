@@ -46,10 +46,14 @@ final class Store implements Resolver {
 
     private final Generations<Map<String, Map<String, Object>>> mutated = new Generations<>();
     private final Generations<Validator> nodes = new Generations<>();
-    private final Set<String> reported = ConcurrentHashMap.newKeySet();
-    private final Set<String> reportedPatterns = ConcurrentHashMap.newKeySet();
-    private final Set<String> reportedDepths = ConcurrentHashMap.newKeySet();
-    private final Set<String> reportedMutations = ConcurrentHashMap.newKeySet();
+    /** What was reported for the datafile of {@code reportedRevision}, dropped when the revision changes. */
+    private final Set<String> reported = new java.util.HashSet<>();
+    private String reportedRevision;
+    private boolean reportedAny;
+    /** How many times the SDK instance's context or sticky values have changed, counted from the first view. */
+    private final java.util.concurrent.atomic.AtomicLong contextChanges = new java.util.concurrent.atomic.AtomicLong();
+    private final List<FeaturevisorUnsubscribe> contextListeners = new ArrayList<>();
+    private boolean watching;
 
     /**
      * A cache keyed by the datafile's own nodes, in two generations. A datafile change starts a new
@@ -131,6 +135,10 @@ final class Store implements Resolver {
 
     private void close(boolean listening) {
         if (listening) stopListening.unsubscribe();
+        synchronized (contextListeners) {
+            for (FeaturevisorUnsubscribe stop : contextListeners) stop.unsubscribe();
+            contextListeners.clear();
+        }
         removeModule.run();
         if (named) NAMED.remove(f);
     }
@@ -214,10 +222,42 @@ final class Store implements Resolver {
         return rules;
     }
 
+    /**
+     * A number that changes when the SDK instance's context or sticky values do, which a view's
+     * conditions read. It listens from its first call on, so an instance without a view never
+     * makes the SDK work out what changed.
+     */
+    long contextVersion() {
+        synchronized (contextListeners) {
+            if (!watching) {
+                watching = true;
+                for (FeaturevisorEventName event : new FeaturevisorEventName[] {
+                    FeaturevisorEventName.CONTEXT_SET, FeaturevisorEventName.STICKY_FEATURES_SET,
+                    FeaturevisorEventName.STICKY_VARIABLES_SET }) {
+                    contextListeners.add(f.on(event, details -> contextChanges.incrementAndGet()));
+                }
+            }
+        }
+        return contextChanges.get();
+    }
+
+    /** Reports a diagnostic once per id and datafile revision. */
+    private void once(String id, FeaturevisorDiagnostic diagnostic) {
+        synchronized (reported) {
+            String revision = api.getRevision();
+            if (!reportedAny || !java.util.Objects.equals(revision, reportedRevision)) {
+                reportedAny = true;
+                reportedRevision = revision;
+                reported.clear();
+            }
+            if (!reported.add(id)) return;
+        }
+        api.reportDiagnostic(diagnostic);
+    }
+
     @Override
     public void unsupportedPattern(String pattern) {
-        if (!reportedPatterns.add(pattern)) return;
-        api.reportDiagnostic(new FeaturevisorDiagnostic()
+        once("pattern\0" + pattern, new FeaturevisorDiagnostic()
             .level(FeaturevisorLogLevel.ERROR)
             .code("schema_pattern_unsupported")
             .message("Pattern " + Json.stringify(pattern) + " does not compile in Java, so it fails every value.")
@@ -226,8 +266,7 @@ final class Store implements Resolver {
 
     @Override
     public void mutationFailed(String schema, RuntimeException error) {
-        if (!reportedMutations.add(schema)) return;
-        api.reportDiagnostic(new FeaturevisorDiagnostic()
+        once("mutation\0" + schema, new FeaturevisorDiagnostic()
             .level(FeaturevisorLogLevel.ERROR)
             .code("schema_mutation_error")
             .message("A mutation of schema " + Json.stringify(schema) + " cannot be applied, so the rules it changes"
@@ -238,20 +277,32 @@ final class Store implements Resolver {
 
     @Override
     public void referenceTooDeep(String schema) {
-        if (!reportedDepths.add(schema)) return;
-        api.reportDiagnostic(new FeaturevisorDiagnostic()
+        once("depth\0" + schema, new FeaturevisorDiagnostic()
             .level(FeaturevisorLogLevel.ERROR)
             .code("schema_reference_depth")
-            .message("Schema " + Json.stringify(schema) + " follows references more than "
-                + Engine.MAX_REFERENCE_DEPTH + " deep, so it fails the value. A schema that references itself"
-                + " must read deeper into the value each time.")
+            .message("Schema " + Json.stringify(schema) + " fails the value closed, since the value is nested more than "
+                + Engine.MAX_REFERENCE_DEPTH + " references deep.")
             .details(Map.of("schemaKey", schema)));
     }
 
-    /** Reports {@code schema_not_found} once per key. */
+    @Override
+    public void checkFailed(String schema, String check, String path, Throwable error) {
+        Map<String, Object> details = new java.util.LinkedHashMap<>();
+        details.put("schemaKey", schema);
+        details.put("check", check);
+        details.put("path", path == null ? "" : path);
+        once("check\0" + schema + "\0" + check, new FeaturevisorDiagnostic()
+            .level(FeaturevisorLogLevel.ERROR)
+            .code("schema_check_error")
+            .message("Check " + Json.stringify(check) + " of schema " + Json.stringify(schema)
+                + " threw or rejected, so the value it checks fails closed.")
+            .details(details)
+            .originalError(error));
+    }
+
+    /** Reports {@code schema_not_found} once per key and datafile revision. */
     void reportMissing(String key) {
-        if (!reported.add(key)) return;
-        api.reportDiagnostic(new FeaturevisorDiagnostic()
+        once("missing\0" + key, new FeaturevisorDiagnostic()
             .level(FeaturevisorLogLevel.WARN)
             .code("schema_not_found")
             .message("Schema \"" + key + "\" is not in the datafile. Check that a target delivers it.")
@@ -334,10 +385,11 @@ final class Store implements Resolver {
 
             if (step.kind == Paths.Kind.KEY) {
                 Map<String, Object> properties = Json.map(current.get("properties"));
+                // A key `required` lists is required whatever `properties` holds.
+                required = current.get("required") instanceof List && ((List<?>) current.get("required")).contains(step.key);
                 if (properties != null && properties.containsKey(step.key)) {
                     node = properties.get(step.key);
                     mpath.add(step.key);
-                    required = current.get("required") instanceof List && ((List<?>) current.get("required")).contains(step.key);
                 } else if (current.get("additionalProperties") instanceof Map) {
                     node = current.get("additionalProperties");
                     mpath.add("*");
