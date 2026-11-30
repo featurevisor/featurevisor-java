@@ -51,6 +51,11 @@ final class Emitter {
         listeners.clear();
     }
 
+    boolean hasListeners(FeaturevisorEventName eventName) {
+        List<FeaturevisorEventHandler> eventListeners = listeners.get(eventName);
+        return eventListeners != null && !eventListeners.isEmpty();
+    }
+
     Map<FeaturevisorEventName, List<FeaturevisorEventHandler>> getListeners() {
         return new HashMap<>(listeners);
     }

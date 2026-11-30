@@ -118,6 +118,8 @@ final class Events {
             details.put("revisionChanged", !Objects.equals(previousDatafileContent.getRevision(), newDatafileContent.getRevision()));
             details.put("features", newDatafileContent.getFeatures() == null ? new ArrayList<>() : new ArrayList<>(newDatafileContent.getFeatures().keySet()));
             details.put("variables", newDatafileContent.getVariables() == null ? new ArrayList<>() : new ArrayList<>(newDatafileContent.getVariables().keySet()));
+            details.put("segments", newDatafileContent.getSegments() == null ? new ArrayList<>() : new ArrayList<>(newDatafileContent.getSegments().keySet()));
+            details.put("sections", getChangedSections(previousDatafileContent, newDatafileContent));
             details.put("replaced", replace);
             return details;
         }
@@ -169,8 +171,45 @@ final class Events {
             currentProvider == null ? Dependencies.create(newDatafileContent) : currentProvider.deriveDependencyIndex(previousProvider));
         details.put("features", new ArrayList<>(changedFeatures));
         details.put("variables", new ArrayList<>(variableKeys));
+        // The dependency changes add features and variables only, so these are the changed definitions.
+        details.put("segments", new ArrayList<>(changedSegments));
+        details.put("sections", getChangedSections(previousDatafileContent, newDatafileContent));
         details.put("replaced", replace);
 
         return details;
+    }
+
+    /**
+     * The changed entries of every section in either datafile, by hash: added,
+     * changed or, on replace, removed. The first datafile reports every entry.
+     */
+    static Map<String, List<String>> getChangedSections(DatafileContent previous, DatafileContent next) {
+        Map<String, Map<String, Object>> before = previous.getSections();
+        Map<String, Map<String, Object>> after = next.getSections();
+        Map<String, List<String>> sections = new java.util.LinkedHashMap<>();
+        if (before.isEmpty() && after.isEmpty()) return sections;
+        Set<String> names = new java.util.LinkedHashSet<>(before.keySet());
+        names.addAll(after.keySet());
+        for (String name : names) {
+            sections.put(name, getChangedEntryKeys(
+                before.getOrDefault(name, java.util.Collections.emptyMap()),
+                after.getOrDefault(name, java.util.Collections.emptyMap())));
+        }
+        return sections;
+    }
+
+    private static List<String> getChangedEntryKeys(Map<String, Object> previous, Map<String, Object> next) {
+        if (previous.isEmpty()) return new ArrayList<>(next.keySet());
+        List<String> keys = new ArrayList<>();
+        for (String key : previous.keySet()) {
+            if (!next.containsKey(key) || hashChanged(entryHash(previous.get(key)), entryHash(next.get(key)))) keys.add(key);
+        }
+        for (String key : next.keySet()) if (!previous.containsKey(key)) keys.add(key);
+        return keys;
+    }
+
+    private static String entryHash(Object entry) {
+        Object hash = entry instanceof Map ? ((Map<?, ?>) entry).get("hash") : null;
+        return hash instanceof String ? (String) hash : null;
     }
 }

@@ -1,49 +1,58 @@
 # Featurevisor Java SDK <!-- omit in toc -->
 
-Use the Featurevisor Java SDK to evaluate flags, variations and variables in Java applications.
+The Featurevisor Java SDK evaluates flags, variations and variables in Java and Kotlin applications, from a datafile it holds in memory.
 
 ## Table of contents <!-- omit in toc -->
 
-- [Installation](#installation)
+- [Install](#install)
   - [Repository](#repository)
   - [Dependency](#dependency)
   - [Authentication](#authentication)
-- [Initialization](#initialization)
-  - [Public API](#public-api)
-  - [Evaluation types](#evaluation-types)
+- [Create an instance](#create-an-instance)
+  - [Concurrency](#concurrency)
 - [Context](#context)
-  - [Setting initial context](#setting-initial-context)
-  - [Setting after initialization](#setting-after-initialization)
-  - [Replacing existing context](#replacing-existing-context)
-  - [Manually passing context](#manually-passing-context)
-- [Check if enabled](#check-if-enabled)
-- [Getting variation](#getting-variation)
-- [Getting variables](#getting-variables)
-  - [Getting feature variables](#getting-feature-variables)
-  - [Type specific methods](#type-specific-methods)
-  - [Getting global variables](#getting-global-variables)
-- [Getting evaluations](#getting-evaluations)
-- [Sticky](#sticky)
-- [Setting datafile](#setting-datafile)
-  - [Merging by default](#merging-by-default)
-  - [Replacing](#replacing)
-  - [Loading datafiles on demand](#loading-datafiles-on-demand)
-  - [Updating datafile](#updating-datafile)
-  - [Interval-based update](#interval-based-update)
-- [Diagnostics](#diagnostics)
-  - [Levels](#levels)
-  - [Handler](#handler)
+- [Check a flag](#check-a-flag)
+- [Get a variation](#get-a-variation)
+- [Get a variable](#get-a-variable)
+  - [Typed methods](#typed-methods)
+  - [Composed variables](#composed-variables)
+- [Default values](#default-values)
+- [Evaluate everything at once](#evaluate-everything-at-once)
+  - [Hand results from server to client](#hand-results-from-server-to-client)
+- [Sticky values](#sticky-values)
+- [Update the datafile](#update-the-datafile)
+  - [Merge or replace](#merge-or-replace)
+  - [Refresh on an interval](#refresh-on-an-interval)
+- [Child instances](#child-instances)
 - [Events](#events)
   - [`datafile_set`](#datafile_set)
   - [`context_set`](#context_set)
   - [`sticky_features_set`](#sticky_features_set)
   - [`sticky_variables_set`](#sticky_variables_set)
   - [`error`](#error)
+- [Diagnostics](#diagnostics)
+  - [Evaluation errors](#evaluation-errors)
 - [Evaluation details](#evaluation-details)
+  - [Evaluation reasons](#evaluation-reasons)
 - [Modules](#modules)
-  - [Defining a module](#defining-a-module)
-  - [Registering modules](#registering-modules)
-- [Child instance](#child-instance)
+  - [Dependency evaluations](#dependency-evaluations)
+  - [Register a module](#register-a-module)
+  - [Read the datafile from a module](#read-the-datafile-from-a-module)
+- [Schemas](#schemas)
+  - [Create a schemas instance](#create-a-schemas-instance)
+  - [Validate a value](#validate-a-value)
+  - [Read the issues](#read-the-issues)
+  - [Get a handle](#get-a-handle)
+  - [Read constraints and choices](#read-constraints-and-choices)
+  - [Read annotations](#read-annotations)
+  - [Follow the values typed so far](#follow-the-values-typed-so-far)
+  - [Choose the messages](#choose-the-messages)
+  - [Check in code](#check-in-code)
+  - [Options from your application](#options-from-your-application)
+  - [Validate on the server](#validate-on-the-server)
+  - [Listen for changes](#listen-for-changes)
+  - [Patterns](#patterns)
+  - [When a schema fails values closed](#when-a-schema-fails-values-closed)
 - [Close](#close)
 - [OpenFeature](#openfeature)
 - [CLI usage](#cli-usage)
@@ -59,15 +68,11 @@ Use the Featurevisor Java SDK to evaluate flags, variations and variables in Jav
 
 <!-- FEATUREVISOR_DOCS_BEGIN -->
 
-## Installation
+## Install
 
-Upgrading an existing application? Follow the [Java migration guide](https://featurevisor.com/docs/migrations/v4/java/).
-
-In your Java application, update `pom.xml` to add the following:
+The SDK is published to GitHub Packages. Add the repository and the dependency to your `pom.xml`:
 
 ### Repository
-
-For finding GitHub Package (public package):
 
 ```xml
 <repositories>
@@ -81,23 +86,21 @@ For finding GitHub Package (public package):
 
 ### Dependency
 
-Add the Featurevisor Java SDK as a dependency with your desired version:
-
 ```xml
 <dependencies>
     <dependency>
         <groupId>com.featurevisor</groupId>
         <artifactId>featurevisor-java</artifactId>
-        <version>5.0.0</version>
+        <version>5.1.0</version>
     </dependency>
 </dependencies>
 ```
 
-Browse [Java SDK packages](https://github.com/featurevisor/featurevisor-java/packages)
+Browse the [Java SDK packages](https://github.com/featurevisor/featurevisor-java/packages) for every version. The SDK supports Java 11 and later. Upgrading an existing application? Follow the [Java migration guide](https://featurevisor.com/docs/migrations/v4/java/).
 
 ### Authentication
 
-To authenticate with GitHub Packages, in your `~/.m2/settings.xml` file, add the following:
+GitHub Packages needs a token, even for public packages. Generate one with the `read:packages` scope in your [GitHub token settings](https://github.com/settings/tokens), and add it to `~/.m2/settings.xml`:
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -117,16 +120,11 @@ To authenticate with GitHub Packages, in your `~/.m2/settings.xml` file, add the
 </settings>
 ```
 
-Generate a token with `read:packages` scope in [GitHub token settings](https://github.com/settings/tokens)
+See the [Java application](https://github.com/featurevisor/featurevisor-example-java) and the [Kotlin Android application](https://github.com/featurevisor/featurevisor-example-android) for complete examples.
 
-Example applications:
+## Create an instance
 
-- [Java application](https://github.com/featurevisor/featurevisor-example-java)
-- [Kotlin Android application](https://github.com/featurevisor/featurevisor-example-android)
-
-## Initialization
-
-Read a built [datafile](https://featurevisor.com/docs/building-datafiles/) from a local file and pass its content to the SDK. Save this Java 11 example as `Main.java` and place `featurevisor-all.json` in your working directory:
+Read a [datafile](https://featurevisor.com/docs/building-datafiles/) and create an instance with it. Save this example as `Main.java`, with `featurevisor-all.json` in your working directory:
 
 ```java
 import com.featurevisor.sdk.Featurevisor;
@@ -143,7 +141,7 @@ public class Main {
             new Featurevisor.FeaturevisorOptions().datafile(datafileContent)
         );
         try {
-            System.out.println(f.isEnabled("checkout", Map.of("userId", "123")));
+            System.out.println(f.isEnabled("checkout", Map.of("userId", "user-4")));
         } finally {
             f.close();
         }
@@ -151,751 +149,838 @@ public class Main {
 }
 ```
 
-File read and JSON parsing failures propagate to the caller. You can also load the content with Java's HTTP client. Check for a successful HTTP status before passing the response body to the SDK. The following sections cover the available options.
+This example closes the instance at once. In a long running application, keep it for every evaluation and close it at shutdown. To fetch a datafile over HTTP instead, check for a successful status before passing the body to `DatafileContent.fromJson`. Every option is optional, so an instance can start without a datafile and [receive one later](#update-the-datafile):
 
-### Public API
+| Option                              | Sets                             |
+| ----------------------------------- | -------------------------------- |
+| `datafile`, `datafileString`        | The datafile to evaluate         |
+| `context`                           | The [instance context](#context) |
+| `stickyFeatures`, `stickyVariables` | [Sticky values](#sticky-values)  |
+| `logLevel`, `onDiagnostic`          | [Diagnostics](#diagnostics)      |
+| `modules`                           | [Modules](#modules)              |
 
-The main runtime API is `Featurevisor.createFeaturevisor()`:
+Create one instance and reuse it. On a server that handles many users, give each request a [child instance](#child-instances).
 
-```java
-import com.featurevisor.sdk.FeaturevisorLogLevel;
+### Concurrency
 
-Featurevisor f = Featurevisor.createFeaturevisor(
-    new Featurevisor.FeaturevisorOptions().datafile(datafileContent)
-);
-```
-
-Most applications only need `Featurevisor.createFeaturevisor`, the `Featurevisor` instance type, and `Featurevisor.FeaturevisorOptions`. Public extension and observability types include `FeaturevisorModule`, `FeaturevisorDiagnostic`, and the datafile model types.
-
-Concurrent evaluations are safe after an instance is configured. Do not call state changing methods such as `setDatafile`, `setContext`, `setStickyFeatures`, `setStickyVariables`, `addModule`, `removeModule`, or `close` concurrently with evaluations or with each other. Apply those changes from a serialized update path. Module, event, and diagnostic callbacks must synchronize mutable state that they capture.
-
-### Evaluation types
-
-Featurevisor evaluates four kinds of values:
-
-- [**Flag**](#check-if-enabled) (`boolean`): whether the feature is enabled or not
-- [**Variation**](#getting-variation) (`String`): the variation of the feature (if any)
-- [**Feature variable**](#getting-feature-variables): a configuration value owned by a feature
-- [**Global variable**](#getting-global-variables): a configuration value evaluated independently of a feature
-
-These evaluations are run against the provided context.
+Evaluations are safe from many threads once an instance is set up. Apply changes, such as `setDatafile`, `setContext`, `setStickyFeatures`, `setStickyVariables`, `addModule`, `removeModule` and `close`, from one thread at a time, never during evaluations. Module, event and diagnostic callbacks synchronize any state of their own.
 
 ## Context
 
-Contexts are [attribute](https://featurevisor.com/docs/attributes) values you pass to the SDK for evaluating [features](https://featurevisor.com/docs/features) against.
+Context is a plain map of [attribute](https://featurevisor.com/docs/attributes/) values. The instance keeps a context of its own, and each evaluation can add to it.
 
-Conditions compare these attributes using the [operators](https://featurevisor.com/docs/operators/), including `empty` and `notEmpty`.
-
-Date comparisons with `before` and `after` accept portable timestamp strings, `Instant`, `java.util.Date` (including `java.sql.Timestamp`), `OffsetDateTime` and `ZonedDateTime`. Native values are compared by their instant and truncated to milliseconds without rounding. Both the native written year, where present, and the UTC year must be within 1 to 9999. Explicit native offsets must have a magnitude of at most 14 hours, including any seconds. Offsets within that limit retain their full precision. `Instant` and `java.util.Date` have only an instant, so no offset check applies. `LocalDate` and `LocalDateTime` are not accepted because they do not identify an instant. Invalid values make both operators return `false`.
-
-They are plain maps:
+Set it when creating the instance:
 
 ```java
-Map<String, Object> context = new HashMap<>();
-context.put("userId", "123");
-context.put("country", "nl");
-// ...other attributes
-```
-
-### Setting initial context
-
-Set context when you create the instance:
-
-```java
-Map<String, Object> initialContext = new HashMap<>();
-initialContext.put("deviceId", "123");
-initialContext.put("country", "nl");
-
 Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
     .datafile(datafileContent)
-    .context(initialContext));
+    .context(Map.of("country", "nl")));
 ```
 
-This is useful for values that don't change too frequently and available at the time of application startup.
-
-### Setting after initialization
-
-Add context later:
+Add to it later with `setContext`, or replace it by passing `true` as the second argument:
 
 ```java
-Map<String, Object> additionalContext = new HashMap<>();
-additionalContext.put("userId", "123");
-additionalContext.put("country", "nl");
+f.setContext(Map.of("userId", "user-4"));
 
-f.setContext(additionalContext);
+f.setContext(Map.of(
+    "userId", "user-2",
+    "country", "nl"
+), true);
 ```
 
-This will merge the new context with the existing one (if already set).
-
-### Replacing existing context
-
-Replace the context by passing `true` as the second argument:
+Context passed to an evaluation is merged over the instance context for that call only:
 
 ```java
-Map<String, Object> newContext = new HashMap<>();
-newContext.put("deviceId", "123");
-newContext.put("userId", "234");
-newContext.put("country", "nl");
-newContext.put("browser", "chrome");
+Map<String, Object> context = Map.of(
+    "userId", "user-4",
+    "country", "nl"
+);
 
-f.setContext(newContext, true); // replace existing context
+f.isEnabled("checkout", context);
 ```
 
-### Manually passing context
+`getContext()` returns the instance context, and `getContext(Map.of("country", "de"))` shows it merged with extra values without storing them.
 
-Pass context to one evaluation without changing the instance context:
+Dates compare as portable timestamp strings, `Instant`, `java.util.Date`, `OffsetDateTime` or `ZonedDateTime`, by their instant, truncated to milliseconds. Offsets stay within 14 hours and years within 1 and 9999. `LocalDate` and `LocalDateTime` name no instant, so they are not accepted.
 
-```java
-Map<String, Object> context = new HashMap<>();
-context.put("userId", "123");
-context.put("country", "nl");
+## Check a flag
 
-boolean isEnabled = f.isEnabled("checkout", context);
-String variation = f.getVariation("checkout", context);
-String variableValue = f.getVariableString("checkout", "bgColor", context);
-```
-
-When manually passing context, it will merge with existing context set to the SDK instance before evaluating the specific value.
-
-## Check if enabled
-
-Check whether a feature is enabled:
+`isEnabled` reads a [flag](https://featurevisor.com/docs/flags/). Dutch users have the new `checkout`:
 
 ```java
-String featureKey = "checkout";
+Map<String, Object> context = Map.of(
+    "userId", "user-4",
+    "country", "nl"
+);
 
-boolean isEnabled = f.isEnabled(featureKey);
-
-if (isEnabled) {
-    // do something
+if (f.isEnabled("checkout", context)) {
+    // show the new checkout
 }
 ```
 
-Pass additional context to one evaluation:
+## Get a variation
+
+`getVariation` returns the [variation](https://featurevisor.com/docs/variations/) of a feature, or `null` if the feature is disabled or has none:
 
 ```java
-Map<String, Object> additionalContext = new HashMap<>();
-// ...additional context
-
-boolean isEnabled = f.isEnabled(featureKey, additionalContext);
-```
-
-## Getting variation
-
-Evaluate a feature's [variations](https://featurevisor.com/docs/features/#variations):
-
-```java
-String featureKey = "checkout";
-
-String variation = f.getVariation(featureKey);
+String variation = f.getVariation("pricing", context);
 
 if ("treatment".equals(variation)) {
-    // do something for treatment variation
-} else {
-    // handle default/control variation
+    // show the new pricing
 }
 ```
 
-Pass additional context to one evaluation:
+For `user-4` it returns `"control"`, and for `user-2` it returns `"treatment"`.
+
+## Get a variable
+
+`getVariable` reads a [feature variable](https://featurevisor.com/docs/variables/#feature-variables) with a feature key and a variable key. For `user-4`, the `netherlands` rule sets the buy button's label to `"Nu kopen"`:
 
 ```java
-String variation = f.getVariation(featureKey, additionalContext);
+Object label = f.getVariable("buyButton", "label", context);
 ```
 
-## Getting variables
-
-### Getting feature variables
-
-Evaluate a feature's [variables](https://featurevisor.com/docs/features/#variables):
+With a context as its second argument, it reads a [global variable](https://featurevisor.com/docs/variables/#global-variables) instead. `supportEmail` returns `"support-nl@example.com"` for `user-4`:
 
 ```java
-String variableKey = "bgColor";
-
-String bgColorValue = f.getVariableString(featureKey, variableKey);
+Object email = f.getVariable("supportEmail", context);
 ```
 
-Pass additional context to one evaluation:
+Two keys mean a feature variable, and one key a global variable. The typed methods below follow the same rule.
+
+Treat returned maps and lists as read only. The SDK can share them with its datafile rather than copy them on every evaluation, so copy a value before changing it, and never change a datafile after passing it to the instance.
+
+### Typed methods
+
+Each typed method returns `null` when the value has a different type, and never converts it. `getVariableInteger` returns `null` for the string `"1"`, and `getVariableBoolean` returns `null` for `"true"`.
+
+| Method                 | Returns                       |
+| ---------------------- | ----------------------------- |
+| `getVariableBoolean`   | `Boolean`                     |
+| `getVariableString`    | `String`                      |
+| `getVariableInteger`   | `Integer`                     |
+| `getVariableDouble`    | `Double`, whole or fractional |
+| `getVariableArray`     | `List`                        |
+| `getVariableObject<T>` | `T`, or `Map<String, Object>` |
+| `getVariableJSON<T>`   | `T`, decoded JSON             |
+| `getVariableJSONNode`  | A Jackson `JsonNode`          |
 
 ```java
-String bgColorValue = f.getVariableString(featureKey, variableKey, additionalContext);
+Map<String, Object> settings = f.getVariableObject("checkoutSettings", context, null);
+// {currency=EUR, paymentMethods=[card]}
 ```
 
-### Type specific methods
-
-Next to generic `getVariable()` methods, there are also type specific methods available for convenience:
+For a feature variable, pass a `Class` or a Jackson `TypeReference` to decode it into your own type, and get `null` when it does not decode:
 
 ```java
-f.getVariableBoolean(featureKey, variableKey, context);
-f.getVariableString(featureKey, variableKey, context);
-f.getVariableInteger(featureKey, variableKey, context);
-f.getVariableDouble(featureKey, variableKey, context);
-f.getVariableArray(featureKey, variableKey, context);
-
-f.<Map<String, Object>>getVariableObject(featureKey, variableKey, context);
-f.<MyCustomClass>getVariableObject(featureKey, variableKey, context);
-
-f.<Map<String, Object>>getVariableJSON(featureKey, variableKey, context);
-f.<MyCustomClass>getVariableJSON(featureKey, variableKey, context);
-f.getVariableJSONNode(featureKey, variableKey, context);
-```
-
-Type specific methods do not coerce values. `getVariableInteger()` returns `null` for the string `"1"`, and boolean getters return `null` for non-boolean values.
-
-For strongly typed decoding, additional overloads are available:
-
-```java
-import com.fasterxml.jackson.core.type.TypeReference;
-
-// Array decoding using Class<T>
-List<MyItem> items = f.getVariableArray(featureKey, variableKey, context, MyItem.class);
-
-// Array decoding using TypeReference
-List<Map<String, Object>> rows = f.getVariableArray(
-    featureKey,
-    variableKey,
+ButtonStyle style = f.getVariableObject(
+    "buyButton",
+    "style",
     context,
-    new TypeReference<List<Map<String, Object>>>() {}
+    ButtonStyle.class
 );
 
-// Object decoding using Class<T>
-MyConfig config = f.getVariableObject(featureKey, variableKey, context, MyConfig.class);
-
-// Object decoding using TypeReference
-Map<String, List<MyConfig>> nested = f.getVariableObject(
-    featureKey,
-    variableKey,
+List<PaymentMethod> methods = f.getVariableArray(
+    "checkout",
+    "paymentMethods",
     context,
-    new TypeReference<Map<String, List<MyConfig>>>() {}
+    new TypeReference<List<PaymentMethod>>() {}
 );
 ```
 
-If decoding fails for the requested target type, these methods return `null`.
+`getVariableJSONNode` suits a value of unknown shape. A `json` variable whose text does not parse returns `null` from `getVariable`, `getVariableJSON` and `getVariableJSONNode`.
 
-For dynamic JSON values with unknown shape, use `getVariableJSONNode`:
+### Composed variables
+
+Read a [composed global variable](https://featurevisor.com/docs/variables/#compose-values) like any other global variable. For a string `compose` alias, choose the getter for the source's type, such as `getVariableString` for an alias of `supportEmail`. It returns what the source's own getter returns, including decoded JSON and `null`, with no wrapper or copy.
+
+A composition is evaluated in this order:
+
+1. A sticky value for the whole variable, which skips everything after it.
+2. Root `conditions`. When they miss, no source is read and no override runs. The result is `disabledValue` when supplied, otherwise `null`, with reason `conditions_unmet`.
+3. The sources, with their own sticky values, the context and modules taking part as usual.
+4. The [overrides](https://featurevisor.com/docs/variables/#override-composed-values), which run as they do for any global variable.
+
+Compositions have no `defaultValue` or `useDefaultWhenDisabled`. With no override match, the reason is `variable_composed`, and a match reports `variable_override_rule`, with `getVariableOverridePaths()` listing every override that changed the value. Only the outer map of a composition is fresh, so treat what it holds as read only.
+
+Cycles, and chains of more than 256 dependencies, fail the whole evaluation. A thread stack too small for a chain fails it the same way, so getters never throw `StackOverflowError`.
+
+## Default values
+
+Pass `defaultVariationValue` or `defaultVariableValue` in `OverrideOptions` for when an evaluation produces no value, such as a feature missing from the datafile:
 
 ```java
-import com.fasterxml.jackson.databind.JsonNode;
-
-JsonNode node = f.getVariableJSONNode(featureKey, variableKey, context);
-
-if (node != null && node.isObject()) {
-    String nested = node.path("key").path("nested").asText(null);
-}
+Object label = f.getVariable(
+    "buyButton",
+    "label",
+    context,
+    new Featurevisor.OverrideOptions().defaultVariableValue("Buy")
+);
 ```
 
-If a variable schema type is `json` and the resolved value is a malformed stringified JSON, JSON parsing fails safely and these methods return `null`:
+A default counts as given whenever it is set, so `""`, `0`, `false` and `null` are all valid defaults.
 
-- `getVariable(...)`
-- `getVariableJSONNode(...)`
-- `getVariableJSON(...)`
+## Evaluate everything at once
 
-### Getting global variables
-
-Global variables use the same overloaded methods as variables inside features. A call with one key evaluates a global variable, while a call with a feature key and variable key evaluates a variable owned by that feature:
+`getFeatureEvaluations` evaluates every loaded feature, or only the keys you pass:
 
 ```java
-String message = f.getVariableString("welcomeMessage", context, null);
-Object value = f.getVariable("checkoutSettings", context);
-Evaluation evaluation = f.evaluateVariable("checkoutSettings", context);
+EvaluatedFeatures evaluations = f.getFeatureEvaluations(
+    context,
+    List.of("checkout", "pricing", "buyButton"),
+    null
+);
+// checkout:  enabled
+// pricing:   enabled, variation control
+// buyButton: enabled, variation treatment, variables {label: Nu kopen}
 ```
 
-The type specific methods are `getVariableBoolean`, `getVariableString`, `getVariableInteger`, `getVariableDouble`, `getVariableArray`, `getVariableObject`, and `getVariableJSON`.
-
-Root conditions and overrides are applied for you. See [Variables](https://featurevisor.com/docs/variables/#global-variables) and [Conditions](https://featurevisor.com/docs/conditions/) for authoring.
-
-### Conditions and composed variables
-
-Conditions combine attribute comparisons, literal segment keys, feature getters and variable comparisons. Arrays imply AND. Logical groups use `and`, `or` and `not`, with NOT negating the AND of its children. Empty expressions are false. Variable paths in generated datafiles are compiled arrays, not authored dotted paths.
-
-Feature evaluation checks sticky values, force rules, root conditions and traffic rules in that order. Global variables check sticky values and root conditions before sources and overrides. An unmet root returns `conditions_unmet` and exposes `Evaluation.getConditions()`. Disabled variations and feature variables retain their existing disabled reasons.
-
-Composed global variables use the ordinary getters:
+`getVariableEvaluations` does the same for global variables:
 
 ```java
-Object screen = f.getVariable("checkoutScreen", context);
-Object policy = f.getVariable("policyAlias", context);
-Evaluation evaluation = f.evaluateVariable("checkoutScreen", context);
+Map<String, Object> variables = f.getVariableEvaluations(
+    context,
+    List.of("supportEmail", "checkoutSettings"),
+    null
+);
 ```
 
-A map composition assembles a fresh outer object with literal properties from feature flags, variations, feature variables and global variables. A string composition aliases one literal global variable key and returns its value directly. Sources use effective context, child sticky state and modules. False, zero, empty strings, arrays and explicit null remain values. JSON sources decode exactly once, even through alias chains. An outer caller default is never forwarded to sources.
+Pass `null` as the keys to evaluate them all. To see what is loaded without evaluating anything:
 
-Compositions have no defaultValue or useDefaultWhenDisabled. Root conditions can return disabledValue or null without reading sources or overrides. Whole variable sticky state bypasses composition. Sources are read before runtime overrides, whose mutation operations copy changed paths without modifying sources, siblings or sticky values. Successful composition reports `variable_composed`, or `variable_override_rule` when an override matches.
+- `getFeatureKeys()` lists every feature in the datafile, enabled or not.
+- `getVariableKeys()` lists global variables, and `getVariableKeys("buyButton")` lists that feature's variables.
+- `hasVariations("pricing")` is `true` when a feature has variations, and `false` for an unknown feature.
 
-Treat supplied datafiles and returned objects as read only. Copy values before changing them. Composed members and string aliases retain ordinary getter ownership. Only the map's outer object is freshly assembled.
+### Hand results from server to client
 
-Conditions, segments and composition share cycle detection and a combined dependency depth bound of 256. A cycle or exhausted depth fails the complete evaluation through its ordinary error result. A thread stack too small for the chain fails the same way, and getters never throw `StackOverflowError`. A subsequent public call starts a fresh session.
+Both results have the shape [sticky values](#sticky-values) take. A server can evaluate once per request and pass the results to its client, so the first render matches what the server saw. The JavaScript SDK's [sticky values](https://featurevisor.com/docs/sdks/javascript/#hand-results-from-server-to-client) read them in a browser.
 
-To see which overrides changed a value, read `variableOverridePaths` from `evaluateVariable`. The singular override fields describe the final match.
+## Sticky values
 
-## Getting evaluations
-
-Evaluate all features available in the instance:
-
-```java
-import com.featurevisor.sdk.EvaluatedFeatures;
-import com.featurevisor.sdk.EvaluatedFeature;
-
-EvaluatedFeatures allEvaluations = f.getFeatureEvaluations(context);
-
-// Access the evaluations map
-Map<String, EvaluatedFeature> evaluations = allEvaluations.getValue();
-
-System.out.println(evaluations);
-// {
-//   "checkout": {
-//     "enabled": true,
-//     "variation": "control",
-//     "variables": {
-//       "myVariableKey": "myVariableValue"
-//     }
-//   },
-//
-//   "anotherFeature": {
-//     "enabled": true,
-//     "variation": "treatment"
-//   }
-// }
-```
-
-This is handy especially when you want to pass all evaluations from a backend application to the frontend.
-
-Global variables can be evaluated together as well:
+Sticky values take precedence over the datafile. Use them to keep a user's result fixed, to answer before a datafile has loaded, or in unit tests:
 
 ```java
-Map<String, Object> variables = f.getVariableEvaluations(context, null, null);
-```
-
-## Sticky
-
-Set sticky values to take precedence over feature evaluation against the [datafile](https://featurevisor.com/docs/building-datafiles/):
-
-Sticky values belong to an SDK or child instance. Feature sticky values and global variable sticky values are independent.
-
-```java
-Map<String, Object> stickyFeatures = new HashMap<>();
-
-Map<String, Object> checkoutSticky = new HashMap<>();
-checkoutSticky.put("enabled", true);
-checkoutSticky.put("variation", "treatment");
-
-Map<String, Object> checkoutVariables = new HashMap<>();
-checkoutVariables.put("myVariableKey", "myVariableValue");
-checkoutSticky.put("variables", checkoutVariables);
-
-stickyFeatures.put("checkout", checkoutSticky);
-
-Map<String, Object> anotherFeatureSticky = new HashMap<>();
-anotherFeatureSticky.put("enabled", false);
-stickyFeatures.put("anotherFeatureKey", anotherFeatureSticky);
-
 Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
-    .datafile(datafile)
-    .stickyFeatures(stickyFeatures)
-    .stickyVariables(Map.of("welcomeMessage", "Hello")));
+    .stickyFeatures(Map.of(
+        "checkout", Map.of("enabled", true),
+        "pricing", Map.of("enabled", true, "variation", "treatment")
+    ))
+    .stickyVariables(Map.of(
+        "supportEmail", "support@example.com"
+    )));
 ```
 
-Once initialized with sticky features, the SDK will look for values there first before evaluating the targeting conditions and going through the bucketing process.
-
-Set sticky features after initialization:
+A sticky feature can also set `variables`. Change sticky values later with `setStickyFeatures` and `setStickyVariables`. Both merge by default, and replace the whole map when the second argument is `true`:
 
 ```java
-Map<String, Object> stickyFeatures = new HashMap<>();
-// ... build sticky features map
-
-f.setStickyFeatures(stickyFeatures, true); // replace existing sticky features
-f.setStickyVariables(Map.of("welcomeMessage", "Welcome back"), true); // replace
+f.setStickyFeatures(Map.of(
+    "checkout", Map.of("enabled", false)
+), true);
 ```
 
-## Setting datafile
+Treat sticky maps as read only once given to an instance, and change them only through these methods.
 
-You may also initialize the SDK without passing `datafile`, and set it later on:
+## Update the datafile
 
-```java
-f.setDatafile(datafileContent);
-```
-
-`setDatafile` accepts either a parsed `DatafileContent` or a raw JSON string. All overloads return `true` when the datafile is accepted, including unchanged content, and `false` when the input is rejected or the instance is closed. Rejected input leaves the last accepted datafile in place and reports the existing diagnostic and error event, without a `datafile_set` event. Calls after closing do nothing. Accepted calls still emit `datafile_set`, even when nothing changed. The return value reports acceptance, not whether any features changed.
+`setDatafile` gives the instance a newer datafile, parsed or as a JSON string:
 
 ```java
 boolean accepted = f.setDatafile(datafileContent);
 ```
 
-### Merging by default
+It returns `true` when the datafile is accepted, even if nothing changed, and `false` when it is rejected or the instance is closed. A rejected datafile leaves the previous one in place and is reported through [diagnostics](#diagnostics).
 
-By default, `setDatafile(datafile)` merges the incoming datafile with the SDK's stored datafile. Incoming top level metadata is used, and incoming segments, features, and global variables override existing entities with the same keys.
+### Merge or replace
 
-Call `setDatafile` with different datafiles to merge their features, segments, and global variables. Use this to [load datafiles on demand](#loading-datafiles-on-demand).
+By default, the new datafile is merged into the current one:
 
-### Replacing
+- Its features, segments and global variables replace those with the same keys.
+- Definitions it does not contain are kept.
+- Its `revision` and `schemaVersion` are taken.
 
-To replace the stored datafile entirely, pass `true`:
+Pass `true` to replace the current datafile entirely. Do this when refreshing a complete datafile, so definitions removed from it do not linger:
 
 ```java
-f.setDatafile(datafileContent, true); // replace
+f.setDatafile(datafileContent, true);
 ```
 
-### Loading datafiles on demand
+Merging is what lets one instance hold datafiles for several [targets](https://featurevisor.com/docs/targets/), loaded as each part of the application needs them. See [Loading datafiles on demand](https://featurevisor.com/docs/use-cases/on-demand-datafiles/).
 
-Merge datafiles for different [targets](https://featurevisor.com/docs/targets/) into the same instance. Here, the two datafile values have already been loaded and validated by your application from the same published release:
+### Refresh on an interval
 
-```java
-f.setDatafile(productsDatafile);
-f.setDatafile(checkoutDatafile);
-```
-
-Use immutable release URLs, check HTTP responses and keep shared dependencies consistent. See [Loading datafiles on demand](https://featurevisor.com/docs/use-cases/on-demand-datafiles/) for the complete loading and refresh flow.
-
-### Updating datafile
-
-Each accepted datafile update emits a [`datafile_set`](#datafile-set) event. Subscribe to react to updates.
-
-The triggers for setting the datafile again can be:
-
-- periodic updates based on an interval (like every 5 minutes), or
-- reacting to:
-  - a specific event in your application (like a user action), or
-  - an event served via websocket or server-sent events (SSE)
-
-### Interval-based update
-
-Replace the complete datafile on each refresh so definitions removed upstream are removed from the SDK too. Use merging only when loading partial datafiles intentionally.
+Fetch the datafile again every few minutes:
 
 ```java
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.time.Duration;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.TimeUnit;
-import com.featurevisor.sdk.DatafileContent;
-
-// f is the existing Featurevisor instance
 HttpClient client = HttpClient.newHttpClient();
 HttpRequest request = HttpRequest.newBuilder(URI.create(datafileUrl))
     .timeout(Duration.ofSeconds(30))
     .build();
-ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(1);
+
+ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
 scheduler.scheduleAtFixedRate(() -> {
     try {
         HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
         if (response.statusCode() == 200) {
-            DatafileContent newDatafile = DatafileContent.fromJson(response.body());
-            f.setDatafile(newDatafile, true); // replace
+            f.setDatafile(response.body(), true);
         }
     } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
     } catch (Exception e) {
-        System.err.println("Failed to update datafile: " + e.getMessage());
+        System.err.println("Could not refresh datafile: " + e.getMessage());
     }
-}, 0, 5, TimeUnit.MINUTES);
+}, 5, 5, TimeUnit.MINUTES);
 ```
 
-Call `scheduler.shutdownNow()` when your application shuts down.
+A failed fetch keeps the previous datafile. `setDatafile` does not throw for an invalid datafile, it reports it through diagnostics. Call `scheduler.shutdownNow()` when you stop, since `close()` does not stop your scheduler. Each accepted update emits [`datafile_set`](#datafile-set).
 
-## Diagnostics
+## Child instances
 
-By default, Featurevisor reports diagnostics to the console for `info` level and above with a `[Featurevisor]` prefix.
-
-### Levels
-
-Available diagnostic levels are `FATAL`, `ERROR`, `WARN`, `INFO`, and `DEBUG`.
-
-Set the level during initialization or update it afterwards:
+A server handles many users at once, so give each request a child with its own context:
 
 ```java
-Featurevisor f = Featurevisor.createFeaturevisor(
-    new Featurevisor.FeaturevisorOptions().logLevel(FeaturevisorLogLevel.DEBUG)
-);
+ChildInstance child = f.spawn(Map.of(
+    "userId", "user-4",
+    "country", "nl"
+));
 
-f.setLogLevel(FeaturevisorLogLevel.INFO);
+child.isEnabled("checkout");
 ```
 
-### Handler
-
-Use `onDiagnostic` to send structured diagnostics to your observability system:
-
-```java
-Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
-    .logLevel(FeaturevisorLogLevel.INFO)
-    .onDiagnostic(diagnostic -> {
-        System.out.println(diagnostic.getLevel() + ": " + diagnostic.getCode());
-    }));
-```
-
-Generated datafiles use schemaVersion `"4"`. Schema `"2"` selectors normalize eagerly when accepted, while schema `"4"` entities normalize on first read. Partial updates invalidate only incoming entities. Replacement clears all entity caches. Legacy compatibility conversion does not change caller objects or the informational version metadata.
-
-Malformed stringified conditions fail only their complete selector, including through NOT or segment aliases, without rejecting the datafile. `conditions_parse_error` is reported at error level once per selector per incoming entity load. Its details are exactly `conditions`, `entityType` and `entityKey`. Eager diagnostics run after storage, and lazy diagnostics run after caching, so callbacks may safely reenter getters.
-
-Every diagnostic has `level`, `code`, `message`, and an object shaped `details` map. Optional `module`, `moduleName`, and `originalError` fields describe provenance. Evaluation metadata belongs in `details`.
-
-Diagnostic handlers are isolated from SDK behaviour. An exception in a handler does not stop other handlers or evaluations.
+- The child copies the parent's context keys when it is spawned, and its own values win. Keys the parent adds later still reach it.
+- Sticky values are not inherited. Pass `Featurevisor.SpawnOptions` as the second argument when the child needs some.
+- A child has the parent's evaluation methods, plus `getContext`, `setContext`, `setStickyFeatures`, `setStickyVariables`, `on` and `close`.
+- `close()` removes the child's listeners, including the ones it registered on its parent.
 
 ## Events
 
-Subscribe to SDK events to respond to context, sticky state and datafile changes.
-
-Subscribe to instance lifecycle events:
+`on` subscribes to an event and returns a `FeaturevisorUnsubscribe`, whose `unsubscribe()` stops it.
 
 ### `datafile_set`
 
+Emitted for every accepted datafile:
+
 ```java
-FeaturevisorUnsubscribe unsubscribe = f.on(FeaturevisorEventName.DATAFILE_SET, (event) -> {
-    String revision = (String) event.get("revision"); // new revision
+FeaturevisorUnsubscribe subscription = f.on(FeaturevisorEventName.DATAFILE_SET, event -> {
+    String revision = (String) event.get("revision");
     String previousRevision = (String) event.get("previousRevision");
-    Boolean revisionChanged = (Boolean) event.get("revisionChanged"); // true if revision has changed
+    Boolean revisionChanged = (Boolean) event.get("revisionChanged");
+    Boolean replaced = (Boolean) event.get("replaced");
+    List<?> features = (List<?>) event.get("features");
+    List<?> variables = (List<?>) event.get("variables");
+    List<?> segments = (List<?>) event.get("segments");
 
-    // list of feature keys that have new updates,
-    // and you should re-evaluate them
-    @SuppressWarnings("unchecked")
-    List<String> features = (List<String>) event.get("features");
-
-    @SuppressWarnings("unchecked")
-    List<String> variables = (List<String>) event.get("variables");
-
-    // handle here
+    // evaluate the listed features and variables again
 });
 
-// stop listening to the event
-unsubscribe.unsubscribe();
+subscription.unsubscribe();
 ```
 
-The `features` and `variables` arrays contain directly changed entities and their transitive dependants through conditions, segments and composition, including removed dependencies.
+`replaced` says whether the datafile replaced the previous one or merged into it. `features` and `variables` list the keys whose results may have changed: those added, updated or removed, and those that depend on them through conditions, segments and composition sources, however indirectly. Evaluate those again and you have everything that changed.
 
-- added, or
-- updated, or
-- removed
-
-compared to the previous datafile content that existed in the SDK instance.
+`segments` lists the segments whose definitions were added, changed or, on a replace, removed. If a new datafile has the `netherlands` segment take Belgium too, `segments` is `["netherlands"]`, and `features` and `variables` include `checkout` and `supportEmail`, whose conditions read it. The first datafile lists every feature, global variable and segment. `sections` lists the changed entries of each [datafile section](#read-the-datafile-from-a-module), such as `schemas`.
 
 ### `context_set`
 
-```java
-FeaturevisorUnsubscribe unsubscribe = f.on(FeaturevisorEventName.CONTEXT_SET, (event) -> {
-    Boolean replaced = (Boolean) event.get("replaced"); // true if context was replaced
-    @SuppressWarnings("unchecked")
-    Map<String, Object> context = (Map<String, Object>) event.get("context"); // the new context
+Emitted by `setContext`:
 
-    System.out.println("Context set");
+```java
+f.on(FeaturevisorEventName.CONTEXT_SET, event -> {
+    Map<?, ?> context = (Map<?, ?>) event.get("context"); // the new instance context
+    List<?> keys = (List<?>) event.get("keys"); // the top level keys whose values changed
 });
 ```
 
-### `sticky_features_set`
+`keys` compares values, so a key set again to the value it already holds is not listed. Starting from the instance context `{"userId": "user-4", "country": "nl"}`:
 
 ```java
-FeaturevisorUnsubscribe unsubscribe = f.on(FeaturevisorEventName.STICKY_FEATURES_SET, (event) -> {
-    Boolean replaced = (Boolean) event.get("replaced"); // true if sticky features got replaced
-    @SuppressWarnings("unchecked")
-    List<String> features = (List<String>) event.get("features"); // list of all affected feature keys
+f.setContext(Map.of(
+    "country", "de"
+));
+// keys: ["country"]
 
-    System.out.println("Sticky features set");
+f.setContext(Map.of(
+    "country", "de",
+    "plan", "paid"
+));
+// keys: ["plan"]
+
+f.setContext(Map.of(
+    "userId", "user-4",
+    "country", "de"
+), true);
+// keys: ["plan"]
+```
+
+A replace also lists the keys it removed, as `plan` above. Maps and lists compare item by item, and numbers by value, so `30` and `30.0` are the same, but a map or list given again as the same object counts as changed, since it may have been changed in place.
+
+### `sticky_features_set`
+
+Emitted by `setStickyFeatures`, with `features`, every feature that had a sticky value before the call or has one after it, and `replaced`:
+
+```java
+f.on(FeaturevisorEventName.STICKY_FEATURES_SET, event -> {
+    List<?> features = (List<?>) event.get("features");
 });
 ```
 
 ### `sticky_variables_set`
 
+Emitted by `setStickyVariables`, with `variables` and `replaced`:
+
 ```java
-FeaturevisorUnsubscribe unsubscribe = f.on(FeaturevisorEventName.STICKY_VARIABLES_SET, (event) -> {
-    @SuppressWarnings("unchecked")
-    List<String> variables = (List<String>) event.get("variables");
+f.on(FeaturevisorEventName.STICKY_VARIABLES_SET, event -> {
+    List<?> variables = (List<?>) event.get("variables");
 });
 ```
 
 ### `error`
 
+Emitted for every diagnostic at `ERROR`:
+
 ```java
-FeaturevisorUnsubscribe unsubscribe = f.on(FeaturevisorEventName.ERROR, (event) -> {
+f.on(FeaturevisorEventName.ERROR, event -> {
     FeaturevisorDiagnostic diagnostic = (FeaturevisorDiagnostic) event.get("diagnostic");
-    System.err.println(diagnostic.getMessage());
 });
 ```
 
-The `error` event is emitted for diagnostics whose level is `ERROR`.
+## Diagnostics
+
+The SDK reports what happens during evaluation as diagnostics, at one of five levels: `FATAL`, `ERROR`, `WARN`, `INFO` and `DEBUG`. By default, those at `INFO` and above go to the console with a `[Featurevisor]` prefix.
+
+`DEBUG` shows how each value was evaluated, which helps when a result surprises you. Set the level when creating the instance, or later:
+
+```java
+Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
+    .logLevel(FeaturevisorLogLevel.DEBUG));
+
+f.setLogLevel(FeaturevisorLogLevel.WARN);
+```
+
+To send diagnostics somewhere other than the console, pass a handler:
+
+```java
+Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
+    .onDiagnostic(diagnostic -> {
+        // send diagnostic.getLevel(), getCode(), getMessage() and getDetails() to your observability system
+    }));
+```
+
+Every diagnostic has a level, a code, a message and a details map. Values about an evaluation, such as `featureKey`, `variableKey`, `reason` and `evaluation`, are in the details. The module, module name and original error say where an error came from, when known. A handler that throws stops neither other handlers nor evaluations.
+
+### Evaluation errors
+
+`conditions_parse_error` is an `ERROR` diagnostic for malformed stringified conditions. It fires once per selector per datafile load, on first read for v4 datafiles and during `setDatafile` for v3 datafiles. Its details contain `conditions` with the raw string, `entityType` and `entityKey`.
+
+The whole malformed selector evaluates to `false`, even under `not`, while other entities keep working and `setDatafile` returns `true` for an otherwise valid datafile. A malformed root gate is unmet and reports `conditions_unmet`.
+
+Dependency cycles fail the whole evaluation with reason `error`. SDK evaluation errors return the ordinary false or `null` result, and other entities keep working.
 
 ## Evaluation details
 
-Inspect how variations and variables are evaluated against a context:
+The `evaluate` methods return how a value was reached, not only the value:
 
 ```java
-// flag
-Evaluation evaluation = f.evaluateFlag(featureKey, context);
-
-// variation
-Evaluation evaluation = f.evaluateVariation(featureKey, context);
-
-// variable
-Evaluation evaluation = f.evaluateVariable(featureKey, variableKey, context);
-
-// global variable
-Evaluation evaluation = f.evaluateVariable(variableKey, context);
+f.evaluateFlag("checkout", context);
+f.evaluateVariation("pricing", context);
+f.evaluateVariable("buyButton", "label", context);
+f.evaluateVariable("supportEmail", context);
 ```
 
-The returned `Evaluation` exposes the following properties:
+For `user-4`, `evaluateFlag` returns an `Evaluation` with these getters answering:
 
-- `featureKey`: the feature key
-- `reason`: the reason how the value was evaluated
+| Getter             | Value               |
+| ------------------ | ------------------- |
+| `getType()`        | `"flag"`            |
+| `getFeatureKey()`  | `"checkout"`        |
+| `getReason()`      | `"rule"`            |
+| `getBucketKey()`   | `"user-4.checkout"` |
+| `getBucketValue()` | `89312`             |
+| `getRuleKey()`     | `"netherlands"`     |
+| `getEnabled()`     | `true`              |
 
-And optionally these properties depending on whether you are evaluating a feature variation or a variable:
+Every evaluation has a type and a reason. The others are `null` unless they apply:
 
-- `bucketValue`: the bucket value between 0 and 100,000
-- `ruleKey`: the rule key
-- `error`: the error object
-- `enabled`: if feature itself is enabled or not
-- `variation`: the variation object
-- `variationValue`: the variation value
-- `variableKey`: the variable key
-- `variableValue`: the variable value
-- `variableSchema`: the feature variable schema
-- `variable`: the global variable definition
-- `conditions`: the unmet root expression
-- `variableOverrideIndex`, `variableOverrideKey`, `variableOverridePath`, `variableOverridePaths`: matched override provenance
+- `getFeatureKey()`, `null` for global variables
+- `getBucketKey()` and `getBucketValue()`, from 0 to 100,000, and the `getRuleKey()` that matched
+- `getEnabled()`, `getVariation()` and `getVariationValue()`
+- `getVariableKey()`, `getVariableValue()`, `getVariableSchema()` and `getVariable()`, the global variable's definition
+- `getVariableOverrideKey()` and `getVariableOverrideIndex()` when a keyed override matched, and `getVariableOverridePath()` for a nested one
+- `getVariableOverridePaths()`, every override path matched in order, for [accumulating overrides](https://featurevisor.com/docs/mutations/#accumulate-overrides). The singular getters describe the last match
+- `getConditions()` when a [root gate](https://featurevisor.com/docs/conditions/) stopped the evaluation
+- `getError()` when evaluation failed
+
+### Evaluation reasons
+
+[Test specs](https://featurevisor.com/docs/testing/) can assert them.
+
+| Reason                        | Meaning                                                                          |
+| ----------------------------- | -------------------------------------------------------------------------------- |
+| `feature_not_found`           | The feature is not in the datafile                                               |
+| `disabled`                    | The feature is disabled                                                          |
+| `no_variations`               | A variation was requested from a feature without variations                      |
+| `variation_disabled`          | A disabled feature returned its `disabledVariationValue`                         |
+| `variable_not_found`          | The feature variable or global variable is not in the datafile                   |
+| `variable_default`            | The variable returned its default value                                          |
+| `variable_composed`           | A global variable read its composition sources with no override match            |
+| `variable_disabled`           | A disabled feature returned the variable's disabled value                        |
+| `variable_override_variation` | A feature variable override matched inside a variation                           |
+| `variable_override_rule`      | A feature variable override or global variable override matched                  |
+| `conditions_unmet`            | Root conditions did not match. See `getConditions()`                             |
+| `no_match`                    | No rule, allocation or variation matched, or the bucket fell outside the rollout |
+| `forced`                      | A `force` entry supplied the result                                              |
+| `sticky`                      | A sticky value supplied the result                                               |
+| `rule`                        | A matching rule supplied the result                                              |
+| `allocated`                   | Bucketing allocated the result                                                   |
+| `error`                       | Evaluation failed. See `getError()`                                              |
 
 ## Modules
 
-The before evaluation and after evaluation phases each use the module membership at the start of that phase. Where an evaluation uses bucketing, the bucket key and bucket value phases each use their own starting membership. Adding or removing a module during a phase does not change the iteration already in progress. The next phase uses the membership then installed. A module added before the after phase can receive after callbacks for evaluations already in progress, even if it did not receive their before callbacks. A module removed before the after phase receives no after callback.
-
-Modules allow you to intercept the evaluation process and customize it further as per your needs.
-
-`beforeEvaluation` and `afterEvaluation` run in registration order for feature and global variable evaluations. Condition and composition reads use the same complete module pipeline, and transformed defaults are preserved. One pair surrounds a complete accumulating evaluation, not each mutation operation.
-
-Module options expose `getDependencyOf()` for an internal getter read. It identifies the immediate requester by type and optional feature and variable keys. `getDependencyPurpose()` is `condition` for eligibility checks or `composition` for consumed values. Application calls, including an independent public getter invoked from a module, have neither marker. Repeated equivalent internal reads can be memoized within one public call, separately for each purpose and requester.
-
-Treat sticky maps and their nested values as read only after passing them to an instance or module. Use sticky setters or return replacement maps from a module to change them. Mutating an existing map in place is not supported.
-
-Modules should return the same result for the same input during one evaluation. Pass values that change through context.
-
-### Defining a module
-
-A module is a `FeaturevisorModule` with a unique `name` and optional lifecycle functions:
-
-If `setup` throws, the module is not registered. Featurevisor removes subscriptions created during setup, reports `module_setup_error`, and calls `close` when present.
+A module hooks into evaluation. It can change the context before an evaluation, change the result after it, or decide how users are bucketed. Every part is optional:
 
 ```java
-FeaturevisorModule myCustomModule = new FeaturevisorModule("my-custom-module")
+FeaturevisorModule auditModule = new FeaturevisorModule("audit")
     .setup(api -> {
-        System.out.println("Current revision: " + api.getRevision());
-    })
-
-    // before evaluation
-    .beforeEvaluation(options -> {
-        Map<String, Object> context = new HashMap<>(options.getContext());
-        context.put("someAdditionalAttribute", "value");
-        return options.copy().context(context);
-    })
-
-    // configure bucket key
-    .bucketKey(options -> {
-        String bucketKey = options.getBucketKey();
-        return bucketKey;
-    })
-
-    // configure bucket value (between 0 and 100,000)
-    .bucketValue(options -> {
-        int bucketValue = options.getBucketValue();
-        return bucketValue;
-    })
-
-    // after evaluation
-    .afterEvaluation((evaluation, options) -> evaluation)
-
-    // called by f.close()
-    .close(() -> {
-        // clean up resources
-    });
-```
-
-### Registering modules
-
-Register modules when you create the instance:
-
-```java
-List<FeaturevisorModule> modules = new ArrayList<>();
-modules.add(myCustomModule);
-
-Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
-    .datafile(datafile)
-    .modules(modules));
-```
-
-Or after initialization:
-
-```java
-Runnable removeModule = f.addModule(myCustomModule);
-
-// removeModule.run();
-// or:
-f.removeModule("my-custom-module");
-```
-
-Modules receive an API during `setup` and can subscribe to diagnostics or report their own:
-
-```java
-FeaturevisorModule module = new FeaturevisorModule("diagnostic-module")
-    .setup(api -> {
-        Runnable unsubscribe = api.onDiagnostic(diagnostic -> {
-            // observe diagnostics from the SDK and other modules
+        api.onDiagnostic(diagnostic -> {
+            // diagnostics at this module's own level
         });
 
         api.reportDiagnostic(new FeaturevisorDiagnostic()
-            .level(FeaturevisorLogLevel.WARN)
-            .code("custom_module_warning")
-            .message("Something notable happened"));
+            .level(FeaturevisorLogLevel.INFO)
+            .code("module_ready")
+            .message("Ready for revision " + api.getRevision()));
+    })
+    .beforeEvaluation(options -> {
+        // type, feature key, variable key and context
+        Map<String, Object> context = new HashMap<>(options.getContext());
+        context.put("plan", "paid");
+        return options.copy().context(context);
+    })
+    .afterEvaluation((evaluation, options) -> {
+        // log evaluation.getError() when the reason is error
+        return evaluation;
+    })
+    .bucketKey(options -> options.getBucketKey())
+    // between 0 and 100,000
+    .bucketValue(options -> options.getBucketValue())
+    .close(() -> {
+        // clean up when the instance closes
     });
 ```
 
-## Child instance
+`beforeEvaluation` and `afterEvaluation` run for flags, variations and both kinds of variable, every module in registration order, and must return the options and the evaluation, changed or not. A variable evaluation without a feature key is a global one.
 
-A child snapshots the parent keys that exist when it is spawned. Child values win for those keys. Parent keys introduced later are still inherited. Calling `close()` removes both child-owned listeners and subscriptions delegated to the parent.
+`beforeEvaluation` also runs when a [schema](#schemas) validates, with `getType()` `schema` and the schema's key in `getKey()` instead of a feature key, so context it adds reaches the schema's conditions too. `afterEvaluation` does not run then, since a validation's result is not an evaluation. Check the type before reading the keys.
 
-When dealing with purely client-side applications, it is understandable that there is only one user involved, like in browser or mobile applications.
+The before evaluation and after evaluation phases each use the module membership at the start of that phase, and the bucket key and bucket value phases each use their own. Adding or removing a module during a phase does not change the iteration already in progress.
 
-But when using Featurevisor SDK in server-side applications, where a single server instance can handle multiple user requests simultaneously, it is important to isolate the context for each request.
+If `setup` throws, the module is not registered. The SDK removes the diagnostic subscriptions it made, reports `module_setup_error`, and calls its `close` if it has one.
 
-That's where child instances come in handy:
+### Dependency evaluations
+
+[Conditions](https://featurevisor.com/docs/conditions/) and [composition members](https://featurevisor.com/docs/variables/#compose-values) are evaluated through modules too. Their options answer `getDependencyOf()`, naming the requesting evaluation by type, feature key and variable key. `getDependencyPurpose()` is `condition` for an eligibility check and `composition` for a consumed member value. Direct calls have neither.
+
+When tracking consumed evaluations, skip eligibility checks, not every read with a requester, since a variation read through a composition can be an experiment exposure. Within one call, repeated reads with the same inputs and purpose are memoized, so callbacks can run fewer times than there are reads. Return the same result for the same input during one evaluation, and pass values that change through the context.
+
+### Register a module
+
+Pass modules when creating the instance, or add them later:
 
 ```java
-Map<String, Object> childContext = new HashMap<>();
-childContext.put("userId", "123");
+Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
+    .modules(List.of(auditModule)));
 
-ChildInstance childF = f.spawn(childContext);
+Runnable remove = f.addModule(trackingModule);
+
+// later
+remove.run();
+f.removeModule("audit");
 ```
 
-Pass the child instance to the request handler to evaluate features for that user:
+### Read the datafile from a module
+
+A package, such as [schemas](#schemas), reads the datafile through the API `setup` receives:
+
+- `getEntry(section, key)` returns an entry of a section, a top level key besides Featurevisor's own whose value is an object, such as `schemas`. Treat it as read only. `getEntryKeys(section)` lists a section's keys.
+- `matchConditions(conditions, context, options)` answers the package's own conditions with the instance's engine, segments and feature leaves included. `MatchConditionsOptions` readers answer leaves only the package knows, such as `input`.
+- `evaluate(new PackageEvaluationRequest(type, key).context(context), scope -> ...)` evaluates the package's own entry as a getter evaluates a flag. Every module's `beforeEvaluation` runs first, with `getType()` and `getKey()` naming the entry, and the conditions the callback answers with `scope.matchConditions(conditions, readers)` read the context the modules leave, in one dependency session.
+
+Feature and variable leaves reach modules as dependencies, naming the package's entry as their requester. A module with no evaluation callbacks, such as a package's, costs evaluations nothing.
+
+## Schemas
+
+Schemas validate data against the [schemas](https://featurevisor.com/docs/schemas/#validate-application-data) your datafiles deliver, with the instance you already have, and the same rules, messages and conditions as `@featurevisor/schemas` in JavaScript.
+
+Schemas are experimental, so their API may change in a minor release, as in JavaScript.
+
+### Create a schemas instance
+
+They are a separate artifact, released with the same version as the SDK:
+
+```xml
+<dependency>
+  <groupId>com.featurevisor</groupId>
+  <artifactId>featurevisor-schemas</artifactId>
+  <version>5.1.0</version>
+</dependency>
+```
+
+Create it from the SDK instance. Call it `s`, as the SDK instance is `f`:
 
 ```java
-boolean isEnabled = childF.isEnabled("checkout");
-String variation = childF.getVariation("checkout");
-String variableValue = childF.getVariableString("checkout", "bgColor");
+import com.featurevisor.schemas.Schemas;
+
+Schemas s = Schemas.create(f);
 ```
 
-Similar to parent SDK, child instances also support several additional methods:
+It holds no copy of the schemas. Every call reads the datafile `f` has now, so a [new datafile](#update-the-datafile) applies at the next validation. Compiled schemas are kept until a datafile changes them, and handles are safe to share between threads.
 
-- `setContext`
-- `setStickyFeatures`
-- `setStickyVariables`
-- `evaluateFlag`
-- `isEnabled`
-- `evaluateVariation`
-- `getVariation`
-- `evaluateVariable`
-- `getVariable`
-- `getVariableBoolean`
-- `getVariableString`
-- `getVariableInteger`
-- `getVariableDouble`
-- `getVariableArray`
-- `getVariableObject`
-- `getVariableJSON`
-- `getVariableJSONNode`
-- `getFeatureEvaluations`
-- `getVariableEvaluations`
-- `on`
-- `close`
+### Validate a value
+
+```java
+Map<String, Object> value = Map.of(
+    "email", "user-1@example.com",
+    "displayName", "A",
+    "country", "nl"
+);
+
+ValidationResult result = s.validate("signUp", value);
+
+if (!result.isValid()) {
+    // show result.getIssues() beside the form's fields
+}
+```
+
+- `s.validate(key, value)` returns a `ValidationResult` with the value itself and its issues. It never coerces, fills defaults or strips keys.
+- `s.isValid(key, value)` returns a boolean.
+- `s.parse(key, value)` returns the value, or throws a `SchemaValidationException`, for a server or a script that wants a value or a stop.
+- All three take a context as a third argument, merged over the instance's, for the [conditions](https://featurevisor.com/docs/schemas/#read-the-context) a schema's rules read.
+- A validation runs as the schema's own evaluation, so a [module](#modules)'s `beforeEvaluation` sees it, with type `schema` and the schema's key, and context the module adds reaches every condition, as it does for flags.
+- `s.getKeys()` lists the schemas the datafile has, and `s.has(key)` says whether it has one.
+
+A value can be maps, lists, strings, numbers, booleans and `null`, a Jackson `JsonNode`, or any object Jackson can convert, such as a request class with getters.
+
+A key the datafile does not have fails closed, with one `schemaNotFound` issue, and a `schema_not_found` [diagnostic](#diagnostics) at `WARN`, once per key.
+
+### Read the issues
+
+Every issue has a message, a path of object keys and list indices, the code of the rule that failed, its params, and the schema validated. `issue.getField()` gives its path as a form names a field, such as `items.0.name`.
+
+Validation reports every issue it finds, so a form can mark every field at once. An issue about a field with a [title](https://featurevisor.com/docs/schemas/#title-the-fields) carries it in its `title` param, and one whose rule a [mutation](https://featurevisor.com/docs/schemas/#mutations) set names it in `getMutation()`.
+
+| Code                               | Raised when                                                           |
+| ---------------------------------- | --------------------------------------------------------------------- |
+| `type`                             | The value has another type                                            |
+| `const`, `enum`                    | The value is not one allowed                                          |
+| `minimum`, `maximum`               | A number is out of range                                              |
+| `minLength`, `maxLength`           | A string is too short or too long                                     |
+| `pattern`, `format`                | A string has the wrong shape                                          |
+| `minItems`, `maxItems`             | A list has too few or too many items                                  |
+| `uniqueItems`                      | A list repeats an item                                                |
+| `required`, `additionalProperties` | A key is missing, or there is one it does not allow                   |
+| `oneOf`                            | No branch matches, or more than one does                              |
+| `refine`                           | An `issues` entry matches, or a [check in code](#check-in-code) fails |
+| `refineError`                      | A check in code throws, or the schema itself cannot be applied        |
+| `schemaNotFound`                   | The datafile has no such schema or field                              |
+
+`result.flatten()` groups the messages by field, in the shape of Zod's `flattenError`, and so does `flatten()` on a `SchemaValidationException`, for an error response.
+
+### Get a handle
+
+A handle is one schema as an object your code holds: it validates, and describes the schema's fields, constraints, choices and annotations for a form. `s.get(key)` gives one:
+
+```java
+SchemaHandle signUp = s.get("signUp");
+```
+
+A handle is stable, and reads the current datafile whenever it is used, so keep one for the life of the application. `s.get(key, options)` gives the same handle for the same `HandleOptions` object, so build the options once. A key the datafile lacks keeps no handle.
+
+| Member                                               | What it is                                                                                     |
+| ---------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `validate`, `isValid`, `parse`                       | As on `s`, without the key                                                                     |
+| `validateAsync`                                      | Validation as a `CompletableFuture`, for [checks in code](#check-in-code)                      |
+| `field(path)`                                        | The handle of one field, such as `field("displayName")`                                        |
+| `getFields()`                                        | An object's fields' handles, in [order](#read-annotations), each with its `getName()`          |
+| `getConstraints()`, `getFieldConstraints()`          | HTML validation attributes, by field path on an object, [below](#read-constraints-and-choices) |
+| `getOptions()`, `getFieldOptions()`, `option(value)` | Its choices, by field path on an object, and one choice by value                               |
+| `getRenderAs()`                                      | What its rules say the field renders as, such as `RenderAs.SELECT`                             |
+| `getAnnotations()`                                   | Its [annotations](#read-annotations)                                                           |
+| `withInput(input)`                                   | The same handle with an [input](#follow-the-values-typed-so-far)                               |
+| `getReads()`                                         | The fields its rules' conditions read                                                          |
+| `subscribe(listener)`                                | A call when a [new datafile](#listen-for-changes) changes the schema                           |
+| `getKey()`, `getPath()`, `getName()`                 | The schema's key, and the field's path and own name                                            |
+
+`field` takes a field name as form libraries write it: `address.city`, `items.0.name` or `items[0].name`, and `items[].name` for every item alike. It follows references and stops at `oneOf`. A path the schema lacks fails closed with `schemaNotFound`.
+
+### Read constraints and choices
+
+`getConstraints()` are named after HTML attributes:
+
+```java
+FieldConstraints constraints = signUp.field("displayName").getConstraints();
+constraints.isRequired();   // true
+constraints.getMinLength(); // 2
+constraints.getMaxLength(); // 40
+
+constraints.toAttributes();
+// {required=true, minlength=2, maxlength=40}, for a template
+```
+
+- `isRequired()`, when the key is required, so an input left empty fails
+- `getMinLength()` and `getMaxLength()`, from the same rules on a string
+- `getMin()` and `getMax()`, from `minimum` and `maximum` on a number
+- `getStep()` of 1, for an `integer`
+- `isMultiple()`, for a list, such as a multiple select
+
+`getOptions()` lists a field's choices in the order of its rules, each with what its [annotations](https://featurevisor.com/docs/schemas/#label-the-choices) say, and `option(value)` finds one, for showing a value saved earlier:
+
+```java
+SchemaHandle country = signUp.field("country");
+
+country.getOptions();              // nl, de and be, each a SchemaOption
+country.option("nl").getTitle();   // "Netherlands"
+country.option("fr");              // null
+```
+
+A schema the datafile lacks has no constraints and no choices, so a form renders before its datafile arrives. `getRenderAs()` answers the switch every generic form writes, from the field's rules alone: `TEXT`, `DATE_TIME`, `VERSION`, `NUMBER`, `BOOLEAN`, `SELECT`, `MULTISELECT`, `OBJECT` or `LIST`. Your own annotation, such as `input: select`, still wins over it.
+
+### Read annotations
+
+A handle's `getAnnotations()` are its node's own, and `getFields()` gives an object's fields in its `order`:
+
+```java
+signUp.getAnnotations().get("title"); // "Create your account"
+
+signUp.getFields().stream().map(SchemaHandle::getPath).collect(Collectors.toList());
+// [displayName, email, country]
+```
+
+`default` is the value a form starts a field with, and a handle from `withInput` has the one a [mutation sets](https://featurevisor.com/docs/schemas/#start-a-field-with-a-value). Fields an `order` annotation leaves out come after it, in name order by Unicode code point, as in every SDK. A field or schema the datafile lacks has no annotations. [Annotations](https://featurevisor.com/docs/schemas/#annotations) on Schemas writes them.
+
+### Follow the values typed so far
+
+A handle's constraints and choices describe the schema's own rules, which no condition changes. `withInput(input)` gives the same handle with an input, such as a form's values, with the [mutations](https://featurevisor.com/docs/schemas/#mutations) that match it applied, so a tax ID shows as required once a business account is chosen:
+
+```java
+Map<String, Object> values = Map.of(
+    "accountType", "business",
+    "country", "nl"
+);
+
+signUp.field("taxId").getConstraints().isRequired();                  // false
+signUp.withInput(values).field("taxId").getConstraints().isRequired(); // true
+```
+
+Every member follows the input, at every depth. `getReads()` lists the fields the conditions of a handle's mutations and issues read, so a form can validate again only when one of them changes.
+
+### Choose the messages
+
+`SchemasOptions` words every schema's issues, per code, as a template or a `SchemaMessage`:
+
+```java
+Schemas s = Schemas.create(f, new SchemasOptions()
+    .message("required", "This field is required"));
+```
+
+`HandleOptions.message(field, code, template)` on `s.get` words one form. For each issue, the first of these that words it wins:
+
+1. A check in code's own message, then the form's.
+2. The schema's own, and then the `message` of its [issues](https://featurevisor.com/docs/schemas/#issues) entry.
+3. The application's, from `SchemasOptions`.
+4. The default, in English.
+
+A `translator` on `SchemasOptions` gets each issue, with the message chosen, and returns what the issue says, or `null` to keep it. With translations, messages hold keys, such as `errors.required`, and the translator turns each into text.
+
+### Check in code
+
+Some checks need your application, such as whether a display name is taken. Give them to a handle with `HandleOptions.refine`, each a `Refinement` with a key and a check, and the path it checks, a message and `reads` as it needs them:
+
+```java
+SchemaHandle signUp = s.get("signUp", new HandleOptions()
+    .refine(Refinement.of("nameAvailable", "displayName",
+            (displayName, info) -> names.isAvailable((String) displayName))
+        .message("That display name is taken")));
+
+ValidationResult result = signUp.validate(value);
+```
+
+- A check gets the value at its path, and a `CheckInfo` with the context and the input, where `info.read("country")` reads another field. The input is the whole value, except in a field's handle outside a [view](#follow-the-values-typed-so-far) taken at the schema's root, where it is the field's value. It returns `true` when the value passes.
+- It runs after the schema's rules, and only when nothing at or inside its path has an issue already, so a name that is too short never reaches your database.
+- Without a path, the check gets the whole value, and runs only when the value has no issue at all. `reads` names other fields whose issues hold it back too, such as `items` for a check of an order's total.
+- Its issue has code `refine` and the `refine` param `"nameAvailable"`, with the field's title. A check that throws gives `refineError`, and validation fails closed.
+- `Refinement.async` takes a check returning a `CompletionStage`. `validate` waits for it, and `validateAsync` returns a `CompletableFuture` instead. Cancelling that future stops waiting for the checks. It does not reach the work your application started.
+- A check that throws, or completes exceptionally, also reports one `schema_check_error` [diagnostic](#when-a-schema-fails-values-closed).
+
+### Options from your application
+
+Some lists only your application can answer for, such as cities for a `city` field. Give a handle an `OptionSource` with `HandleOptions.optionSource`, with a key, a path, and a `search`, a `lookup` or both:
+
+```java
+SchemaHandle signUp = s.get("signUp", new HandleOptions()
+    .optionSource(OptionSource.of("cities", "city")
+        .reads("country")
+        .search((query, info) -> cities.search((String) info.read("country"), query))
+        .lookup((city, info) -> cities.find((String) info.read("country"), (String) city))
+        .message("Choose a city from the list")));
+
+SchemaHandle city = signUp.withInput(Map.of("country", "nl")).field("city");
+
+List<SchemaOption> suggestions = city.search("am").join();
+// Amsterdam and Amersfoort
+```
+
+- `search` returns choices shaped like `getOptions()`, or values alone. A handle's `search` passes it the values given to `withInput`, so the cities follow the country. `canSearch()` says whether a field has one.
+- `lookup` returns the choice for a value, `true` when it carries nothing more, or `null` when there is none. A handle's `lookup(value)` returns the schema's own choice first, then the source's.
+- Validation runs `lookup` as a [check in code](#check-in-code), after the schema's rules, only for a value that is there, and not while a field `reads` names has an issue. A value it cannot find has code `enum`, worded by its message. `searchAsync` and `lookupAsync` take sources that answer later.
+
+### Validate on the server
+
+`parse` answers a request with a value or a `SchemaValidationException`, whose `flatten()` gives the issues by field:
+
+```java
+@PostMapping("/sign-up")
+public ResponseEntity<?> signUp(@RequestBody Map<String, Object> body) {
+    try {
+        Object value = s.parse("signUp", body);
+        return ResponseEntity.ok(accounts.create(value));
+    } catch (SchemaValidationException error) {
+        return ResponseEntity.badRequest().body(error.flatten());
+    }
+}
+```
+
+A rule changed in your project reaches the browser and the server at their next datafile, so the two never disagree.
+
+### Listen for changes
+
+`subscribe` calls back when a new datafile changes the schema, through a schema it references too, and returns a `FeaturevisorUnsubscribe` that stops it:
+
+```java
+FeaturevisorUnsubscribe stop = s.get("signUp").field("country")
+    .subscribe(() -> renderChoices());
+```
+
+A datafile whose schema is unchanged calls nothing. `s.close()` stops every listener the instance started and removes its module from the Featurevisor instance.
+
+### Patterns
+
+Schema patterns are JavaScript regular expressions with the `u` flag, and they mean the same here: `$` is the end of the value, `\s` is JavaScript's whitespace, and `.` reads an emoji as one character, as lengths do. A pattern that does not compile with `u`, such as `[a-z\_]`, fails every value.
+
+### When a schema fails values closed
+
+A schema that cannot answer fails the value closed and says why with an `ERROR` [diagnostic](#diagnostics), once per schema and datafile revision:
+
+- `schema_pattern_unsupported`: a pattern does not compile.
+- `schema_mutation_error`: a mutation's operations cannot be applied. The value fails with `refineError`.
+- `schema_reference_depth`: the value is nested more than 128 references deep, which is how deep a tree of nodes that each reference the tree's schema can go. The 129th fails with `refineError`.
+- `schema_check_error`: a [check in code](#check-in-code) or an option source's lookup threw, or completed exceptionally. The value fails with `refineError`. `details` holds `schemaKey`, `check` and `path`, and `originalError` the exception. A check that fails because the validation was cancelled reports nothing.
+
+A `type` the package does not know fails every value with a `type` issue. `required` lists keys that must be there whatever `properties` holds, so an object with `additionalProperties` only, or no `properties` at all, still reports each missing key.
+
+A field handle for a field the schema lacks reports its `schemaNotFound` issue, with `field`, and no `schema_not_found` diagnostic, which is for a schema the datafile lacks. Java has no "no value" for a field handle to validate, since `null` is a value, so a field validated alone is never read as absent. Validate the whole value to have `required` reported.
 
 ## Close
 
-Both primary and child instances support a `.close()` method, that removes forgotten event listeners (via `on` method) and cleans up any potential memory leaks.
+`close()` removes event listeners and closes modules, on the instance and on a child:
 
 ```java
 f.close();
@@ -911,7 +996,7 @@ Add the provider with the same version as the Featurevisor Java SDK:
 <dependency>
   <groupId>com.featurevisor</groupId>
   <artifactId>featurevisor-openfeature</artifactId>
-  <version>5.0.0</version>
+  <version>5.1.0</version>
 </dependency>
 ```
 
@@ -931,10 +1016,10 @@ var api = OpenFeatureAPI.getInstance();
 api.setProviderAndWait(provider);
 
 var client = api.getClient();
-boolean enabled = client.getBooleanValue("checkout", false, new ImmutableContext("user-123"));
+boolean enabled = client.getBooleanValue("checkout", false, new ImmutableContext("user-4"));
 ```
 
-Use `checkout` for a flag, `checkout:variation` for its variation, `checkout:title` for its `title` variable, and `variable:welcomeMessage` for a global variable. Boolean variables use the boolean resolver. Lists, structures, and JSON variables use the object resolver.
+Use `checkout` for a flag, `checkout:variation` for its variation, `buyButton:label` for a feature variable, and `variable:supportEmail` for a global variable. Boolean variables use the boolean resolver. Lists, structures, and JSON variables use the object resolver.
 
 OpenFeature's targeting key maps to `userId` by default. `targetingKeyField`, `keySeparator`, `variationKey`, and `globalVariablePrefix` on `FeaturevisorOpenFeatureProvider.Options` can customize the mapping. The global variable prefix defaults to `variable` and cannot contain the configured separator.
 
@@ -961,7 +1046,7 @@ Compile the CLI module from this SDK repository:
 mvn -pl featurevisor-sdk compile
 ```
 
-The native test runner requires `@featurevisor/cli` 4.0.0 or later and Node.js 24 or later. Install the Node.js CLI in your Featurevisor project:
+The native test runner requires Node.js 24 or later. Install the Node.js CLI in your Featurevisor project:
 
 ```bash
 npm install --save-dev @featurevisor/cli@^4.0.0
@@ -978,9 +1063,12 @@ Options use kebab case, such as `--project-directory-path`. The camelCase forms 
 ### Test
 
 ```bash
-mvn -q -pl featurevisor-sdk exec:java -Dexec.mainClass=com.featurevisor.cli.CLI \
+mvn -q install -DskipTests
+mvn -q -pl featurevisor-schemas exec:java -Dexec.mainClass=com.featurevisor.cli.CLI \
   -Dexec.args="test --project-directory-path=/path/to/featurevisor-project --only-failures"
 ```
+
+Running from `featurevisor-schemas` puts the [schemas](#schemas) artifact beside the SDK, so schema specs validate their values as the JavaScript CLI does. From `featurevisor-sdk` alone the other specs run as before, and each schema spec case fails asking for `featurevisor-schemas`.
 
 See [Testing](https://featurevisor.com/docs/testing/) for authoring specs and [Checks](https://featurevisor.com/docs/testing/#checks) for check syntax and operators.
 
@@ -989,7 +1077,7 @@ Segment specs and checks evaluate ordinary SDK gates with the selected datafile,
 Useful test options:
 
 - `--key-pattern=<pattern>` and `--assertion-pattern=<pattern>` filter tests.
-- `--entity-type=scenario` selects scenarios. `--set=<set>` selects one project set. Omitting `--set` runs all sets.
+- `--entity-type=scenario` selects scenarios, and `--entity-type=schema` schema specs. `--set=<set>` selects one project set. Omitting `--set` runs all sets.
 - `--case=<id>` reruns one expanded case. Copy the opaque ID or rerun command from a failure report.
 - `--json --pretty` produces an indented JSON report.
 - `--coverage` reports observed rule and override selections. `--uncovered` lists features and global variables without associated specs.
@@ -1027,11 +1115,15 @@ The Java CLI also accepts `--variation` or `--variable=<key>` to assess a variat
 
 <a id="getting-aggregate-evaluations"></a>
 
-The aggregate evaluation reference has moved to [Getting evaluations](#getting-evaluations).
+<a id="getting-evaluations"></a>
+
+The aggregate evaluation reference has moved to [Evaluate everything at once](#evaluate-everything-at-once).
 
 <a id="sticky-features-and-variables"></a>
 
-The sticky state reference has moved to [Sticky](#sticky).
+<a id="sticky"></a>
+
+The sticky state reference has moved to [Sticky values](#sticky-values).
 
 ## Development of this package
 
@@ -1065,15 +1157,18 @@ mvn -pl featurevisor-sdk test-compile dependency:build-classpath -Dmdep.outputFi
 node scripts/test-runtime-commands.mjs ../featurevisor java \
   -cp "featurevisor-sdk/target/classes:$(cat featurevisor-sdk/target/runtime-classpath.txt)" \
   com.featurevisor.cli.CLI
-bash scripts/test-release.sh 5.0.0
+bash scripts/test-release.sh 5.1.0
 ```
 
 These checks create temporary flat, environment and sets projects without changing the monorepo or downloading packages. The classpath command above uses the POSIX `:` separator.
 
-The repository is a Maven reactor with two published libraries:
+The repository is a Maven reactor with three published libraries:
 
 - `com.featurevisor:featurevisor-java`
+- `com.featurevisor:featurevisor-schemas`
 - `com.featurevisor:featurevisor-openfeature`
+
+Every installation example in this README must match the release version, whichever artifact it installs.
 
 To verify their published JAR and POM boundaries locally:
 
@@ -1083,11 +1178,11 @@ $ make verify-artifacts
 
 ### Releasing
 
-The SDK, provider and parent POM share version `5.0.0`. Before tagging, run `bash scripts/verify-release.sh v5.0.0` to check the Maven revision, CLI and both README installation examples.
+The SDK, schemas, provider and parent POM share version `5.1.0`. Before tagging, run `bash scripts/verify-release.sh v5.1.0` to check the Maven revision, CLI and every README installation example.
 
 1. Merge the release changes into `main`.
 2. Tag the release with a `v` prefix, such as `vX.Y.Z`, and push the tag.
-3. GitHub Actions verifies and publishes the parent POM, Java SDK, and OpenFeature provider to [GitHub Packages](https://github.com/orgs/featurevisor/packages?repo_name=featurevisor-java).
+3. GitHub Actions verifies and publishes the parent POM, Java SDK, schemas and OpenFeature provider to [GitHub Packages](https://github.com/orgs/featurevisor/packages?repo_name=featurevisor-java).
 4. Create the corresponding [GitHub release](https://github.com/featurevisor/featurevisor-java/releases).
 
 ## License

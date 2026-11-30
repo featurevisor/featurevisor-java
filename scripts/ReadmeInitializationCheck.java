@@ -12,7 +12,7 @@ import javax.tools.ToolProvider;
 public class ReadmeInitializationCheck {
     public static void main(String[] args) throws Exception {
         String classpath = args[0];
-        Matcher fence = Pattern.compile("## Initialization\\n.*?```java\\n(.*?)\\n```", Pattern.DOTALL)
+        Matcher fence = Pattern.compile("## Create an instance\\n.*?```java\\n(.*?)\\n```", Pattern.DOTALL)
             .matcher(Files.readString(Path.of("README.md")));
         if (!fence.find()) throw new AssertionError("README initialization fence not found");
         Path temporary = Files.createTempDirectory("featurevisor-readme-");

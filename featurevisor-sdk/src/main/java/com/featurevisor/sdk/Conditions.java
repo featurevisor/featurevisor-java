@@ -18,7 +18,26 @@ public class Conditions {
     private static final Instant MIN_PORTABLE_DATE = Instant.parse("0001-01-01T00:00:00Z");
     private static final Instant MAX_PORTABLE_DATE_EXCLUSIVE = Instant.parse("+10000-01-01T00:00:00Z");
 
+    /** JavaScript's whitespace and line terminators, for {@code \s}. */
+    private static final String SPACES = "\\t\\n\\x0B\\f\\r \\x{A0}\\x{1680}\\x{2000}-\\x{200A}\\x{2028}\\x{2029}\\x{202F}\\x{205F}\\x{3000}\\x{FEFF}";
+    /** Everything else, for {@code \S} inside a class. */
+    private static final String NOT_SPACES = "\\x{0}-\\x{8}\\x{E}-\\x{1F}\\x{21}-\\x{9F}\\x{A1}-\\x{167F}\\x{1681}-\\x{1FFF}"
+        + "\\x{200B}-\\x{2027}\\x{202A}-\\x{202E}\\x{2030}-\\x{205E}\\x{2060}-\\x{2FFF}\\x{3001}-\\x{FEFE}\\x{FF00}-\\x{10FFFF}";
+
     static String normalizePortableRegex(String pattern) {
+        return normalizePortableRegex(pattern, "");
+    }
+
+    /**
+     * A portable pattern in Java's syntax, meaning what it means in JavaScript
+     * with the same flags: {@code \d} and {@code \w} are ASCII, {@code \s} is
+     * JavaScript's whitespace, {@code .} refuses only JavaScript's line
+     * terminators, and without {@code m} a {@code $} matches at the very end,
+     * never before a final line break as Java's does.
+     */
+    static String normalizePortableRegex(String pattern, String flags) {
+        boolean multiline = flags.indexOf('m') != -1;
+        boolean dotAll = flags.indexOf('s') != -1;
         StringBuilder output = new StringBuilder();
         boolean inClass = false;
         for (int index = 0; index < pattern.length(); index++) {
@@ -31,14 +50,27 @@ public class Conditions {
                     case 'D': replacement = inClass ? "\\x{0}-\\x{2F}\\x{3A}-\\x{10FFFF}" : "[^0-9]"; break;
                     case 'w': replacement = inClass ? "A-Za-z0-9_" : "(?-i:[A-Za-z0-9_])"; break;
                     case 'W': replacement = inClass ? "\\x{0}-\\x{2F}\\x{3A}-\\x{40}\\x{5B}-\\x{5E}\\x{60}\\x{7B}-\\x{10FFFF}" : "(?-i:[^A-Za-z0-9_])"; break;
+                    case 's': replacement = inClass ? SPACES : "[" + SPACES + "]"; break;
+                    case 'S': replacement = inClass ? NOT_SPACES : "[^" + SPACES + "]"; break;
                     default: break;
                 }
                 if (replacement == null) output.append('\\').append(code);
                 else output.append(replacement);
                 continue;
             }
-            if (current == '[' && !inClass) inClass = true;
-            else if (current == ']' && inClass) inClass = false;
+            if (inClass) {
+                if (current == ']') inClass = false;
+                output.append(current);
+                continue;
+            }
+            if (current == '[') inClass = true;
+            else if (current == '$' && !multiline) {
+                output.append("\\z");
+                continue;
+            } else if (current == '.' && !dotAll) {
+                output.append("[^\\n\\r\\x{2028}\\x{2029}]");
+                continue;
+            }
             output.append(current);
         }
         return output.toString();
@@ -468,6 +500,16 @@ public class Conditions {
         }
 
         return contextDate.isAfter(conditionDate);
+    }
+
+    /**
+     * A portable timestamp, as {@code before}, {@code after} and a schema's
+     * {@code format: date-time} read it, to the millisecond, or null for any other
+     * value: years 0001 to 9999, offsets up to 14 hours, and fractions up to nine
+     * digits.
+     */
+    public static Instant getPortableTimestamp(Object value) {
+        return parseDate(value);
     }
 
     private static Instant parseDate(Object value) {

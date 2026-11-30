@@ -37,7 +37,7 @@ import com.featurevisor.sdk.FeaturevisorModule;
 @Command(
     name = "featurevisor",
     mixinStandardHelpOptions = true,
-    version = "5.0.0",
+    version = "5.1.0",
     description = "Featurevisor Java Library CLI - Test runner, benchmark, and distribution assessment",
     footer = {
         "Node.js owns project parsing, test expansion and datafile building; Java evaluates the inputs.",
@@ -116,7 +116,7 @@ public class CLI implements java.util.concurrent.Callable<Integer> {
     @Option(names = {"--target"}, arity = "1", description = "Target datafile; repeat for multiple targets")
     private List<String> targets = new ArrayList<>();
 
-    @Option(names = {"--entity-type", "--entityType"}, description = "Test entity type: feature, segment, variable or scenario")
+    @Option(names = {"--entity-type", "--entityType"}, description = "Test entity type: feature, segment, variable, scenario or schema")
     private String entityType;
 
     @Option(names = {"--set"}, description = "Project set")
@@ -169,8 +169,8 @@ public class CLI implements java.util.concurrent.Callable<Integer> {
             System.err.println("--n must be a positive integer");
             return 1;
         }
-        if (entityType != null && !Arrays.asList("feature", "segment", "variable", "scenario").contains(entityType)) {
-            System.err.println("--entity-type must be feature, segment, variable or scenario");
+        if (entityType != null && !Arrays.asList("feature", "segment", "variable", "scenario", "schema").contains(entityType)) {
+            System.err.println("--entity-type must be feature, segment, variable, scenario or schema");
             return 1;
         }
         for (String value : Arrays.asList(projectDirectoryPath, environment, feature, variable, set, caseId)) {
@@ -322,7 +322,10 @@ public class CLI implements java.util.concurrent.Callable<Integer> {
     private Map<String, Segment> getSegments(String featurevisorProjectPath) throws IOException {
         progress("Getting segments...");
         String segmentsOutput = executeCommandInDirectory(featurevisorProjectPath, "npx featurevisor list --segments --json", selectionArguments());
-        List<Segment> segments = objectMapper.readValue(segmentsOutput, new TypeReference<List<Segment>>() {});
+        // Definitions carry authoring fields, such as metadata, which the SDK's segments do not hold.
+        List<Segment> segments = objectMapper.readerFor(new TypeReference<List<Segment>>() {})
+            .without(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+            .readValue(segmentsOutput);
         Map<String, Segment> segmentsByKey = new HashMap<>();
         for (Segment segment : segments) {
             segmentsByKey.put(segment.getKey(), segment);
@@ -487,10 +490,22 @@ public class CLI implements java.util.concurrent.Callable<Integer> {
         if (entityType != null) {
             rawArguments.add("--entityType=" + entityType);
         }
-        String command = "npx featurevisor list --tests --execution-protocol --apply-matrix --execution-metadata --json";
+        // Schema specs come too, validated with featurevisor-schemas when it is on the classpath.
+        String command = "npx featurevisor list --tests --execution-protocol"
+            + (listsSchemaSpecs ? " --with-schemas" : "") + " --apply-matrix --execution-metadata --json";
         rawArguments.addAll(selectionArguments());
         if (includeCase && caseId != null) rawArguments.add("--case=" + caseId);
-        String testsOutput = executeCommandInDirectory(featurevisorProjectPath, command, rawArguments);
+        String testsOutput;
+        try {
+            testsOutput = executeCommandInDirectory(featurevisorProjectPath, command, rawArguments);
+        } catch (IOException failed) {
+            // A CLI from before schema specs rejects the option, and has none to list.
+            String message = String.valueOf(failed.getMessage());
+            if (!listsSchemaSpecs || !message.contains("Unknown argument") || !message.contains("with-schemas")) throw failed;
+            listsSchemaSpecs = false;
+            testsOutput = executeCommandInDirectory(featurevisorProjectPath,
+                command.replace(" --with-schemas", ""), rawArguments);
+        }
         JsonNode document = objectMapper.readTree(testsOutput);
         if (!document.isObject()) throw new IOException("Test execution protocol output must be an object");
         if (!document.has("kind") || !document.get("kind").isTextual()
@@ -1377,8 +1392,7 @@ public class CLI implements java.util.concurrent.Callable<Integer> {
         for (String reportSet : reportSets) {
             set = reportSet;
             for (Map<String, Object> test : getTests(rootDirectoryPath, false)) {
-                String type = test.containsKey("scenario") ? "scenario" : test.containsKey("feature")
-                    ? "feature" : test.containsKey("segment") ? "segment" : "variable";
+                String type = testType(test);
                 @SuppressWarnings("unchecked") List<Map<String, Object>> assertions = test.get("assertions") instanceof List
                     ? (List<Map<String, Object>>) test.get("assertions") : Collections.emptyList();
                 for (Map<String, Object> assertion : assertions) {
@@ -1414,8 +1428,7 @@ public class CLI implements java.util.concurrent.Callable<Integer> {
 
         FeaturevisorLogLevel level = getDiagnosticsLevel();
         for (Map<String, Object> test : tests) {
-            String type = test.containsKey("scenario") ? "scenario" : test.containsKey("feature")
-                ? "feature" : test.containsKey("segment") ? "segment" : "variable";
+            String type = testType(test);
             if (entityType != null && !entityType.equals(type)) continue;
             String key = String.valueOf(test.get(type));
             @SuppressWarnings("unchecked") Map<String, Object> metadata = test.get("_test") instanceof Map
@@ -1451,14 +1464,23 @@ public class CLI implements java.util.concurrent.Callable<Integer> {
         }
     }
 
+    /** The owner a spec names: a feature, segment, variable, scenario or schema. */
+    private static String testType(Map<String, Object> test) {
+        if (test.containsKey("scenario")) return "scenario";
+        if (test.containsKey("schema")) return "schema";
+        if (test.containsKey("feature")) return "feature";
+        if (test.containsKey("segment")) return "segment";
+        return "variable";
+    }
+
     private void validateNormalizedTests(List<Map<String, Object>> tests) throws IOException {
         for (Map<String, Object> test : tests) {
             int discriminators = 0;
-            for (String candidate : Arrays.asList("feature", "segment", "variable", "scenario")) {
+            for (String candidate : Arrays.asList("feature", "segment", "variable", "scenario", "schema")) {
                 if (test.containsKey(candidate)) discriminators++;
             }
             if (discriminators != 1) {
-                throw new IOException("Test specification requires exactly one of feature, segment, variable, or scenario");
+                throw new IOException("Test specification requires exactly one of feature, segment, variable, scenario, or schema");
             }
             if (!(test.get("assertions") instanceof List) || ((List<?>) test.get("assertions")).isEmpty()) {
                 throw new IOException("Test specification requires assertions");
@@ -1468,8 +1490,7 @@ public class CLI implements java.util.concurrent.Callable<Integer> {
 
     private boolean hasExecutableAssertion(List<Map<String, Object>> tests) {
         for (Map<String, Object> test : tests) {
-            String type = test.containsKey("scenario") ? "scenario" : test.containsKey("feature")
-                ? "feature" : test.containsKey("segment") ? "segment" : "variable";
+            String type = testType(test);
             @SuppressWarnings("unchecked") List<Map<String, Object>> assertions = test.get("assertions") instanceof List
                 ? (List<Map<String, Object>>) test.get("assertions") : Collections.emptyList();
             for (Map<String, Object> assertion : assertions) {
@@ -1495,6 +1516,7 @@ public class CLI implements java.util.concurrent.Callable<Integer> {
             datafile = new DatafileContent("4", "segment-tests");
             datafile.setFeatures(new LinkedHashMap<>()); datafile.setSegments(new LinkedHashMap<>());
         }
+        if (type.equals("schema")) return testSchema(key, assertion, datafile);
         if (type.equals("segment")) {
             String error = SegmentEvaluations.validate(key, datafile, definitions);
             if (error != null) return new TestResult(true, error, 0, List.of(new TestError(
@@ -1541,6 +1563,134 @@ public class CLI implements java.util.concurrent.Callable<Integer> {
             return testScenario(assertion, sdk, datafile, diagnostics, segmentDefinitions);
         } finally {
             sdk.close();
+        }
+    }
+
+    // Schema specs
+
+    /** Whether the Node.js CLI lists schema specs, which one from before them does not. */
+    private boolean listsSchemaSpecs = true;
+    private static SchemaSpecValidator schemaValidator;
+    private static boolean schemaValidatorLoaded;
+
+    /** The validator featurevisor-schemas provides, or null when it is not on the classpath. */
+    private static synchronized SchemaSpecValidator schemaSpecValidator() {
+        if (!schemaValidatorLoaded) {
+            schemaValidatorLoaded = true;
+            for (SchemaSpecValidator found : ServiceLoader.load(SchemaSpecValidator.class)) {
+                schemaValidator = found;
+                break;
+            }
+        }
+        return schemaValidator;
+    }
+
+    /**
+     * A schema spec's assertion: validates its value with featurevisor-schemas against
+     * the datafile its environment and Target build, under its context, as the
+     * JavaScript CLI does, so a test proves what applications see.
+     */
+    @SuppressWarnings("unchecked")
+    private TestResult testSchema(String schema, Map<String, Object> assertion, DatafileContent datafile) {
+        List<TestError> errors = new ArrayList<>();
+        StringBuilder messages = new StringBuilder();
+        java.util.function.BiConsumer<String, Object[]> fail = (message, values) -> {
+            messages.append("      ✘ ").append(message).append("\n");
+            errors.add(new TestError(message, "schema", Collections.emptyList(), values[0], values[1], null));
+        };
+        Map<String, Object> schemas = datafile.getSection("schemas");
+        if (schemas == null || !schemas.containsKey(schema)) {
+            fail.accept("Target \"" + assertion.get("target") + "\" does not deliver schema \"" + schema
+                + "\". Tag the schema for it, or list it in its includeSchemas.", new Object[] {schema, null});
+            return new TestResult(true, messages.toString(), 0, errors);
+        }
+        SchemaSpecValidator validator = schemaSpecValidator();
+        if (validator == null) {
+            fail.accept("Schema specs need featurevisor-schemas on the classpath. Run the CLI from the "
+                + "featurevisor-schemas module, or add com.featurevisor:featurevisor-schemas beside this SDK.",
+                new Object[] {"featurevisor-schemas", null});
+            return new TestResult(true, messages.toString(), 0, errors);
+        }
+        Map<String, Object> context = assertion.get("context") instanceof Map
+            ? (Map<String, Object>) assertion.get("context") : new HashMap<>();
+        Featurevisor sdk = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
+            .datafile(datafile)
+            .context(context)
+            .logLevel(FeaturevisorLogLevel.FATAL));
+        List<Map<String, Object>> issues;
+        try {
+            issues = validator.validate(sdk, schema, assertion.get("value"));
+        } finally {
+            sdk.close();
+        }
+
+        boolean valid = issues.isEmpty();
+        if (assertion.containsKey("expectedToBeValid") && !Objects.equals(assertion.get("expectedToBeValid"), valid)) {
+            StringBuilder message = new StringBuilder();
+            if (valid) {
+                message.append("Expected the value to be invalid, and it is valid.");
+            } else {
+                message.append("Expected the value to be valid, and it has ")
+                    .append(issues.size() == 1 ? "an issue" : issues.size() + " issues").append(":");
+                for (Map<String, Object> issue : issues) message.append("\n       ").append(compactJson(issue));
+            }
+            fail.accept(message.toString(), new Object[] {assertion.get("expectedToBeValid"), valid});
+        }
+
+        if (assertion.get("expectedIssues") instanceof List) {
+            // Each expected issue pairs with one issue found, and every issue found must be expected.
+            List<Map<String, Object>> left = new ArrayList<>(issues);
+            List<Object> missing = new ArrayList<>();
+            for (Object raw : (List<?>) assertion.get("expectedIssues")) {
+                Map<String, Object> expected = raw instanceof Map ? (Map<String, Object>) raw : Collections.emptyMap();
+                int index = -1;
+                for (int candidate = 0; candidate < left.size(); candidate++) {
+                    if (matchesIssue(expected, left.get(candidate))) {
+                        index = candidate;
+                        break;
+                    }
+                }
+                if (index == -1) missing.add(raw);
+                else left.remove(index);
+            }
+            if (!missing.isEmpty() || !left.isEmpty()) {
+                StringBuilder message = new StringBuilder("The issues differ from expectedIssues:");
+                for (Object issue : missing) message.append("\n       missing: ").append(compactJson(issue));
+                for (Object issue : left) message.append("\n       unexpected: ").append(compactJson(issue));
+                fail.accept(message.toString(), new Object[] {assertion.get("expectedIssues"), issues});
+            }
+        }
+        return new TestResult(!errors.isEmpty(), messages.toString(), 0, errors);
+    }
+
+    /** Whether an issue has every field an expected issue gives, params by JSON equality. */
+    private boolean matchesIssue(Map<String, Object> expected, Map<String, Object> actual) {
+        if (expected.containsKey("path") && !jsonEquals(expected.get("path"), actual.get("path"))) return false;
+        for (String field : Arrays.asList("code", "mutation", "message")) {
+            if (expected.containsKey(field) && !Objects.equals(expected.get(field), actual.get(field))) return false;
+        }
+        if (expected.get("params") instanceof Map) {
+            Map<?, ?> params = actual.get("params") instanceof Map ? (Map<?, ?>) actual.get("params") : Collections.emptyMap();
+            for (Map.Entry<?, ?> entry : ((Map<?, ?>) expected.get("params")).entrySet()) {
+                if (!params.containsKey(entry.getKey()) || !jsonEquals(entry.getValue(), params.get(entry.getKey()))) return false;
+            }
+        }
+        return true;
+    }
+
+    /** JSON equality, with numbers equal by value, as JavaScript compares them. */
+    private boolean jsonEquals(Object left, Object right) {
+        JsonNode a = objectMapper.valueToTree(left);
+        JsonNode b = objectMapper.valueToTree(right);
+        return a.equals((x, y) -> x.isNumber() && y.isNumber()
+            ? Double.compare(x.doubleValue(), y.doubleValue()) : x.equals(y) ? 0 : 1, b);
+    }
+
+    private String compactJson(Object value) {
+        try {
+            return objectMapper.writeValueAsString(value);
+        } catch (Exception failed) {
+            return String.valueOf(value);
         }
     }
 
@@ -1603,7 +1753,8 @@ public class CLI implements java.util.concurrent.Callable<Integer> {
             "passed", !result.hasError,
             "errors", structuredErrors(result.reportErrors, type, authoredAssertionIndex),
             "rerun", linkedMap(
-                "command", "mvn -q -pl featurevisor-sdk exec:java -Dexec.mainClass=com.featurevisor.cli.CLI",
+                "command", "mvn -q -pl " + (schemaSpecValidator() != null ? "featurevisor-schemas" : "featurevisor-sdk")
+                    + " exec:java -Dexec.mainClass=com.featurevisor.cli.CLI",
                 "args", args,
                 "argumentEncoding", "maven-exec"
             )
@@ -1626,7 +1777,7 @@ public class CLI implements java.util.concurrent.Callable<Integer> {
             if (failure.type != null) error.put("type", failure.type);
             List<Object> prefix = type.equals("scenario")
                 ? Collections.emptyList() : Arrays.asList("assertions", authoredAssertionIndex);
-            if (failure.path != null && !failure.path.isEmpty()) {
+            if (failure.path != null && (!failure.path.isEmpty() || "schema".equals(failure.type))) {
                 error.put("path", appendPath(prefix, failure.path.toArray()));
             }
             if (failure.hasExpected) error.put("expected", reportValue(failure.expected));

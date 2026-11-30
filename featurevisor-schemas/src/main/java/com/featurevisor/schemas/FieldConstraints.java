@@ -1,0 +1,69 @@
+package com.featurevisor.schemas;
+
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Objects;
+
+/**
+ * The HTML validation attributes a field's rules imply, such as
+ * {@code required} and {@code maxlength}, for a template to render on its input.
+ * Each is null when the rules do not set it.
+ */
+public final class FieldConstraints {
+    static final FieldConstraints NONE = new FieldConstraints(false, null, null, null, null, null, false);
+
+    private final boolean required;
+    private final Integer minLength;
+    private final Integer maxLength;
+    private final Number min;
+    private final Number max;
+    private final Number step;
+    private final boolean multiple;
+
+    FieldConstraints(boolean required, Integer minLength, Integer maxLength, Number min, Number max, Number step, boolean multiple) {
+        this.required = required;
+        this.minLength = minLength;
+        this.maxLength = maxLength;
+        this.min = min;
+        this.max = max;
+        this.step = step;
+        this.multiple = multiple;
+    }
+
+    /** Whether an input left empty fails the rules. */
+    public boolean isRequired() { return required; }
+    public Integer getMinLength() { return minLength; }
+    public Integer getMaxLength() { return maxLength; }
+    public Number getMin() { return min; }
+    public Number getMax() { return max; }
+    /** 1 for an integer. */
+    public Number getStep() { return step; }
+    /** Whether the field is a list, as a multiple select is. */
+    public boolean isMultiple() { return multiple; }
+
+    /** The constraints as HTML attributes, such as {@code required} and {@code maxlength}, only those set. */
+    public Map<String, Object> toAttributes() {
+        Map<String, Object> attributes = new LinkedHashMap<>();
+        if (required) attributes.put("required", true);
+        if (minLength != null) attributes.put("minlength", minLength);
+        if (maxLength != null) attributes.put("maxlength", maxLength);
+        if (min != null) attributes.put("min", min);
+        if (max != null) attributes.put("max", max);
+        if (step != null) attributes.put("step", step);
+        if (multiple) attributes.put("multiple", true);
+        return Collections.unmodifiableMap(attributes);
+    }
+
+    @Override
+    public boolean equals(Object other) {
+        if (!(other instanceof FieldConstraints)) return false;
+        return toAttributes().equals(((FieldConstraints) other).toAttributes());
+    }
+
+    @Override
+    public int hashCode() { return Objects.hash(toAttributes()); }
+
+    @Override
+    public String toString() { return "FieldConstraints" + toAttributes(); }
+}

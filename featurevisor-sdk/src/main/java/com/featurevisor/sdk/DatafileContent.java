@@ -1,5 +1,8 @@
 package com.featurevisor.sdk;
 
+import com.fasterxml.jackson.annotation.JsonAnyGetter;
+import com.fasterxml.jackson.annotation.JsonAnySetter;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.DeserializationFeature;
@@ -11,6 +14,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import java.util.Map;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.Collections;
 
 public class DatafileContent {
     @JsonProperty("schemaVersion")
@@ -31,6 +36,12 @@ public class DatafileContent {
 
     @JsonProperty("variables")
     private Map<String, GlobalVariable> variables;
+
+    /**
+     * Every other top level key, as decoded, such as {@code schemas}. One whose
+     * value is an object is a section, whose entries packages read by key.
+     */
+    private Map<String, Object> others;
 
     // Constructors
     public DatafileContent() {}
@@ -87,6 +98,54 @@ public class DatafileContent {
 
     public Map<String, GlobalVariable> getVariables() { return variables; }
     public void setVariables(Map<String, GlobalVariable> variables) { this.variables = variables; }
+
+    /**
+     * The sections of the datafile by name, such as {@code schemas}: top level
+     * keys besides the SDK's own whose value is an object, as decoded into maps,
+     * lists, strings, numbers and booleans. Read only.
+     */
+    @JsonIgnore
+    public Map<String, Map<String, Object>> getSections() {
+        if (others == null) return Collections.emptyMap();
+        Map<String, Map<String, Object>> sections = new LinkedHashMap<>();
+        for (Map.Entry<String, Object> entry : others.entrySet()) {
+            Map<String, Object> section = asSection(entry.getValue());
+            if (section != null) sections.put(entry.getKey(), section);
+        }
+        return Collections.unmodifiableMap(sections);
+    }
+
+    /** A section by name, such as {@code schemas}, or null when the datafile has none. */
+    @JsonIgnore
+    public Map<String, Object> getSection(String name) {
+        return others == null ? null : asSection(others.get(name));
+    }
+
+    /**
+     * Sets a top level key besides the SDK's own, such as a section of entries
+     * for a package. A value that is not a map is carried, and replaced whole.
+     */
+    @JsonAnySetter
+    public void setSection(String name, Object value) {
+        if (others == null) others = new LinkedHashMap<>();
+        others.put(name, value);
+    }
+
+    /** Every top level key besides the SDK's own, as decoded, which serializing writes back. */
+    @JsonAnyGetter
+    Map<String, Object> getOthers() {
+        return others == null ? Collections.emptyMap() : others;
+    }
+
+    /** Replaces every top level key besides the SDK's own, named so Jackson never reads it as a property. */
+    void replaceOthers(Map<String, Object> others) {
+        this.others = others == null || others.isEmpty() ? null : others;
+    }
+
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> asSection(Object value) {
+        return value instanceof Map ? (Map<String, Object>) value : null;
+    }
 
     /**
      * Static method to parse JSON string into DatafileContent object

@@ -10,6 +10,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.Map;
 import java.util.HashMap;
+import java.util.Collections;
 import java.util.List;
 import java.util.ArrayList;
 import java.util.UUID;
@@ -311,7 +312,126 @@ public class Featurevisor {
             public void reportDiagnostic(FeaturevisorDiagnostic diagnostic) {
                 Featurevisor.this.reportDiagnostic(diagnostic, module);
             }
+
+            @Override
+            public Object getEntry(String section, String key) {
+                Map<String, Object> entries = Featurevisor.this.evaluationData.getSection(section);
+                return entries != null && key != null ? entries.get(key) : null;
+            }
+
+            @Override
+            public List<String> getEntryKeys(String section) {
+                Map<String, Object> entries = Featurevisor.this.evaluationData.getSection(section);
+                return entries != null ? new ArrayList<>(entries.keySet()) : new ArrayList<>();
+            }
+
+            @Override
+            public boolean matchConditions(Object conditions, Map<String, Object> context, MatchConditionsOptions options) {
+                return Featurevisor.this.matchConditions(conditions, context, options, module);
+            }
+
+            @Override
+            public <T> T evaluate(PackageEvaluationRequest request, java.util.function.Function<PackageEvaluationScope, T> callback) {
+                return Featurevisor.this.evaluatePackage(request, callback, module);
+            }
         };
+    }
+
+    /** A package's own entry, evaluated with the module phases a getter runs before evaluating. */
+    private <T> T evaluatePackage(PackageEvaluationRequest request,
+            java.util.function.Function<PackageEvaluationScope, T> callback, FeaturevisorModule module) {
+        String type = request.getType();
+        String key = request.getKey();
+        EvaluateOptions options = getEvaluationDependencies(request.getContext(), null).type(type).key(key);
+        EvaluationSession session = options.getSession();
+        // One session for every condition the package answers in this evaluation.
+        boolean ownsRoot = session.beginRoot(DependencyOf.ofEntry(type, key));
+        session.retainCallbackOptions(options);
+        try {
+            EvaluateOptions evaluated = options;
+            try {
+                evaluated = Evaluate.beforeModules(options);
+            } catch (RuntimeException error) {
+                reportPackageError("beforeEvaluation failed", type, key, error, null);
+            }
+            final EvaluateOptions scoped = evaluated;
+            final Map<String, Object> context = Collections.unmodifiableMap(
+                scoped.getContext() != null ? scoped.getContext() : new HashMap<>());
+            return callback.apply(new PackageEvaluationScope() {
+                @Override
+                public Map<String, Object> getContext() { return context; }
+
+                @Override
+                public boolean matchConditions(Object conditions, Map<String, ConditionReader> readers) {
+                    // A copy with this call's readers, in the same session.
+                    EvaluateOptions dependencies = scoped.copy()
+                        .readers(readers == null || readers.isEmpty() ? null : readers);
+                    try {
+                        Object parsed = conditions instanceof String && Normalize.stringified((String) conditions)
+                            ? dependencies.getInstanceEvaluationDataProvider().parseConditionsIfStringified(conditions)
+                            : conditions;
+                        boolean matched = Evaluate.conditionsAreMatched(parsed, dependencies);
+                        session.throwIfFatal();
+                        return matched;
+                    } catch (RuntimeException | StackOverflowError error) {
+                        session.clearFatal();
+                        reportPackageError("matchConditions failed", type, key, error, module);
+                        return false;
+                    }
+                }
+            });
+        } finally {
+            if (ownsRoot) session.endRoot();
+        }
+    }
+
+    private void reportPackageError(String message, String type, String key, Throwable error, FeaturevisorModule module) {
+        Map<String, Object> details = new HashMap<>();
+        details.put("type", type);
+        details.put("key", key);
+        reportDiagnostic(new FeaturevisorDiagnostic()
+            .level(FeaturevisorLogLevel.ERROR)
+            .code("evaluation_error")
+            .message(message)
+            .details(details)
+            .originalError(error),
+            module);
+    }
+
+    /** A package's conditions, answered in one dependency session of their own. */
+    private boolean matchConditions(Object conditions, Map<String, Object> context,
+            MatchConditionsOptions options, FeaturevisorModule module) {
+        if (options == null) options = new MatchConditionsOptions();
+        String type = options.getType() != null ? options.getType()
+            : module != null && module.getName() != null ? module.getName() : "package";
+        EvaluateOptions evaluateOptions = getEvaluationDependencies(context, null);
+        if (!options.getReaders().isEmpty()) evaluateOptions.readers(options.getReaders());
+        EvaluationSession session = evaluateOptions.getSession();
+        // A session opens for this call, so feature and variable leaves read as dependencies of the entry.
+        boolean ownsRoot = session.beginRoot(DependencyOf.ofEntry(type, options.getKey()));
+        session.retainCallbackOptions(evaluateOptions);
+        try {
+            Object parsed = conditions instanceof String && Normalize.stringified((String) conditions)
+                ? evaluateOptions.getInstanceEvaluationDataProvider().parseConditionsIfStringified(conditions)
+                : conditions;
+            boolean matched = Evaluate.conditionsAreMatched(parsed, evaluateOptions);
+            session.throwIfFatal();
+            return matched;
+        } catch (RuntimeException | StackOverflowError error) {
+            Map<String, Object> details = new HashMap<>();
+            details.put("type", type);
+            details.put("key", options.getKey());
+            reportDiagnostic(new FeaturevisorDiagnostic()
+                .level(FeaturevisorLogLevel.ERROR)
+                .code("evaluation_error")
+                .message("matchConditions failed")
+                .details(details)
+                .originalError(error),
+                module);
+            return false;
+        } finally {
+            if (ownsRoot) session.endRoot();
+        }
     }
 
     private void clearModuleDiagnosticSubscriptions(FeaturevisorModule module) {
@@ -431,8 +551,14 @@ public class Featurevisor {
         if (this.closed) {
             return false;
         }
-        FeaturevisorEventDetails details;
+        FeaturevisorEventDetails details = null;
         List<Map<String, Object>> normalizationErrors = new ArrayList<>();
+        // Only a datafile_set listener or an info diagnostic receiver reads the details, so
+        // only then are they and the dependency closure worked out. Without them the new
+        // provider keeps no index, and the next update that is read builds it again from the
+        // datafile it has.
+        boolean wantsDetails = emitter.hasListeners(FeaturevisorEventName.DATAFILE_SET)
+            || hasDiagnosticInterest(FeaturevisorLogLevel.INFO);
         try {
             if (datafile == null) {
                 throw new IllegalArgumentException("Datafile must be an object");
@@ -449,8 +575,10 @@ public class Featurevisor {
                     .datafile(nextDatafile)
                     .diagnostics(this.diagnostics));
 
-                details = Events.getParamsForProviderSetEvent(
-                    this.evaluationData, newInstanceEvaluationDataProvider, replace);
+                if (wantsDetails) {
+                    details = Events.getParamsForProviderSetEvent(
+                        this.evaluationData, newInstanceEvaluationDataProvider, replace);
+                }
 
                 if (!replace) newInstanceEvaluationDataProvider.retainCaches(this.evaluationData, incoming);
                 this.evaluationData = newInstanceEvaluationDataProvider;
@@ -465,12 +593,14 @@ public class Featurevisor {
             return false;
         }
         this.evaluationData.reportErrors(normalizationErrors);
-        reportDiagnostic(new FeaturevisorDiagnostic()
-            .level(FeaturevisorLogLevel.INFO)
-            .code("datafile_set")
-            .message("Datafile set")
-            .details(details), null);
-        this.emitter.trigger(FeaturevisorEventName.DATAFILE_SET, details);
+        if (details != null) {
+            reportDiagnostic(new FeaturevisorDiagnostic()
+                .level(FeaturevisorLogLevel.INFO)
+                .code("datafile_set")
+                .message("Datafile set")
+                .details(details), null);
+            this.emitter.trigger(FeaturevisorEventName.DATAFILE_SET, details);
+        }
         return true;
     }
 
@@ -539,6 +669,22 @@ public class Featurevisor {
         if (previous.getVariables() != null) { variables.putAll(previous.getVariables()); }
         if (incoming.getVariables() != null) { variables.putAll(incoming.getVariables()); }
         merged.setVariables(variables);
+
+        // Sections merge by entry, as segments do. A top level value that is not an
+        // object is carried and replaced whole.
+        Map<String, Object> others = new java.util.LinkedHashMap<>(previous.getOthers());
+        for (Map.Entry<String, Object> entry : incoming.getOthers().entrySet()) {
+            Map<String, Object> current = DatafileContent.asSection(others.get(entry.getKey()));
+            Map<String, Object> next = DatafileContent.asSection(entry.getValue());
+            if (current != null && next != null) {
+                Map<String, Object> section = new java.util.LinkedHashMap<>(current);
+                section.putAll(next);
+                others.put(entry.getKey(), section);
+            } else {
+                others.put(entry.getKey(), entry.getValue());
+            }
+        }
+        merged.replaceOthers(others);
 
         return merged;
     }
@@ -659,13 +805,21 @@ public class Featurevisor {
 
     public void setContext(Map<String, Object> context, boolean replace) {
         FeaturevisorEventDetails eventDetails = new FeaturevisorEventDetails();
+        // Only a listener or a debug diagnostic receiver reads the changed keys, so
+        // only then are they worked out.
+        boolean wantsKeys = emitter.hasListeners(FeaturevisorEventName.CONTEXT_SET)
+            || hasDiagnosticInterest(FeaturevisorLogLevel.DEBUG);
         synchronized (stateLock) {
+            Map<String, Object> previous = this.context;
             Map<String, Object> next = replace ? new HashMap<>() : new HashMap<>(this.context);
             next.putAll(context);
             this.context = next;
             stateGeneration.incrementAndGet();
             eventDetails.put("context", next);
             eventDetails.put("replaced", replace);
+            if (wantsKeys) {
+                eventDetails.put("keys", ContextKeys.changed(previous, next, replace ? null : context));
+            }
         }
 
         this.emitter.trigger(FeaturevisorEventName.CONTEXT_SET, eventDetails);

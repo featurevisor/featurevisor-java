@@ -70,6 +70,7 @@ public class ChildInstance {
      * Set context
      */
     public void setContext(Map<String, Object> context, boolean replace) {
+        Map<String, Object> previous = this.context;
         if (replace) {
             this.context = new HashMap<>(context);
         } else {
@@ -81,6 +82,10 @@ public class ChildInstance {
         FeaturevisorEventDetails eventDetails = new FeaturevisorEventDetails();
         eventDetails.put("context", this.context);
         eventDetails.put("replaced", replace);
+        // Only a listener reads the changed keys, so only then are they worked out.
+        if (this.emitter.hasListeners(FeaturevisorEventName.CONTEXT_SET)) {
+            eventDetails.put("keys", ContextKeys.changed(previous, this.context, replace ? null : context));
+        }
 
         this.emitter.trigger(FeaturevisorEventName.CONTEXT_SET, eventDetails);
     }

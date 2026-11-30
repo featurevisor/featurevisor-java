@@ -76,6 +76,8 @@ class InstanceEvaluationDataProvider {
     private Map<String, Segment> segments;
     private Map<String, Feature> features;
     private Map<String, GlobalVariable> variables;
+    /** Top level keys besides the SDK's own, such as a {@code schemas} section, kept as the datafile has them. */
+    private Map<String, Object> others;
     private DiagnosticReporter diagnostics;
     private Dependencies.Index dependencyIndex;
 
@@ -122,6 +124,7 @@ class InstanceEvaluationDataProvider {
         this.segments = datafile.getSegments();
         this.features = datafile.getFeatures();
         this.variables = datafile.getVariables();
+        this.others = datafile.getOthers();
         if (this.segments == null) {
             this.segments = new HashMap<>();
         }
@@ -152,7 +155,13 @@ class InstanceEvaluationDataProvider {
         datafile.setSegments(this.segments);
         datafile.setFeatures(this.features);
         datafile.setVariables(this.variables);
+        datafile.replaceOthers(this.others);
         return datafile;
+    }
+
+    /** A section of the datafile by name, such as {@code schemas}, or null when it has none. */
+    Map<String, Object> getSection(String name) {
+        return DatafileContent.asSection(others.get(name));
     }
 
     public Segment getSegment(String segmentKey) {
@@ -229,7 +238,7 @@ class InstanceEvaluationDataProvider {
         }
 
         try {
-            Pattern regex = Pattern.compile(Conditions.normalizePortableRegex(regexString), getPatternFlags(flags));
+            Pattern regex = Pattern.compile(Conditions.normalizePortableRegex(regexString, flags), getPatternFlags(flags));
             regexCache.put(cacheKey, regex);
             return regex;
         } catch (IllegalArgumentException e) {

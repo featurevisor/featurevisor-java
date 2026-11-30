@@ -14,7 +14,9 @@ import java.util.Set;
 
 /** SDK gates and structural preflight for compiled execution protocol segments. */
 final class SegmentEvaluations {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    // Definitions carry authoring fields, such as metadata, which the SDK's segments do not hold.
+    private static final ObjectMapper JSON = new ObjectMapper()
+        .configure(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
     final DatafileContent datafile;
     final Map<String, String> featureKeys = new LinkedHashMap<>();
 

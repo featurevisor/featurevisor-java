@@ -1,0 +1,140 @@
+package com.featurevisor.schemas;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.regex.Pattern;
+
+/** Field paths as form libraries write them: {@code address.city}, {@code items.0.name}, {@code items[].name}, {@code labels.*}. */
+final class Paths {
+    private Paths() {}
+
+    enum Kind { KEY, INDEX, ITEMS, VALUES }
+
+    /** One step of a field path: an object key, an array index, every item, or every value of an open object. */
+    static final class Step {
+        final Kind kind;
+        final String key;
+        final int index;
+
+        private Step(Kind kind, String key, int index) {
+            this.kind = kind;
+            this.key = key;
+            this.index = index;
+        }
+
+        static Step key(String key) { return new Step(Kind.KEY, key, -1); }
+        static Step index(int index) { return new Step(Kind.INDEX, null, index); }
+        static final Step ITEMS = new Step(Kind.ITEMS, null, -1);
+        static final Step VALUES = new Step(Kind.VALUES, null, -1);
+
+        /** The step as a path part: its key, its index, {@code []} or {@code *}. */
+        Object part() {
+            switch (kind) {
+                case KEY: return key;
+                case INDEX: return index;
+                case ITEMS: return "[]";
+                default: return "*";
+            }
+        }
+    }
+
+    private static final Pattern INDEX = Pattern.compile("0|[1-9][0-9]*");
+
+    /** A number after a dot or in brackets is an index, so {@code items.0} and {@code items[0]} are the same. */
+    static List<Step> parse(String path) {
+        List<Step> steps = new ArrayList<>();
+        if (path == null || path.isEmpty()) return steps;
+        int index = 0;
+        StringBuilder key = new StringBuilder();
+        while (index < path.length()) {
+            char character = path.charAt(index);
+            if (character == '.') {
+                flush(key, steps);
+                index++;
+            } else if (character == '[') {
+                flush(key, steps);
+                int end = path.indexOf(']', index);
+                String inside = end == -1 ? path.substring(index + 1) : path.substring(index + 1, end);
+                if (inside.isEmpty()) steps.add(Step.ITEMS);
+                else steps.add(stepOf(inside, inside.replaceAll("^[\"']|[\"']$", "")));
+                index = end == -1 ? path.length() : end + 1;
+            } else {
+                key.append(character);
+                index++;
+            }
+        }
+        flush(key, steps);
+        return steps;
+    }
+
+    /** A step from its text: {@code *}, an index, or a key, which is {@code key} when quotes were taken off it. */
+    private static Step stepOf(String text, String key) {
+        if (text.equals("*")) return Step.VALUES;
+        return isIndex(text) ? Step.index(Integer.parseInt(text)) : Step.key(key);
+    }
+
+    static boolean isIndex(String text) {
+        return text.length() < 10 && INDEX.matcher(text).matches();
+    }
+
+    private static void flush(StringBuilder key, List<Step> steps) {
+        if (key.length() == 0) return;
+        String text = key.toString();
+        steps.add(stepOf(text, text));
+        key.setLength(0);
+    }
+
+    /** A path as a field name with dots, such as {@code items.0.name}. */
+    static String format(List<?> path) {
+        StringBuilder text = new StringBuilder();
+        for (Object part : path) {
+            if (text.length() > 0) text.append('.');
+            text.append(part);
+        }
+        return text.toString();
+    }
+
+    /** A handle's path, such as {@code items[].name}. */
+    static String formatSteps(List<Step> steps) {
+        List<Object> parts = new ArrayList<>();
+        for (Step step : steps) parts.add(step.part());
+        return format(parts).replace(".[]", "[]");
+    }
+
+    /** The message path of a field: keys, {@code []} for items and {@code *} for an open object's values. */
+    static List<String> messagePath(String field) {
+        List<String> mpath = new ArrayList<>();
+        for (Step step : parse(field)) {
+            mpath.add(step.kind == Kind.KEY ? step.key : step.kind == Kind.VALUES ? "*" : "[]");
+        }
+        return mpath;
+    }
+
+    /** Whether {@code inner} is {@code outer} or a path inside it. */
+    static boolean isAtOrInside(List<Object> inner, List<Object> outer) {
+        if (inner.size() < outer.size()) return false;
+        for (int index = 0; index < outer.size(); index++) {
+            if (!String.valueOf(inner.get(index)).equals(String.valueOf(outer.get(index)))) return false;
+        }
+        return true;
+    }
+
+    /** Whether a concrete path matches a path with {@code []} and {@code *} steps, at or inside it. */
+    static boolean matchesSteps(List<Object> path, List<Step> steps) {
+        if (path.size() < steps.size()) return false;
+        for (int index = 0; index < steps.size(); index++) {
+            Step step = steps.get(index);
+            String part = String.valueOf(path.get(index));
+            if (step.kind == Kind.INDEX && !part.equals(String.valueOf(step.index))) return false;
+            if (step.kind == Kind.KEY && !part.equals(step.key)) return false;
+        }
+        return true;
+    }
+
+    /** The steps of a concrete path, for finding the field it names in a schema. */
+    static List<Step> stepsOf(List<Object> path) {
+        List<Step> steps = new ArrayList<>();
+        for (Object part : path) steps.add(part instanceof Integer ? Step.index((Integer) part) : Step.key(String.valueOf(part)));
+        return steps;
+    }
+}

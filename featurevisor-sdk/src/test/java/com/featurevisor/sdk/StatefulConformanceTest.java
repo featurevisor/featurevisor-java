@@ -176,7 +176,14 @@ class StatefulConformanceTest {
         Map<String, Object> value = new LinkedHashMap<>();
         value.put("target", target);
         value.put("name", name.getValue());
-        value.put("details", new LinkedHashMap<>(details));
+        Map<String, Object> portable = new LinkedHashMap<>(details);
+        // The historical stateful cases predate `segments` and `sections` in datafile_set,
+        // which sdk-events.json and sdk-sections.json pin instead.
+        if (name == FeaturevisorEventName.DATAFILE_SET) {
+            portable.remove("sections");
+            portable.remove("segments");
+        }
+        value.put("details", portable);
         return value;
     }
 
