@@ -25,7 +25,7 @@ import java.util.function.Supplier;
  * <pre>{@code
  * SchemaHandle signUp = schemas.get("signUp");
  * ValidationResult result = signUp.validate(request);
- * FieldConstraints email = signUp.at("email").getConstraints();
+ * FieldConstraints email = signUp.field("email").getConstraints();
  * }</pre>
  */
 public final class SchemaHandle {
@@ -494,7 +494,7 @@ public final class SchemaHandle {
     // Fields
 
     /** The handle for a field at a path, such as {@code address.city}, {@code items[].name} or {@code labels.*}. */
-    public SchemaHandle at(String path) {
+    public SchemaHandle field(String path) {
         return handle(path, () -> Paths.parse(path));
     }
 
@@ -506,7 +506,7 @@ public final class SchemaHandle {
     SchemaHandle child(String key) {
         if (!key.isEmpty() && !key.equals("*") && !Paths.isIndex(key) && key.indexOf('.') < 0 && key.indexOf('[') < 0
                 && key.indexOf(']') < 0) {
-            return at(key);
+            return field(key);
         }
         return handle("\u0000" + key, () -> List.of(Paths.Step.key(key)));
     }

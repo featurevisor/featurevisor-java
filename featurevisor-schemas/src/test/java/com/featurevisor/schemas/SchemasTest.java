@@ -157,10 +157,10 @@ class SchemasTest {
             })
             .lookup((value, info) -> cities.containsKey(value) ? Map.of("title", cities.get(value)) : null);
         SchemaHandle signUp = Schemas.create(instance()).get("signUp", new HandleOptions().optionSource(source));
-        SchemaHandle city = signUp.at("city");
+        SchemaHandle city = signUp.field("city");
 
         assertTrue(city.canSearch());
-        assertFalse(signUp.at("username").canSearch());
+        assertFalse(signUp.field("username").canSearch());
         List<SchemaOption> suggestions = city.search("ut").join();
         assertEquals(1, suggestions.size());
         assertEquals("utrecht", suggestions.get(0).getValue());
@@ -168,7 +168,7 @@ class SchemasTest {
         assertEquals("Rotterdam", city.lookup("rotterdam").join().getTitle());
         assertNull(city.lookup("amstelveen").join());
         // The schema's own choices come first.
-        assertEquals("nl", signUp.at("country").lookup("nl").join().getValue());
+        assertEquals("nl", signUp.field("country").lookup("nl").join().getValue());
 
         Map<String, Object> value = Map.of("username", "ada", "password", "long enough", "city", "amstelveen");
         ValidationResult result = signUp.validate(value);
@@ -212,7 +212,7 @@ class SchemasTest {
         schemas.validate("nothing", Map.of());
         assertEquals(1, Collections.frequency(diagnostics, "schema_not_found"));
         assertEquals(Map.of("schema", "signUp", "field", "address.city"),
-            schemas.get("signUp").at("address.city").validate("x").getIssues().get(0).getParams());
+            schemas.get("signUp").field("address.city").validate("x").getIssues().get(0).getParams());
         assertEquals(List.of("signUp", "spaced", "braces", "dots", "broken"), schemas.getKeys());
         assertTrue(schemas.has("signUp"));
         assertFalse(schemas.has("nothing"));
@@ -224,17 +224,17 @@ class SchemasTest {
         Schemas schemas = Schemas.create(f);
         SchemaHandle signUp = schemas.get("signUp");
         assertSame(signUp, schemas.get("signUp"));
-        assertSame(signUp.at("username"), signUp.at("username"));
+        assertSame(signUp.field("username"), signUp.field("username"));
         AtomicInteger changes = new AtomicInteger();
         FeaturevisorUnsubscribe stop = signUp.subscribe(changes::incrementAndGet);
-        assertEquals(3, signUp.at("username").getConstraints().getMinLength());
+        assertEquals(3, signUp.field("username").getConstraints().getMinLength());
 
         // A datafile that leaves the schema alone changes nothing.
         f.setDatafile(datafile("2", "{}"));
         assertEquals(0, changes.get());
         f.setDatafile(datafile("3", "{\"signUp\":{\"hash\":\"s2\",\"type\":\"object\",\"properties\":{\"username\":{\"type\":\"string\",\"minLength\":5}}}}"));
         assertEquals(1, changes.get());
-        assertEquals(5, signUp.at("username").getConstraints().getMinLength());
+        assertEquals(5, signUp.field("username").getConstraints().getMinLength());
         assertEquals(List.of("minLength"), codes(signUp.validate(Map.of("username", "ada"))));
         stop.unsubscribe();
         f.setDatafile(datafile("4", "{\"signUp\":{\"hash\":\"s3\",\"type\":\"object\"}}"));
@@ -336,7 +336,7 @@ class SchemasTest {
         // The entry about the name reads no field, so a missing VAT number does not hold it back.
         assertEquals(List.of("required taxId", "refine name"), codesAt(s.validate("signUp", Map.of("name", "Ada"))));
         assertEquals(List.of("refine name"), codesAt(s.validate("signUp", Map.of("name", "Ada", "taxId", "x"))));
-        assertTrue(s.get("signUp").withInput(Map.of()).at("taxId").getConstraints().isRequired());
+        assertTrue(s.get("signUp").withInput(Map.of()).field("taxId").getConstraints().isRequired());
         // One evaluation per validation and per view, each the schema's own.
         assertFalse(seen.isEmpty());
         for (String evaluation : seen) assertEquals("schema signUp", evaluation);
@@ -351,8 +351,8 @@ class SchemasTest {
         SchemaHandle login = Schemas.create(f).get("login");
         List<SchemaHandle> fields = login.getFields();
         assertEquals(List.of("01", "2fa", "a.b"), List.of(fields.get(0).getName(), fields.get(1).getName(), fields.get(2).getName()));
-        assertSame(login.at("01"), fields.get(0));
-        assertSame(login.at("2fa"), fields.get(1));
+        assertSame(login.field("01"), fields.get(0));
+        assertSame(login.field("2fa"), fields.get(1));
         assertEquals("2fa", fields.get(1).getPath());
     }
 

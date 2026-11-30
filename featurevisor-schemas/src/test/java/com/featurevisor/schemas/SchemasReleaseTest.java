@@ -68,7 +68,7 @@ class SchemasReleaseTest {
             + "\"form\":{\"hash\":\"b\",\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"string\"}}}}"));
         assertEquals(List.of("type"), codes(s.validate("weird", "x")));
         assertEquals(List.of("type"), codes(s.validate("weird", 1)));
-        assertEquals(List.of("schemaNotFound"), codes(s.get("form").at("nope").validate("x")));
+        assertEquals(List.of("schemaNotFound"), codes(s.get("form").field("nope").validate("x")));
         assertEquals(0, count("schema_not_found"));
         s.validate("absent", "x");
         assertEquals(1, count("schema_not_found"));
@@ -154,7 +154,7 @@ class SchemasReleaseTest {
         assertNotSame(s.get("form", options), s.get("form"));
         assertNotSame(s.get("nope"), s.get("nope"));
         assertNotSame(s.get("nope", options), s.get("nope", options));
-        assertNull(s.get("form").at("a").getKind());
+        assertNull(s.get("form").field("a").getKind());
     }
 
     @Test
@@ -163,11 +163,11 @@ class SchemasReleaseTest {
             + "\"mutations\":[{\"key\":\"dutch\",\"conditions\":[{\"attribute\":\"country\",\"operator\":\"equals\",\"value\":\"nl\"}],"
             + "\"operations\":[{\"op\":\"appendUnique\",\"path\":[\"required\"],\"value\":\"tax\"}]}]}}");
         SchemaHandle view = Schemas.create(f).get("form").withInput(new HashMap<>());
-        assertFalse(view.at("tax").getConstraints().isRequired());
+        assertFalse(view.field("tax").getConstraints().isRequired());
         f.setContext(Map.of("country", "nl"));
-        assertTrue(view.at("tax").getConstraints().isRequired());
+        assertTrue(view.field("tax").getConstraints().isRequired());
         f.setContext(Map.of("country", "de"));
-        assertFalse(view.at("tax").getConstraints().isRequired());
+        assertFalse(view.field("tax").getConstraints().isRequired());
     }
 
     @Test

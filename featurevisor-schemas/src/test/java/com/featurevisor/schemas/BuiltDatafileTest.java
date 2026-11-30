@@ -74,12 +74,12 @@ class BuiltDatafileTest {
         SchemaHandle business = signUp.withInput(Map.of("accountType", "business"));
         Map<String, SchemaHandle> handles = new LinkedHashMap<>();
         handles.put("signUp", signUp);
-        handles.put("accountType", signUp.at("accountType"));
-        handles.put("displayName", signUp.at("displayName"));
-        handles.put("taxId", signUp.at("taxId"));
-        handles.put("businessTaxId", business.at("taxId"));
-        handles.put("newsletter", signUp.at("newsletter"));
-        handles.put("businessNewsletter", business.at("newsletter"));
+        handles.put("accountType", signUp.field("accountType"));
+        handles.put("displayName", signUp.field("displayName"));
+        handles.put("taxId", signUp.field("taxId"));
+        handles.put("businessTaxId", business.field("taxId"));
+        handles.put("newsletter", signUp.field("newsletter"));
+        handles.put("businessNewsletter", business.field("newsletter"));
         handles.put("profile", schemas.get("profile"));
         handles.put("business", business);
         handles.put("checkout", schemas.get("checkout"));
