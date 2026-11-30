@@ -91,7 +91,7 @@ The SDK is published to GitHub Packages. Add the repository and the dependency t
     <dependency>
         <groupId>com.featurevisor</groupId>
         <artifactId>featurevisor-java</artifactId>
-        <version>5.0.0</version>
+        <version>5.1.0</version>
     </dependency>
 </dependencies>
 ```
@@ -720,7 +720,7 @@ They are a separate artifact, released with the same version as the SDK:
 <dependency>
   <groupId>com.featurevisor</groupId>
   <artifactId>featurevisor-schemas</artifactId>
-  <version>5.0.0</version>
+  <version>5.1.0</version>
 </dependency>
 ```
 
@@ -996,7 +996,7 @@ Add the provider with the same version as the Featurevisor Java SDK:
 <dependency>
   <groupId>com.featurevisor</groupId>
   <artifactId>featurevisor-openfeature</artifactId>
-  <version>5.0.0</version>
+  <version>5.1.0</version>
 </dependency>
 ```
 
@@ -1157,7 +1157,7 @@ mvn -pl featurevisor-sdk test-compile dependency:build-classpath -Dmdep.outputFi
 node scripts/test-runtime-commands.mjs ../featurevisor java \
   -cp "featurevisor-sdk/target/classes:$(cat featurevisor-sdk/target/runtime-classpath.txt)" \
   com.featurevisor.cli.CLI
-bash scripts/test-release.sh 5.0.0
+bash scripts/test-release.sh 5.1.0
 ```
 
 These checks create temporary flat, environment and sets projects without changing the monorepo or downloading packages. The classpath command above uses the POSIX `:` separator.
@@ -1178,7 +1178,7 @@ $ make verify-artifacts
 
 ### Releasing
 
-The SDK, schemas, provider and parent POM share version `5.0.0`. Before tagging, run `bash scripts/verify-release.sh v5.0.0` to check the Maven revision, CLI and every README installation example.
+The SDK, schemas, provider and parent POM share version `5.1.0`. Before tagging, run `bash scripts/verify-release.sh v5.1.0` to check the Maven revision, CLI and every README installation example.
 
 1. Merge the release changes into `main`.
 2. Tag the release with a `v` prefix, such as `vX.Y.Z`, and push the tag.

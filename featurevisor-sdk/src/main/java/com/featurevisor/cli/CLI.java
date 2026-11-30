@@ -37,7 +37,7 @@ import com.featurevisor.sdk.FeaturevisorModule;
 @Command(
     name = "featurevisor",
     mixinStandardHelpOptions = true,
-    version = "5.0.0",
+    version = "5.1.0",
     description = "Featurevisor Java Library CLI - Test runner, benchmark, and distribution assessment",
     footer = {
         "Node.js owns project parsing, test expansion and datafile building; Java evaluates the inputs.",
