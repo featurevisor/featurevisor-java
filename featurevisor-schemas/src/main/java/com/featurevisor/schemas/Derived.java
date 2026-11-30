@@ -9,7 +9,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.BiFunction;
 
-/** What a handle derives from its node: constraints, choices, kind, field order and annotations. */
+/** What a handle derives from its node: constraints, choices, what a field renders as, field order and annotations. */
 final class Derived {
     private Derived() {}
 
@@ -256,39 +256,39 @@ final class Derived {
         return annotations == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(annotations));
     }
 
-    /** What a node's rules make a field, or null for a {@code oneOf} of shapes. */
-    static FieldKind kind(Object node, Resolver resolve) {
-        return kind(node, resolve, identitySet());
+    /** What a node's rules say a field renders as, or null for a {@code oneOf} of shapes. */
+    static RenderAs renderAs(Object node, Resolver resolve) {
+        return renderAs(node, resolve, identitySet());
     }
 
     /** With the nodes on the way, so a schema that comes back to itself, such as a list of such lists, stops. */
-    private static FieldKind kind(Object node, Resolver resolve, Set<Object> seen) {
+    private static RenderAs renderAs(Object node, Resolver resolve, Set<Object> seen) {
         Map<String, Object> resolved = Engine.resolveNode(node, resolve);
         if (resolved == null || !seen.add(resolved)) return null;
         try {
-            return kindOf(resolved, resolve, seen);
+            return renderAsOf(resolved, resolve, seen);
         } finally {
             seen.remove(resolved);
         }
     }
 
-    private static FieldKind kindOf(Map<String, Object> resolved, Resolver resolve, Set<Object> seen) {
+    private static RenderAs renderAsOf(Map<String, Object> resolved, Resolver resolve, Set<Object> seen) {
         if (resolved.get("enum") instanceof List || resolved.containsKey("const") || Engine.isConstList(resolved, resolve)) {
-            return isBooleanChoice(valuesOf(resolved, resolve)) ? FieldKind.BOOLEAN : FieldKind.SELECT;
+            return isBooleanChoice(valuesOf(resolved, resolve)) ? RenderAs.BOOLEAN : RenderAs.SELECT;
         }
         if (resolved.get("oneOf") instanceof List) {
             // A nullable field is what its other branch is.
             Map<String, Object> rules = nonNullBranch(resolved, resolve);
-            return rules == null ? null : kind(rules, resolve, seen);
+            return rules == null ? null : renderAs(rules, resolve, seen);
         }
         Object type = resolved.get("type");
         if ("string".equals(type)) {
             Object format = resolved.get("format");
-            return "date-time".equals(format) ? FieldKind.DATE_TIME : "semver".equals(format) ? FieldKind.VERSION : FieldKind.TEXT;
+            return "date-time".equals(format) ? RenderAs.DATE_TIME : "semver".equals(format) ? RenderAs.VERSION : RenderAs.TEXT;
         }
-        if ("array".equals(type)) return kind(resolved.get("items"), resolve, seen) == FieldKind.SELECT ? FieldKind.MULTISELECT : FieldKind.LIST;
-        if ("integer".equals(type) || "number".equals(type)) return FieldKind.NUMBER;
-        if ("boolean".equals(type)) return FieldKind.BOOLEAN;
-        return isObjectNode(resolved) ? FieldKind.OBJECT : null;
+        if ("array".equals(type)) return renderAs(resolved.get("items"), resolve, seen) == RenderAs.SELECT ? RenderAs.MULTISELECT : RenderAs.LIST;
+        if ("integer".equals(type) || "number".equals(type)) return RenderAs.NUMBER;
+        if ("boolean".equals(type)) return RenderAs.BOOLEAN;
+        return isObjectNode(resolved) ? RenderAs.OBJECT : null;
     }
 }

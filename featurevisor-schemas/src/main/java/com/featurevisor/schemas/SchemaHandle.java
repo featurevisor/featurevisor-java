@@ -639,9 +639,9 @@ public final class SchemaHandle {
         return null;
     }
 
-    /** What the rules make the field, for choosing an input, or null for a {@code oneOf} of shapes. */
-    public FieldKind getKind() {
-        return derive("kind", (node, required) -> Derived.kind(node, context.store), null);
+    /** What the rules say the field renders as, for choosing an input, or null for a {@code oneOf} of shapes. */
+    public RenderAs getRenderAs() {
+        return derive("renderAs", (node, required) -> Derived.renderAs(node, context.store), null);
     }
 
     // Option sources

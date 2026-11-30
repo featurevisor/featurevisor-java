@@ -88,10 +88,10 @@ class BuiltDatafileTest {
             SchemaHandle handle = entry.getValue();
             JsonNode wanted = expected.get(entry.getKey());
             String name = entry.getKey();
-            boolean object = handle.getKind() == FieldKind.OBJECT;
+            boolean object = handle.getRenderAs() == RenderAs.OBJECT;
             assertEquals(wanted.get("path").asText(), handle.getPath(), name);
             assertEquals(canonical(wanted.get("fieldKeys")), canonical(handle.getFieldKeys()), name + " fieldKeys");
-            assertEquals(canonical(wanted.get("kind")), canonical(handle.getKind() == null ? null : handle.getKind().getValue()), name + " kind");
+            assertEquals(canonical(wanted.get("renderAs")), canonical(handle.getRenderAs() == null ? null : handle.getRenderAs().getValue()), name + " renderAs");
             assertEquals(canonical(wanted.get("reads")), canonical(handle.getReads()), name + " reads");
             assertEquals(canonical(wanted.get("annotations")), canonical(handle.getAnnotations()), name + " annotations");
             Object constraints;

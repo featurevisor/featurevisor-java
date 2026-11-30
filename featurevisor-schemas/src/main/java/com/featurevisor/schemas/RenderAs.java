@@ -1,7 +1,7 @@
 package com.featurevisor.schemas;
 
-/** What a field's rules make it, for choosing an input. */
-public enum FieldKind {
+/** What a field's rules say it renders as, for choosing an input. */
+public enum RenderAs {
     TEXT("text"),
     DATE_TIME("date-time"),
     VERSION("version"),
@@ -14,9 +14,9 @@ public enum FieldKind {
 
     private final String value;
 
-    FieldKind(String value) { this.value = value; }
+    RenderAs(String value) { this.value = value; }
 
-    /** The kind as the JavaScript package names it, such as {@code date-time}. */
+    /** The value as the JavaScript package names it, such as {@code date-time}. */
     public String getValue() { return value; }
 
     @Override

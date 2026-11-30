@@ -59,7 +59,7 @@ class SchemasReleaseTest {
             + "\"pick\":{\"hash\":\"b\",\"oneOf\":[{\"schema\":\"size\"},{\"schema\":\"size\"}]},"
             + "\"list\":{\"hash\":\"c\",\"type\":\"array\",\"items\":{\"schema\":\"list\"}}}"));
         assertEquals(2, s.get("pick").getOptions().size());
-        assertEquals(FieldKind.LIST, s.get("list").getKind());
+        assertEquals(RenderAs.LIST, s.get("list").getRenderAs());
     }
 
     @Test
@@ -154,7 +154,7 @@ class SchemasReleaseTest {
         assertNotSame(s.get("form", options), s.get("form"));
         assertNotSame(s.get("nope"), s.get("nope"));
         assertNotSame(s.get("nope", options), s.get("nope", options));
-        assertNull(s.get("form").field("a").getKind());
+        assertNull(s.get("form").field("a").getRenderAs());
     }
 
     @Test

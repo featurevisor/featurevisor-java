@@ -802,7 +802,7 @@ A handle is stable, and reads the current datafile whenever it is used, so keep 
 | `getFields()`                                        | An object's fields' handles, in [order](#read-annotations), each with its `getName()`          |
 | `getConstraints()`, `getFieldConstraints()`          | HTML validation attributes, by field path on an object, [below](#read-constraints-and-choices) |
 | `getOptions()`, `getFieldOptions()`, `option(value)` | Its choices, by field path on an object, and one choice by value                               |
-| `getKind()`                                          | What its rules make the field, such as `FieldKind.SELECT`                                      |
+| `getRenderAs()`                                      | What its rules say the field renders as, such as `RenderAs.SELECT`                             |
 | `getAnnotations()`                                   | Its [annotations](#read-annotations)                                                           |
 | `withInput(input)`                                   | The same handle with an [input](#follow-the-values-typed-so-far)                               |
 | `getReads()`                                         | The fields its rules' conditions read                                                          |
@@ -841,7 +841,7 @@ country.option("nl").getTitle();   // "Netherlands"
 country.option("fr");              // null
 ```
 
-A schema the datafile lacks has no constraints and no choices, so a form renders before its datafile arrives. `getKind()` answers the switch every generic form writes, from the field's rules alone: `TEXT`, `DATE_TIME`, `VERSION`, `NUMBER`, `BOOLEAN`, `SELECT`, `MULTISELECT`, `OBJECT` or `LIST`. Your own annotation, such as `input: select`, still wins over it.
+A schema the datafile lacks has no constraints and no choices, so a form renders before its datafile arrives. `getRenderAs()` answers the switch every generic form writes, from the field's rules alone: `TEXT`, `DATE_TIME`, `VERSION`, `NUMBER`, `BOOLEAN`, `SELECT`, `MULTISELECT`, `OBJECT` or `LIST`. Your own annotation, such as `input: select`, still wins over it.
 
 ### Read annotations
 
