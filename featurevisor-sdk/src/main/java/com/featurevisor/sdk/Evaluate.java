@@ -432,9 +432,12 @@ final class Evaluate {
     private static boolean variableCondition(Map<?, ?> map, EvaluateOptions options) {
         if (!(map.get("variable") instanceof String)) return false;
         Object value = readVariable(map, options);
-        // A variable with no value has always compared as null with a literal. Through a path it is missing.
-        if (map.containsKey("path")) value = atPath(value, map.get("path"));
-        else if (value == ConditionReader.ABSENT) value = null;
+        Object path = map.get("path");
+        if (path != null || map.containsKey("path")) value = atPath(value, path);
+        // A variable with no value has always compared as null with a literal when read whole,
+        // with no path or an empty one. Through a path into it, it is missing.
+        boolean whole = !(path instanceof List) || ((List<?>) path).isEmpty();
+        if (value == ConditionReader.ABSENT && whole) value = null;
         Operator operator = operator(map);
         if (operator == null) return false;
         String regexFlags = map.get("regexFlags") instanceof String ? (String) map.get("regexFlags") : "";
