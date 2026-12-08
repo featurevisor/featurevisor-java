@@ -167,16 +167,25 @@ class InstanceEvaluationDataProvider {
         return featurevisorVersion;
     }
 
-    /** A package's conditions object, by identity, with the names of the readers it was matched with. */
-    private static final class PackageCheck {
+    /**
+     * A package's conditions object, by identity, with the names of the readers it was matched
+     * with. Made once per match, for the lookup and the store after a miss, with its hash worked
+     * out once.
+     */
+    static final class PackageCheck {
         private final Object conditions;
         private final String readers;
-        PackageCheck(Object conditions, String readers) { this.conditions = conditions; this.readers = readers; }
+        private final int hash;
+        PackageCheck(Object conditions, String readers) {
+            this.conditions = conditions;
+            this.readers = readers;
+            this.hash = 31 * System.identityHashCode(conditions) + readers.hashCode();
+        }
         @Override public boolean equals(Object other) {
             return other instanceof PackageCheck && ((PackageCheck) other).conditions == conditions
                 && ((PackageCheck) other).readers.equals(readers);
         }
-        @Override public int hashCode() { return 31 * System.identityHashCode(conditions) + readers.hashCode(); }
+        @Override public int hashCode() { return hash; }
     }
 
     /** How many conditions the package check cache holds before it starts over. */
@@ -186,7 +195,7 @@ class InstanceEvaluationDataProvider {
      * What each package's conditions hold that this SDK does not know, or "" for nothing, for this
      * datafile. A new datafile starts empty, so its conditions are checked and reported again.
      */
-    private final Map<PackageCheck, String> packageChecks = new ConcurrentHashMap<>();
+    private volatile Map<PackageCheck, String> packageChecks = new ConcurrentHashMap<>();
 
     /**
      * The names of a package's readers as one key, whatever order they were given in. A single
@@ -204,19 +213,21 @@ class InstanceEvaluationDataProvider {
      * What an earlier check of a package's conditions with these readers found: "" for nothing,
      * the construct this SDK does not know, or null when they have not been checked.
      */
-    String checkedPackageConditions(Object conditions, String readers) {
-        return packageChecks.get(new PackageCheck(conditions, readers));
+    String checkedPackageConditions(PackageCheck check) {
+        return packageChecks.get(check);
     }
 
     /**
      * Keeps what checking a package's conditions found, null for nothing. Past
      * {@link #PACKAGE_CHECKS_KEPT} conditions, as a package that makes them up at run time
      * reaches, the cache starts over, which only costs checking them again, since what was
-     * reported is kept apart.
+     * reported is kept apart. It starts over as a new map, since clearing a full one locks each
+     * of its bins in turn.
      */
-    void keepPackageCheck(Object conditions, String readers, String construct) {
-        if (packageChecks.size() >= PACKAGE_CHECKS_KEPT) packageChecks.clear();
-        packageChecks.putIfAbsent(new PackageCheck(conditions, readers), construct == null ? "" : construct);
+    void keepPackageCheck(PackageCheck check, String construct) {
+        Map<PackageCheck, String> checks = packageChecks;
+        if (checks.size() >= PACKAGE_CHECKS_KEPT) packageChecks = checks = new ConcurrentHashMap<>(PACKAGE_CHECKS_KEPT);
+        checks.put(check, construct == null ? "" : construct);
     }
 
     int getCachedPackageCheckCount() { return packageChecks.size(); }

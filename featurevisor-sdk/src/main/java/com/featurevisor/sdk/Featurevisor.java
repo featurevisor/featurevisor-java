@@ -398,10 +398,11 @@ public class Featurevisor {
         InstanceEvaluationDataProvider data = dependencies.getInstanceEvaluationDataProvider();
         Map<String, ConditionReader> readers = dependencies.getReaders();
         String names = InstanceEvaluationDataProvider.readerNames(readers);
-        String construct = data.checkedPackageConditions(conditions, names);
+        InstanceEvaluationDataProvider.PackageCheck check = new InstanceEvaluationDataProvider.PackageCheck(conditions, names);
+        String construct = data.checkedPackageConditions(check);
         if (construct == null) {
             construct = Supported.find(conditions, readers);
-            data.keepPackageCheck(conditions, names, construct);
+            data.keepPackageCheck(check, construct);
             if (construct == null) return false;
         } else if (construct.isEmpty()) {
             return false;
