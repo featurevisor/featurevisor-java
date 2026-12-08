@@ -389,25 +389,31 @@ public class Featurevisor {
     /**
      * Whether a package's conditions hold a construct neither this SDK nor the package's readers
      * know, so they do not match. Each conditions object is checked once per datafile and set of
-     * reader names, since a leaf only a reader answers is unknown without it, and the call that
-     * finds a construct first reports it, naming the package's type and key as the entity.
+     * reader names, since a leaf only a reader answers is unknown without it. Each entry, by the
+     * package's type and key, reports once per datafile, so two entries with the same conditions
+     * both say they are affected.
      */
     private boolean packageConditionsUnsupported(Object conditions, EvaluateOptions dependencies, String type, String key) {
         if (!(conditions instanceof Map) && !(conditions instanceof List)) return false;
         InstanceEvaluationDataProvider data = dependencies.getInstanceEvaluationDataProvider();
         Map<String, ConditionReader> readers = dependencies.getReaders();
         String names = InstanceEvaluationDataProvider.readerNames(readers);
-        String checked = data.checkedPackageConditions(conditions, names);
-        if (checked != null) return !checked.isEmpty();
-        String construct = Supported.find(conditions, readers);
-        if (data.keepPackageCheck(conditions, names, construct) && construct != null) {
+        String construct = data.checkedPackageConditions(conditions, names);
+        if (construct == null) {
+            construct = Supported.find(conditions, readers);
+            data.keepPackageCheck(conditions, names, construct);
+            if (construct == null) return false;
+        } else if (construct.isEmpty()) {
+            return false;
+        }
+        if (data.firstPackageReport(type, key)) {
             reportDiagnostic(new FeaturevisorDiagnostic()
                 .level(FeaturevisorLogLevel.WARN)
                 .code(Supported.CODE)
                 .message(Supported.message(construct))
                 .details(Supported.details(type, key, construct, data.getFeaturevisorVersion())), null);
         }
-        return construct != null;
+        return true;
     }
 
     private void reportPackageError(String message, String type, String key, Throwable error, FeaturevisorModule module) {

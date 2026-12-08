@@ -184,11 +184,13 @@ class UnsupportedConditionsTest {
             assertFalse(api.get().matchConditions(unknown, Map.of(), noKey));
             assertEquals(1, diagnostics.size());
 
-            // The order readers are given in names the same set.
+            // The order readers are given in names the same set, so the check is kept once.
             MatchConditionsOptions inputFirst = new MatchConditionsOptions().type("schema").key("a")
                 .reader("input", path -> "nl").reader("other", path -> "nl");
             MatchConditionsOptions otherFirst = new MatchConditionsOptions().type("schema").key("a")
                 .reader("other", path -> "nl").reader("input", path -> "nl");
+            assertEquals(InstanceEvaluationDataProvider.readerNames(inputFirst.getReaders()),
+                InstanceEvaluationDataProvider.readerNames(otherFirst.getReaders()));
             assertFalse(api.get().matchConditions(unknown, Map.of(), inputFirst));
             assertFalse(api.get().matchConditions(unknown, Map.of(), otherFirst));
             assertEquals(2, diagnostics.size());
@@ -198,6 +200,30 @@ class UnsupportedConditionsTest {
             assertFalse(api.get().matchConditions(unknown, Map.of(), noKey));
             assertFalse(api.get().matchConditions(unknown, Map.of(), noKey));
             assertEquals(List.of(Supported.CODE, Supported.CODE, Supported.CODE), codes(diagnostics));
+        } finally {
+            f.close();
+        }
+    }
+
+    @Test
+    void eachPackageEntryReportsItsUnknownConditionsOnce() throws Exception {
+        List<FeaturevisorDiagnostic> diagnostics = new ArrayList<>();
+        Featurevisor f = create(datafile(Map.of(), Map.of(), Map.of()), diagnostics);
+        AtomicReference<FeaturevisorModuleApi> api = new AtomicReference<>();
+        f.addModule(new FeaturevisorModule("@featurevisor/schemas").setup(api::set));
+        try {
+            // The same text, so both entries share one parsed conditions object.
+            String unknown = "{\"input\":\"email\",\"operator\":\"equals\",\"valueFrom\":{\"session\":\"email\"}}";
+            Map<String, ConditionReader> readers = Map.of("input", path -> "a");
+            for (String key : List.of("signUp", "signUp", "checkout")) {
+                boolean matched = api.get().evaluate(new PackageEvaluationRequest("schema", key),
+                    scope -> scope.matchConditions(unknown, readers));
+                assertFalse(matched, key);
+            }
+            List<Object> keys = new ArrayList<>();
+            for (FeaturevisorDiagnostic diagnostic : diagnostics) keys.add(diagnostic.getDetails().get("entityKey"));
+            assertEquals(List.of(Supported.CODE, Supported.CODE), codes(diagnostics));
+            assertEquals(List.of("signUp", "checkout"), keys);
         } finally {
             f.close();
         }

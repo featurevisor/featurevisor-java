@@ -196,19 +196,34 @@ class InstanceEvaluationDataProvider {
     }
 
     /**
-     * Keeps what checking a package's conditions found, null for nothing, and says whether this
-     * call kept it first, so only that call reports it. Known conditions a package makes up at
-     * run time are let go past {@link #PACKAGE_CHECKS_KEPT}, so they cannot grow the cache
-     * without bound, while those holding an unknown construct stay, so none is reported twice.
+     * Keeps what checking a package's conditions found, null for nothing. Known conditions a
+     * package makes up at run time are let go past {@link #PACKAGE_CHECKS_KEPT}, so they cannot
+     * grow the cache without bound, while those holding an unknown construct stay, so they are
+     * not checked again.
      */
-    boolean keepPackageCheck(Object conditions, String readers, String construct) {
+    void keepPackageCheck(Object conditions, String readers, String construct) {
         if (construct == null && knownPackageChecks.get() >= PACKAGE_CHECKS_KEPT) {
             knownPackageChecks.set(0);
             packageChecks.values().removeIf(String::isEmpty);
         }
         boolean first = packageChecks.putIfAbsent(new PackageCheck(conditions, readers), construct == null ? "" : construct) == null;
         if (first && construct == null) knownPackageChecks.incrementAndGet();
-        return first;
+    }
+
+    /**
+     * The package entries, by type and key, that have reported conditions this SDK does not
+     * know, for this datafile. Only entries count, never the conditions themselves, so text a
+     * package builds at run time cannot grow it.
+     */
+    private final java.util.Set<List<String>> packageReports = ConcurrentHashMap.newKeySet();
+
+    /**
+     * Whether a package's entry reports its unknown conditions now: the first time for each
+     * entry, so two entries with the same conditions both say they are affected, and one entry
+     * says it once.
+     */
+    boolean firstPackageReport(String type, String key) {
+        return packageReports.add(java.util.Arrays.asList(type, key));
     }
 
     public DatafileContent getDatafile() {
