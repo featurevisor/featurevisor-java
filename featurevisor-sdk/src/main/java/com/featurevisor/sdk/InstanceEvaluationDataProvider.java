@@ -374,9 +374,9 @@ class InstanceEvaluationDataProvider {
 
                     condition.setValue(conditionMap.get("value"));
                     condition.setRegexFlags((String) conditionMap.get("regexFlags"));
-                    if (conditionMap.containsKey("valueFrom")) {
+                    Object from = conditionMap.get("valueFrom");
+                    if (from != null) {
                         // A valueFrom that is not an object reads nothing, so it never matches.
-                        Object from = conditionMap.get("valueFrom");
                         if (!(from instanceof Map)) return false;
                         condition.setValueFrom((Map<String, Object>) from);
                     }

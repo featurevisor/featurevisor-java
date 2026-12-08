@@ -86,35 +86,6 @@ public class Conditions {
     }
 
     /**
-     * Check if a path exists in a context object
-     * @param context The context object
-     * @param path The dot-separated path
-     * @return True if the path exists
-     */
-    private static boolean pathExists(Map<String, Object> context, String path) {
-        if (path.indexOf(".") == -1) {
-            return context.containsKey(path);
-        }
-
-        String[] keys = path.split("\\.");
-        Object current = context;
-
-        for (String key : keys) {
-            if (!(current instanceof Map)) {
-                return false;
-            }
-            @SuppressWarnings("unchecked")
-            Map<String, Object> map = (Map<String, Object>) current;
-            if (!map.containsKey(key)) {
-                return false;
-            }
-            current = map.get(key);
-        }
-
-        return true;
-    }
-
-    /**
      * Check if a condition is matched given a context
      * @param condition The condition to check
      * @param context The context to check against
@@ -202,9 +173,10 @@ public class Conditions {
             return readsAreMatched(left, other, operator);
         }
 
-        Object contextValue = ContextUtils.getValueFromContext(context, attribute);
-
-        return valueIsMatched(contextValue, pathExists(context, attribute), operator, value, regexFlags, getRegex);
+        // One walk through the context, which tells a missing path from a present null.
+        Object read = readAttribute(context, attribute);
+        boolean present = read != ConditionReader.ABSENT;
+        return valueIsMatched(present ? read : null, present, operator, value, regexFlags, getRegex);
     }
 
     /**

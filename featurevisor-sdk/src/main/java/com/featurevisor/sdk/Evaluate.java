@@ -262,7 +262,10 @@ final class Evaluate {
         // Attributes first, as most comparisons read them. Conditions reach here checked, so no
         // other kind sits beside an attribute. One whose other side reads a variable, a feature or
         // a package's reader needs the session.
-        if (value.containsKey("attribute")) return !value.containsKey("valueFrom") || readsAttribute(value.get("valueFrom"));
+        if (value.containsKey("attribute")) {
+            Object from = value.get("valueFrom");
+            return from == null || readsAttribute(from);
+        }
         if (value.containsKey("variable") || value.containsKey("feature")) return false;
         for (String group : List.of("and", "or", "not")) {
             if (value.containsKey(group)) return value.get(group) instanceof List && attributeOnly(value.get(group));
@@ -301,7 +304,8 @@ final class Evaluate {
         // from the context with no dependency session. Conditions reach here checked, so no other
         // kind sits beside an attribute.
         if (value.containsKey("attribute")) {
-            if (!value.containsKey("valueFrom") || readsAttribute(value.get("valueFrom"))) {
+            Object from = value.get("valueFrom");
+            if (from == null || readsAttribute(from)) {
                 return options.getInstanceEvaluationDataProvider().allConditionsAreMatched(expression, options.getContext());
             }
             try { return readsAreMatched(value, options); }
