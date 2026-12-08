@@ -163,7 +163,7 @@ Create one instance and reuse it. On a server that handles many users, give each
 
 ### Concurrency
 
-Evaluations are safe from many threads once an instance is set up. Apply changes, such as `setDatafile`, `setContext`, `setStickyFeatures`, `setStickyVariables`, `addModule`, `removeModule` and `close`, from one thread at a time, never during evaluations. Module, event and diagnostic callbacks synchronize any state of their own.
+Evaluations are safe from many threads once an instance is set up. A package evaluation's scope is the exception: its conditions answer in one dependency session, so use it only on the thread that runs its callback. Apply changes, such as `setDatafile`, `setContext`, `setStickyFeatures`, `setStickyVariables`, `addModule`, `removeModule` and `close`, from one thread at a time, never during evaluations. Module, event and diagnostic callbacks synchronize any state of their own.
 
 ## Context
 
