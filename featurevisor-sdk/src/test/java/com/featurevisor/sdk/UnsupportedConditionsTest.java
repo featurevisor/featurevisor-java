@@ -235,6 +235,32 @@ class UnsupportedConditionsTest {
         }
     }
 
+    @Test
+    void aPackageThatChangesItsConditionsGetsAnswersForThem() throws Exception {
+        List<FeaturevisorDiagnostic> diagnostics = new ArrayList<>();
+        Featurevisor f = create(datafile(Map.of(), Map.of(), Map.of()), diagnostics);
+        AtomicReference<FeaturevisorModuleApi> api = new AtomicReference<>();
+        f.addModule(new FeaturevisorModule("@featurevisor/schemas").setup(api::set));
+        try {
+            Map<String, ConditionReader> readers = Map.of("input", path -> "nl");
+            Map<String, Object> leaf = new LinkedHashMap<>(Map.of("attribute", "country", "operator", "equals", "value", "nl"));
+            Map<String, Object> read = new LinkedHashMap<>(Map.of("input", "country", "operator", "equals", "value", "be"));
+            List<Object> conditions = List.of(Map.of("or", List.of(leaf, read)));
+            java.util.function.Supplier<Boolean> match = () -> api.get().evaluate(
+                new PackageEvaluationRequest("schema", "signUp").context(Map.of("country", "nl")),
+                scope -> scope.matchConditions(conditions, readers));
+            assertTrue(match.get());
+            // The same objects, changed after the first match, are matched as they are now.
+            leaf.put("value", "de");
+            assertFalse(match.get());
+            read.put("value", "nl");
+            assertTrue(match.get());
+            assertEquals(List.of(), diagnostics);
+        } finally {
+            f.close();
+        }
+    }
+
     /** The instance's datafile, for what its caches hold. */
     private static InstanceEvaluationDataProvider provider(Featurevisor f) throws Exception {
         java.lang.reflect.Field field = Featurevisor.class.getDeclaredField("evaluationData");
