@@ -1,6 +1,5 @@
 package com.featurevisor.sdk;
 
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -19,17 +18,15 @@ final class Supported {
     static final String CODE = "condition_unsupported";
 
     /** The keys each kind of comparison may have. */
-    private static final Map<String, Set<String>> KEYS = new HashMap<>();
+    private static final Map<String, Set<String>> KEYS = Map.of(
+        "attribute", Set.of("attribute", "operator", "value", "valueFrom", "regexFlags"),
+        "variable", Set.of("variable", "feature", "path", "operator", "value", "valueFrom", "regexFlags"),
+        "feature", Set.of("feature", "enabled", "variation"));
     /** What {@code valueFrom} reads, with the keys each source takes. */
-    private static final Map<String, Set<String>> SOURCES = new HashMap<>();
-    static {
-        KEYS.put("attribute", Set.of("attribute", "operator", "value", "valueFrom", "regexFlags"));
-        KEYS.put("variable", Set.of("variable", "feature", "path", "operator", "value", "valueFrom", "regexFlags"));
-        KEYS.put("feature", Set.of("feature", "enabled", "variation"));
-        SOURCES.put("attribute", Set.of("attribute"));
-        SOURCES.put("variable", Set.of("variable", "path"));
-        SOURCES.put("feature", Set.of("feature", "variable", "path"));
-    }
+    private static final Map<String, Set<String>> SOURCES = Map.of(
+        "attribute", Set.of("attribute"),
+        "variable", Set.of("variable", "path"),
+        "feature", Set.of("feature", "variable", "path"));
 
     /** A package's reads, such as {@code input}, take these beside their own key. */
     private static final Set<String> READER_KEYS = Set.of("operator", "value", "valueFrom", "regexFlags");

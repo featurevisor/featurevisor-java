@@ -435,9 +435,8 @@ final class Evaluate {
         // A variable with no value has always compared as null with a literal. Through a path it is missing.
         if (map.containsKey("path")) value = atPath(value, map.get("path"));
         else if (value == ConditionReader.ABSENT) value = null;
-        Object operatorValue = map.get("operator");
-        if (!(operatorValue instanceof String)) return false;
-        Operator operator = Operator.fromValue((String) operatorValue);
+        Operator operator = operator(map);
+        if (operator == null) return false;
         String regexFlags = map.get("regexFlags") instanceof String ? (String) map.get("regexFlags") : "";
         boolean present = value != ConditionReader.ABSENT;
         return Conditions.valueIsMatched(present ? value : null, present, operator, map.get("value"), regexFlags,
