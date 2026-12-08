@@ -140,6 +140,35 @@ class ValueFromTest {
     }
 
     @Test
+    void aReaderComparedWithNothingIsNeitherIncludedNorLeftOut() throws Exception {
+        List<FeaturevisorDiagnostic> diagnostics = new ArrayList<>();
+        Featurevisor f = create(datafile(Map.of(), Map.of(), Map.of()), diagnostics);
+        AtomicReference<FeaturevisorModuleApi> api = new AtomicReference<>();
+        f.addModule(new FeaturevisorModule("@featurevisor/schemas").setup(api::set));
+        try {
+            Map<String, Object> input = new HashMap<>();
+            input.put("withNull", java.util.Arrays.asList((Object) null));
+            input.put("withOne", List.of(1));
+            input.put("nothing", null);
+            MatchConditionsOptions readers = new MatchConditionsOptions()
+                .reader("input", path -> input.containsKey(path) ? input.get(path) : ConditionReader.ABSENT);
+            // JavaScript compares a leaf without a value with undefined, which no list holds or leaves out.
+            assertFalse(api.get().matchConditions(Map.of("input", "withNull", "operator", "includes"), Map.of(), readers));
+            assertFalse(api.get().matchConditions(Map.of("input", "withOne", "operator", "notIncludes"), Map.of(), readers));
+            assertFalse(api.get().matchConditions(Map.of("input", "withNull", "operator", "includes",
+                "valueFrom", Map.of("input", "missing")), Map.of(), readers));
+            assertFalse(api.get().matchConditions(Map.of("input", "withOne", "operator", "notIncludes",
+                "valueFrom", Map.of("input", "missing")), Map.of(), readers));
+            // A null that is read is a value, which a list can hold.
+            assertTrue(api.get().matchConditions(Map.of("input", "withNull", "operator", "includes",
+                "valueFrom", Map.of("input", "nothing")), Map.of(), readers));
+            assertEquals(List.of(), diagnostics);
+        } finally {
+            f.close();
+        }
+    }
+
+    @Test
     void theContextMatcherComparesTwoAttributesAndNothingElse() throws Exception {
         Condition abroad = new Condition("shippingCountry", Operator.NOT_EQUALS);
         abroad.setValueFrom(Map.of("attribute", "billingCountry"));

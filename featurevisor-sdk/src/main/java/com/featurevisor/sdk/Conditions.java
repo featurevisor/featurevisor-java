@@ -249,8 +249,8 @@ public class Conditions {
 
     /**
      * As the comparison below, where a leaf with no {@code value} compares with nothing, as
-     * JavaScript compares with undefined: {@code equals} matches only a missing read, and
-     * {@code notEquals} only a present one.
+     * JavaScript compares with undefined: {@code equals} matches only a missing read,
+     * {@code notEquals} only a present one, and nothing is included in or left out of a list.
      */
     static boolean valueIsMatched(
             Object contextValue,
@@ -264,6 +264,8 @@ public class Conditions {
             switch (operator) {
                 case EQUALS: return !present;
                 case NOT_EQUALS: return present;
+                case INCLUDES:
+                case NOT_INCLUDES: return false;
                 default: break;
             }
         }
