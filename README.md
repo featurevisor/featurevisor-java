@@ -556,6 +556,8 @@ Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOp
 f.setLogLevel(FeaturevisorLogLevel.WARN);
 ```
 
+The Java SDK does not report `condition_read_missing`, the optional `DEBUG` diagnostic for a comparison that [reads its other side](https://featurevisor.com/docs/conditions/#compare-with-another-value) and finds nothing on one side.
+
 To send diagnostics somewhere other than the console, pass a handler:
 
 ```java
@@ -574,6 +576,8 @@ Every diagnostic has a level, a code, a message and a details map. Values about 
 The whole malformed selector evaluates to `false`, even under `not`, while other entities keep working and `setDatafile` returns `true` for an otherwise valid datafile. A malformed root gate is unmet and reports `conditions_unmet`.
 
 `condition_unsupported` is a `WARN` diagnostic for conditions written for a newer release than the SDK, such as an operator or a `valueFrom` source it does not know. Its details contain `entityType`, `entityKey`, `construct`, naming what the SDK did not know, and the datafile's `featurevisorVersion`. It fires once per definition and datafile, and a package's conditions, such as a schema's, report it too. The whole conditions block that holds the construct evaluates to `false`, even under `not`, as a parse failure does. Upgrade the SDK, or keep the construct out of the datafile with [`engines`](https://featurevisor.com/docs/targets/#applications-on-older-sdks) on its target.
+
+Replacing an entity, either in a full replacement or a partial merge, allows its diagnostic to fire again. Retained entities do not repeat it.
 
 Dependency cycles fail the whole evaluation with reason `error`. SDK evaluation errors return the ordinary false or `null` result, and other entities keep working.
 
