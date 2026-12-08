@@ -99,9 +99,22 @@ class InstanceEvaluationDataProvider {
     // Cache for regex patterns to avoid creating new objects for the same regex
     private Map<String, Pattern> regexCache;
     private Map<String, Object> parsedExpressionCache;
+    /**
+     * A definition normalized once for this datafile, and shared with the next one by a partial
+     * update that keeps it. The value is written once, under the lock, and read without it, so a
+     * cached read takes no lock.
+     */
     private static final class EntityCache<T> {
-        private T value;
+        private volatile T value;
+
+        /** The normalized definition, or null before the first read. */
+        T peek() {
+            return value;
+        }
+
         T get(java.util.function.Supplier<Normalize.Result<T>> normalize, InstanceEvaluationDataProvider owner) {
+            T cached = value;
+            if (cached != null) return cached;
             Normalize.Result<T> result;
             synchronized (this) {
                 if (value != null) return value;
@@ -246,7 +259,11 @@ class InstanceEvaluationDataProvider {
             return null;
         }
 
-        return normalizedSegments.get(segmentKey).get(() -> Normalize.segment(segmentKey, segment, false, featurevisorVersion), this);
+        // A cached read builds no normalizing callback.
+        EntityCache<Segment> cache = normalizedSegments.get(segmentKey);
+        Segment cached = cache.peek();
+        return cached != null ? cached
+            : cache.get(() -> Normalize.segment(segmentKey, segment, false, featurevisorVersion), this);
     }
 
     public List<String> getFeatureKeys() {
@@ -255,13 +272,21 @@ class InstanceEvaluationDataProvider {
 
     public Feature getFeature(String featureKey) {
         Feature source = features.get(featureKey);
-        return source == null ? null : normalizedFeatures.get(featureKey).get(() -> Normalize.feature(featureKey, source, false, featurevisorVersion), this);
+        if (source == null) return null;
+        EntityCache<Feature> cache = normalizedFeatures.get(featureKey);
+        Feature cached = cache.peek();
+        return cached != null ? cached
+            : cache.get(() -> Normalize.feature(featureKey, source, false, featurevisorVersion), this);
     }
 
     public List<String> getGlobalVariableKeys() { return new ArrayList<>(variables.keySet()); }
     public GlobalVariable getGlobalVariable(String key) {
         GlobalVariable source = variables.get(key);
-        return source == null ? null : normalizedVariables.get(key).get(() -> Normalize.variable(key, source, false, featurevisorVersion), this);
+        if (source == null) return null;
+        EntityCache<GlobalVariable> cache = normalizedVariables.get(key);
+        GlobalVariable cached = cache.peek();
+        return cached != null ? cached
+            : cache.get(() -> Normalize.variable(key, source, false, featurevisorVersion), this);
     }
 
     /** Reports what normalizing definitions found: conditions that fail to parse, and those with a construct this SDK does not know. */
