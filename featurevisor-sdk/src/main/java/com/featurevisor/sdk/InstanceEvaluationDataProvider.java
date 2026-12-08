@@ -147,6 +147,48 @@ class InstanceEvaluationDataProvider {
         return schemaVersion;
     }
 
+    /** The release of Featurevisor that built the datafile, when it says. */
+    String getFeaturevisorVersion() {
+        return featurevisorVersion;
+    }
+
+    /** A package's conditions object, by identity, with the names of the readers it was matched with. */
+    private static final class PackageCheck {
+        private final Object conditions;
+        private final String readers;
+        PackageCheck(Object conditions, String readers) { this.conditions = conditions; this.readers = readers; }
+        @Override public boolean equals(Object other) {
+            return other instanceof PackageCheck && ((PackageCheck) other).conditions == conditions
+                && ((PackageCheck) other).readers.equals(readers);
+        }
+        @Override public int hashCode() { return 31 * System.identityHashCode(conditions) + readers.hashCode(); }
+    }
+
+    /** What each package's conditions hold that this SDK does not know, "" for nothing, for this datafile. */
+    private final Map<PackageCheck, String> packageChecks = new ConcurrentHashMap<>();
+
+    /**
+     * Whether a package's conditions hold a construct neither this SDK nor the package's readers
+     * know. Each conditions object is checked the first time it is matched with each set of
+     * reader names, since a leaf only a reader answers is unknown without it, and
+     * {@code report} receives the construct only from the call that found it.
+     */
+    boolean packageConditionsUnsupported(Object conditions, Map<String, ConditionReader> readers,
+            java.util.function.Consumer<String> report) {
+        if (!(conditions instanceof Map) && !(conditions instanceof List)) return false;
+        PackageCheck check = new PackageCheck(conditions,
+            readers == null || readers.isEmpty() ? "" : String.join(",", readers.keySet()));
+        String found = packageChecks.get(check);
+        if (found == null) {
+            String construct = Supported.find(conditions, readers);
+            found = construct == null ? "" : construct;
+            // Conditions a package makes up at run time cannot grow the cache without bound.
+            if (packageChecks.size() >= 1000) packageChecks.clear();
+            if (packageChecks.putIfAbsent(check, found) == null && construct != null) report.accept(construct);
+        }
+        return !found.isEmpty();
+    }
+
     public DatafileContent getDatafile() {
         DatafileContent datafile = new DatafileContent();
         datafile.setSchemaVersion(this.schemaVersion);
@@ -171,7 +213,7 @@ class InstanceEvaluationDataProvider {
             return null;
         }
 
-        return normalizedSegments.get(segmentKey).get(() -> Normalize.segment(segmentKey, segment, false), this);
+        return normalizedSegments.get(segmentKey).get(() -> Normalize.segment(segmentKey, segment, false, featurevisorVersion), this);
     }
 
     public List<String> getFeatureKeys() {
@@ -180,20 +222,25 @@ class InstanceEvaluationDataProvider {
 
     public Feature getFeature(String featureKey) {
         Feature source = features.get(featureKey);
-        return source == null ? null : normalizedFeatures.get(featureKey).get(() -> Normalize.feature(featureKey, source, false), this);
+        return source == null ? null : normalizedFeatures.get(featureKey).get(() -> Normalize.feature(featureKey, source, false, featurevisorVersion), this);
     }
 
     public List<String> getGlobalVariableKeys() { return new ArrayList<>(variables.keySet()); }
     public GlobalVariable getGlobalVariable(String key) {
         GlobalVariable source = variables.get(key);
-        return source == null ? null : normalizedVariables.get(key).get(() -> Normalize.variable(key, source, false), this);
+        return source == null ? null : normalizedVariables.get(key).get(() -> Normalize.variable(key, source, false, featurevisorVersion), this);
     }
 
+    /** Reports what normalizing definitions found: conditions that fail to parse, and those with a construct this SDK does not know. */
     void reportErrors(List<Map<String, Object>> errors) {
         for (Map<String, Object> error : errors) {
             Map<String, Object> details = new LinkedHashMap<>(error);
-            details.put("code", "conditions_parse_error");
-            diagnostics.error("Error parsing conditions", details);
+            if (Supported.CODE.equals(details.get("code"))) {
+                diagnostics.warn(Supported.message(details.get("construct")), details);
+            } else {
+                details.put("code", "conditions_parse_error");
+                diagnostics.error("Error parsing conditions", details);
+            }
         }
     }
 

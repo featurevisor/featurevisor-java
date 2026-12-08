@@ -370,6 +370,7 @@ public class Featurevisor {
                         Object parsed = conditions instanceof String && Normalize.stringified((String) conditions)
                             ? dependencies.getInstanceEvaluationDataProvider().parseConditionsIfStringified(conditions)
                             : conditions;
+                        if (packageConditionsUnsupported(parsed, dependencies, type, key)) return false;
                         boolean matched = Evaluate.conditionsAreMatched(parsed, dependencies);
                         session.throwIfFatal();
                         return matched;
@@ -383,6 +384,24 @@ public class Featurevisor {
         } finally {
             if (ownsRoot) session.endRoot();
         }
+    }
+
+    /**
+     * Whether a package's conditions hold a construct neither this SDK nor the package's readers
+     * know, so they do not match. The first call to find one reports it, naming the package's
+     * type and key as the entity.
+     */
+    private boolean packageConditionsUnsupported(Object conditions, EvaluateOptions dependencies, String type, String key) {
+        InstanceEvaluationDataProvider data = dependencies.getInstanceEvaluationDataProvider();
+        return data.packageConditionsUnsupported(conditions, dependencies.getReaders(), construct -> {
+            Map<String, Object> details = Supported.details(type, key, construct, data.getFeaturevisorVersion());
+            details.remove("code");
+            reportDiagnostic(new FeaturevisorDiagnostic()
+                .level(FeaturevisorLogLevel.WARN)
+                .code(Supported.CODE)
+                .message(Supported.message(construct))
+                .details(details), null);
+        });
     }
 
     private void reportPackageError(String message, String type, String key, Throwable error, FeaturevisorModule module) {
@@ -414,6 +433,7 @@ public class Featurevisor {
             Object parsed = conditions instanceof String && Normalize.stringified((String) conditions)
                 ? evaluateOptions.getInstanceEvaluationDataProvider().parseConditionsIfStringified(conditions)
                 : conditions;
+            if (packageConditionsUnsupported(parsed, evaluateOptions, type, options.getKey())) return false;
             boolean matched = Evaluate.conditionsAreMatched(parsed, evaluateOptions);
             session.throwIfFatal();
             return matched;

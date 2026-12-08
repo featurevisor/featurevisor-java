@@ -1,0 +1,127 @@
+package com.featurevisor.sdk;
+
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Conditions this SDK can read. A comparison of a kind, with an operator, or with a key it
+ * does not know was written for a newer release. Matching it anyway would answer without that
+ * part, and {@code not} around such an answer would match everyone, so its whole conditions
+ * block does not match instead, as unparseable conditions do.
+ *
+ * <p>Only shapes a newer release could write count. Segment keys, {@code *} and values that
+ * are not objects keep the answers they have always had.
+ */
+final class Supported {
+    static final String CODE = "condition_unsupported";
+
+    /** The keys each kind of comparison may have. */
+    private static final Map<String, Set<String>> KEYS = new HashMap<>();
+    /** What {@code valueFrom} reads, with the keys each source takes. */
+    private static final Map<String, Set<String>> SOURCES = new HashMap<>();
+    static {
+        KEYS.put("attribute", Set.of("attribute", "operator", "value", "valueFrom", "regexFlags"));
+        KEYS.put("variable", Set.of("variable", "feature", "path", "operator", "value", "valueFrom", "regexFlags"));
+        KEYS.put("feature", Set.of("feature", "enabled", "variation"));
+        SOURCES.put("attribute", Set.of("attribute"));
+        SOURCES.put("variable", Set.of("variable", "path"));
+        SOURCES.put("feature", Set.of("feature", "variable", "path"));
+    }
+
+    /** A package's reads, such as {@code input}, take these beside their own key. */
+    private static final Set<String> READER_KEYS = Set.of("operator", "value", "valueFrom", "regexFlags");
+
+    private static final List<String> GROUPS = List.of("and", "or", "not");
+    private static final List<String> KINDS = List.of("attribute", "variable", "feature");
+    /** {@code { feature, variable }} reads a feature's variable, so {@code feature} decides first. */
+    private static final List<String> SOURCE_KINDS = List.of("feature", "attribute", "variable");
+
+    private Supported() {}
+
+    /**
+     * The first construct in {@code conditions} this SDK does not know, described for a
+     * diagnostic, or null when it knows them all. {@code readers} are the package reads a caller
+     * answers, or null.
+     */
+    static String find(Object conditions, Map<String, ?> readers) {
+        if (conditions instanceof List) {
+            for (Object entry : (List<?>) conditions) {
+                String found = find(entry, readers);
+                if (found != null) return found;
+            }
+            return null;
+        }
+        if (!(conditions instanceof Map)) return null;
+        Map<?, ?> record = (Map<?, ?>) conditions;
+        String group = firstKey(record, GROUPS, null);
+        if (group != null) {
+            Object other = unknownKey(record, Set.of(), group);
+            return other != null ? "key " + other : find(record.get(group), readers);
+        }
+        String kind = firstKey(record, KINDS, readers);
+        if (kind == null) return "comparison " + String.join(",", names(record));
+        Set<String> known = KEYS.get(kind);
+        Object other = known != null ? unknownKey(record, known, null) : unknownKey(record, READER_KEYS, kind);
+        if (other != null) return "key " + other;
+        Object operator = record.get("operator");
+        if (operator instanceof String && Operator.lookup((String) operator) == null) return "operator " + operator;
+        if (!record.containsKey("valueFrom")) return null;
+        Object from = record.get("valueFrom");
+        Map<?, ?> read = from instanceof Map ? (Map<?, ?>) from : Map.of();
+        String source = firstKey(read, SOURCE_KINDS, readers);
+        Set<String> takes = source == null ? null : SOURCES.get(source);
+        // A source names what it reads in text, and a feature's source always names its variable.
+        boolean fits = source != null
+            && read.get(source) instanceof String
+            && unknownKey(read, takes != null ? takes : Set.of(), takes != null ? null : source) == null
+            && (!"feature".equals(source) || read.get("variable") instanceof String);
+        return fits ? null : "valueFrom " + String.join(",", names(read));
+    }
+
+    /** The warning's details for conditions with a construct this SDK does not know. */
+    static Map<String, Object> details(String entityType, String entityKey, String construct,
+            String featurevisorVersion) {
+        Map<String, Object> details = new LinkedHashMap<>();
+        details.put("code", CODE);
+        details.put("entityType", entityType);
+        details.put("entityKey", entityKey);
+        details.put("construct", construct);
+        if (featurevisorVersion != null) details.put("featurevisorVersion", featurevisorVersion);
+        return details;
+    }
+
+    static String message(Object construct) {
+        return "Conditions with " + construct + " are newer than this SDK, so they do not match";
+    }
+
+    /**
+     * The first of {@code names} a record has as its own key, in that order, or else the first
+     * key a package's reader answers.
+     */
+    private static String firstKey(Map<?, ?> record, List<String> names, Map<String, ?> readers) {
+        for (String name : names) if (record.containsKey(name)) return name;
+        if (readers != null && !readers.isEmpty()) {
+            for (Object key : record.keySet()) if (key instanceof String && readers.containsKey(key)) return (String) key;
+        }
+        return null;
+    }
+
+    /** The first key of a record a set does not list, besides {@code own}. */
+    private static Object unknownKey(Map<?, ?> record, Set<String> known, String own) {
+        for (Object key : record.keySet()) {
+            // JSON has no null keys, but a map built in code can.
+            if (key == null) return "null";
+            if (!key.equals(own) && !known.contains(key)) return key;
+        }
+        return null;
+    }
+
+    private static List<String> names(Map<?, ?> record) {
+        List<String> names = new java.util.ArrayList<>(record.size());
+        for (Object key : record.keySet()) names.add(String.valueOf(key));
+        return names;
+    }
+}

@@ -1,0 +1,163 @@
+package com.featurevisor.sdk;
+
+import static com.featurevisor.sdk.ConditionTesting.JSON;
+import static com.featurevisor.sdk.ConditionTesting.codes;
+import static com.featurevisor.sdk.ConditionTesting.create;
+import static com.featurevisor.sdk.ConditionTesting.datafile;
+import static com.featurevisor.sdk.ConditionTesting.leaf;
+import static com.featurevisor.sdk.ConditionTesting.ordered;
+import static com.featurevisor.sdk.ConditionTesting.rule;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Conditions this SDK does not know, beyond what conditions-value-from.json pins: when they are
+ * checked, how often they are reported, and how package conditions are checked per reader.
+ */
+class UnsupportedConditionsTest {
+    @Test
+    void schemaTwoDefinitionsAreCheckedOnLoadingAndRetainedOnesAreNotReportedAgain() throws Exception {
+        String unknown = "[{\"attribute\":\"country\",\"operator\":\"equalsIgnoringCase\",\"value\":\"NL\"}]";
+        String first = "{\"schemaVersion\":\"2\",\"revision\":\"1\",\"featurevisorVersion\":\"4.99.0\","
+            + "\"segments\":{\"future\":{\"conditions\":" + JSON.writeValueAsString(unknown) + "},"
+            + "\"dutch\":{\"conditions\":[{\"attribute\":\"country\",\"operator\":\"equals\",\"value\":\"nl\"}]}},"
+            + "\"features\":{"
+            + "\"subject\":{\"bucketBy\":\"userId\",\"traffic\":[{\"key\":\"1\",\"segments\":{\"not\":[\"future\"]},\"percentage\":100000,\"allocation\":[]}]},"
+            + "\"other\":{\"bucketBy\":\"userId\",\"traffic\":[{\"key\":\"1\",\"segments\":\"dutch\",\"percentage\":100000,\"allocation\":[]}]}}}";
+        List<FeaturevisorDiagnostic> diagnostics = new ArrayList<>();
+        Featurevisor f = create(first, diagnostics);
+        try {
+            // Reported while loading, before anything is evaluated.
+            assertEquals(List.of(Supported.CODE), codes(diagnostics));
+            FeaturevisorDiagnostic diagnostic = diagnostics.get(0);
+            assertEquals(FeaturevisorLogLevel.WARN, diagnostic.getLevel());
+            assertEquals("segment", diagnostic.getDetails().get("entityType"));
+            assertEquals("future", diagnostic.getDetails().get("entityKey"));
+            assertEquals("operator equalsIgnoringCase", diagnostic.getDetails().get("construct"));
+            assertEquals("4.99.0", diagnostic.getDetails().get("featurevisorVersion"));
+
+            Map<String, Object> dutch = Map.of("userId", "user-1", "country", "nl");
+            // Through a segment reference and under not, the unknown construct still does not match.
+            assertFalse(f.isEnabled("subject", dutch));
+            assertTrue(f.isEnabled("other", dutch));
+
+            // A partial update that leaves the segment alone does not report it again.
+            f.setDatafile("{\"schemaVersion\":\"2\",\"revision\":\"2\",\"segments\":{},\"features\":{"
+                + "\"other\":{\"bucketBy\":\"userId\",\"traffic\":[{\"key\":\"1\",\"segments\":\"*\",\"percentage\":100000,\"allocation\":[]}]}}}");
+            assertEquals(1, diagnostics.size());
+            assertFalse(f.isEnabled("subject", dutch));
+
+            // Replacing it does.
+            f.setDatafile("{\"schemaVersion\":\"2\",\"revision\":\"3\",\"segments\":{\"future\":{\"conditions\":"
+                + JSON.writeValueAsString(unknown) + "}},\"features\":{}}");
+            assertEquals(List.of(Supported.CODE, Supported.CODE), codes(diagnostics));
+        } finally {
+            f.close();
+        }
+    }
+
+    @Test
+    void schemaFourDefinitionsAreCheckedOnFirstReadAndReportedOnce() throws Exception {
+        Map<String, Object> feature = new LinkedHashMap<>();
+        feature.put("bucketBy", "userId");
+        feature.put("force", List.of(Map.of(
+            "conditions", Map.of("attribute", "country", "operator", "equals", "value", "nl", "caseInsensitive", true),
+            "enabled", true)));
+        feature.put("traffic", List.of(
+            rule("first", Map.of("not", List.of(Map.of("attribute", "country", "operator", "equalsIgnoringCase", "value", "NL")))),
+            rule("second", leaf("country", "equals", Map.of("session", "country"))),
+            rule("everyone", "*")));
+        List<FeaturevisorDiagnostic> diagnostics = new ArrayList<>();
+        Featurevisor f = create(datafile(Map.of(), Map.of("subject", feature), Map.of()), diagnostics);
+        try {
+            assertEquals(List.of(), diagnostics);
+            for (int attempt = 0; attempt < 3; attempt++) {
+                Evaluation evaluation = f.evaluateFlag("subject", Map.of("userId", "user-1", "country", "nl"));
+                assertEquals("everyone", evaluation.getRuleKey());
+                assertEquals(Boolean.TRUE, evaluation.getEnabled());
+            }
+            // One diagnostic for the definition, naming its first unknown construct, and no
+            // featurevisorVersion when the datafile does not say.
+            assertEquals(List.of(Supported.CODE), codes(diagnostics));
+            Map<String, Object> details = diagnostics.get(0).getDetails();
+            assertEquals("feature", details.get("entityType"));
+            assertEquals("subject", details.get("entityKey"));
+            assertEquals("key caseInsensitive", details.get("construct"));
+            assertFalse(details.containsKey("featurevisorVersion"));
+        } finally {
+            f.close();
+        }
+    }
+
+    @Test
+    void anUnknownConstructInAnOverrideFailsOnlyThatOverride() throws Exception {
+        Map<String, Object> override = new LinkedHashMap<>();
+        override.put("key", "unknown");
+        override.put("conditions", leaf("country", "notEquals", ordered("attribute", "billingCountry", "ignoreCase", true)));
+        override.put("value", "unknown");
+        Map<String, Object> dutch = new LinkedHashMap<>();
+        dutch.put("key", "dutch");
+        dutch.put("conditions", Map.of("attribute", "country", "operator", "equals", "value", "nl"));
+        dutch.put("value", "dutch");
+        Map<String, Object> rule = rule("everyone", "*");
+        rule.put("variableOverrides", Map.of("label", List.of(override, dutch)));
+        Map<String, Object> feature = Map.of("bucketBy", "userId",
+            "variablesSchema", Map.of("label", Map.of("type", "string", "defaultValue", "default")),
+            "traffic", List.of(rule));
+        List<FeaturevisorDiagnostic> diagnostics = new ArrayList<>();
+        Featurevisor f = create(datafile(Map.of(), Map.of("subject", feature), Map.of()), diagnostics);
+        try {
+            Evaluation evaluation = f.evaluateVariable("subject", "label", Map.of("userId", "user-1", "country", "nl"));
+            assertEquals("dutch", evaluation.getVariableValue());
+            assertEquals(List.of(Supported.CODE), codes(diagnostics));
+            assertEquals("valueFrom attribute,ignoreCase", diagnostics.get(0).getDetails().get("construct"));
+        } finally {
+            f.close();
+        }
+    }
+
+    @Test
+    void packageConditionsAreCheckedOncePerConditionsAndSetOfReaders() throws Exception {
+        List<FeaturevisorDiagnostic> diagnostics = new ArrayList<>();
+        Featurevisor f = create(datafile(Map.of(), Map.of(), Map.of()), diagnostics);
+        AtomicReference<FeaturevisorModuleApi> api = new AtomicReference<>();
+        f.addModule(new FeaturevisorModule("@featurevisor/schemas").setup(api::set));
+        try {
+            Map<String, Object> conditions = ordered("input", "country", "operator", "equals", "value", "nl");
+            MatchConditionsOptions withoutReaders = new MatchConditionsOptions().type("schema").key("address");
+            MatchConditionsOptions withReaders = new MatchConditionsOptions().type("schema").key("address")
+                .reader("input", path -> "nl");
+            // Without its reader, the leaf is a construct this SDK does not know.
+            assertFalse(api.get().matchConditions(conditions, Map.of(), withoutReaders));
+            assertFalse(api.get().matchConditions(conditions, Map.of(), withoutReaders));
+            // With it, the same conditions object is known, whatever the first call found.
+            assertTrue(api.get().matchConditions(conditions, Map.of(), withReaders));
+            assertFalse(api.get().matchConditions(conditions, Map.of(), withoutReaders));
+            assertEquals(List.of(Supported.CODE), codes(diagnostics));
+            Map<String, Object> details = diagnostics.get(0).getDetails();
+            assertEquals("schema", details.get("entityType"));
+            assertEquals("address", details.get("entityKey"));
+            assertEquals("comparison input,operator,value", details.get("construct"));
+
+            // The same in a package evaluation, where a source no reader knows fails closed under not.
+            Object unknownSource = Map.of("not", List.of(Map.of("input", "country", "operator", "equals",
+                "valueFrom", Map.of("session", "country"))));
+            boolean matched = api.get().evaluate(new PackageEvaluationRequest("schema", "signUp"),
+                scope -> scope.matchConditions(unknownSource, Map.of("input", path -> "nl")));
+            assertFalse(matched);
+            assertEquals(List.of(Supported.CODE, Supported.CODE), codes(diagnostics));
+            assertEquals("signUp", diagnostics.get(1).getDetails().get("entityKey"));
+            assertEquals("valueFrom session", diagnostics.get(1).getDetails().get("construct"));
+        } finally {
+            f.close();
+        }
+    }
+}
