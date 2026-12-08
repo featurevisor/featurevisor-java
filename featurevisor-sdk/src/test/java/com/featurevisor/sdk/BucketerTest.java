@@ -1,6 +1,9 @@
 package com.featurevisor.sdk;
 
 import com.featurevisor.sdk.Bucket;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.InputStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.BeforeEach;
 import static org.junit.jupiter.api.Assertions.*;
@@ -55,6 +58,27 @@ public class BucketerTest {
             int n = Bucketer.getBucketedNumber(key);
 
             assertEquals(expected, n, "Expected bucket number for key: " + key);
+        }
+    }
+
+    /**
+     * Keys of every length remainder and script from conformance/sdk-v3.json, hashed as UTF-8
+     * under seed 1, with the bucketed number each gives.
+     */
+    @Test
+    public void testHashesAndBucketsThePortableKeys() throws Exception {
+        JsonNode fixture;
+        try (InputStream stream = getClass().getResourceAsStream("/conformance/sdk-v3.json")) {
+            assertNotNull(stream);
+            fixture = new ObjectMapper().readTree(stream);
+        }
+        assertEquals(16, fixture.get("version").asInt());
+        JsonNode cases = fixture.get("bucketedNumbers");
+        assertTrue(cases.size() > 0);
+        for (JsonNode testCase : cases) {
+            String key = testCase.get("bucketKey").asText();
+            assertEquals(testCase.get("hash").asLong(), MurmurHash.murmurHashV3(key, 1) & 0xffffffffL, "hash of " + key);
+            assertEquals(testCase.get("bucketedNumber").asInt(), Bucketer.getBucketedNumber(key), "bucketed number of " + key);
         }
     }
 
