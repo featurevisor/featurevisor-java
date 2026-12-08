@@ -233,15 +233,22 @@ public class Conditions {
         Operator.NOT_INCLUDES, Operator.NOT_INCLUDES_ANY, Operator.NOT_CONTAINS, Operator.SEMVER_NOT_EQUALS);
 
     /**
+     * Operators that never compare with a read: patterns, which are never read from a value, and
+     * those that take no value at all.
+     */
+    private static final Set<Operator> NEVER_READ = EnumSet.of(Operator.MATCHES, Operator.NOT_MATCHES,
+        Operator.EXISTS, Operator.NOT_EXISTS, Operator.IS_NULL, Operator.NOT_NULL, Operator.EMPTY, Operator.NOT_EMPTY);
+
+    /**
      * Compares two reads, the left side and what {@code valueFrom} reads, either of which may be
      * {@link ConditionReader#ABSENT}. A missing side follows one safe rule: no operator matches a
      * missing left side, and with only the other side missing, each negative operator matches as
-     * the complement of its positive one. Patterns are never read, so they never match, and an
-     * operator this SDK does not know, null here, matches nothing.
+     * the complement of its positive one. Patterns are never read, and operators that take no
+     * value never compare with a read, so none of them match. An operator this SDK does not know,
+     * null here, matches nothing either.
      */
     static boolean readsAreMatched(Object left, Object other, Operator operator) {
-        if (operator == null || left == ConditionReader.ABSENT
-                || operator == Operator.MATCHES || operator == Operator.NOT_MATCHES) return false;
+        if (operator == null || left == ConditionReader.ABSENT || NEVER_READ.contains(operator)) return false;
         if (other == ConditionReader.ABSENT) return NEGATIVES.contains(operator);
         // Patterns returned above, so no regular expression is ever asked for.
         return valueIsMatched(left, true, operator, other, null, (pattern, flags) -> null);

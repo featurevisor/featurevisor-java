@@ -226,4 +226,33 @@ class ValueFromTest {
             f.close();
         }
     }
+
+    @Test
+    void operatorsThatTakeNoValueNeverCompareWithARead() throws Exception {
+        List<FeaturevisorDiagnostic> diagnostics = new ArrayList<>();
+        Featurevisor f = create(datafile(Map.of(), Map.of(), Map.of()), diagnostics);
+        AtomicReference<FeaturevisorModuleApi> api = new AtomicReference<>();
+        f.addModule(new FeaturevisorModule("@featurevisor/schemas").setup(api::set));
+        MatchConditionsOptions readers = new MatchConditionsOptions().reader("input", path -> "");
+        Map<String, Object> context = Map.of("left", "", "right", "");
+        try {
+            for (String operator : List.of("exists", "notExists", "isNull", "notNull", "empty", "notEmpty")) {
+                // Hand written beside valueFrom, which lint refuses, they never match, as patterns do not.
+                assertFalse(Conditions.allConditionsAreMatched(
+                    leaf("left", operator, Map.of("attribute", "right")), context), operator);
+                assertFalse(api.get().matchConditions(Map.of("input", "left", "operator", operator,
+                    "valueFrom", Map.of("attribute", "right")), context, readers), operator);
+                assertFalse(api.get().matchConditions(Map.of("attribute", "left", "operator", operator,
+                    "valueFrom", Map.of("input", "right")), context, readers), operator);
+            }
+            // Two of a package's reads keep their 4.14 answers.
+            assertTrue(api.get().matchConditions(Map.of("input", "left", "operator", "exists",
+                "valueFrom", Map.of("input", "right")), context, readers));
+            assertTrue(api.get().matchConditions(Map.of("input", "left", "operator", "empty",
+                "valueFrom", Map.of("input", "right")), context, readers));
+            assertEquals(List.of(), codes(diagnostics));
+        } finally {
+            f.close();
+        }
+    }
 }
