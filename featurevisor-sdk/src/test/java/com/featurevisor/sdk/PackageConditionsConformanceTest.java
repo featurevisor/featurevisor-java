@@ -42,11 +42,34 @@ class PackageConditionsConformanceTest {
         Map<String, Object> instanceContext = JSON.convertValue(fixture.get("context"), Map.class);
         List<DynamicTest> tests = new ArrayList<>();
         for (JsonNode testCase : fixture.get("cases")) {
-            tests.add(DynamicTest.dynamicTest(testCase.get("name").asText(), () -> {
-                Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
-                    .datafileString(datafile)
-                    .context(instanceContext)
-                    .logLevel(FeaturevisorLogLevel.FATAL));
+            String name = testCase.get("name").asText();
+            JsonNode written = testCase.get("conditions");
+            // As written, and as JSON text, which Core writes. Conditions already written as
+            // text, or a segment key, are passed as they are.
+            Object asWritten = JSON.convertValue(written, Object.class);
+            Object asText = written.isTextual() ? written.asText() : JSON.writeValueAsString(written);
+            tests.add(run(name + ", as written", testCase, asWritten, datafile, instanceContext));
+            tests.add(run(name + ", as text", testCase, asText, datafile, instanceContext));
+        }
+        return tests.stream();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static DynamicTest run(String name, JsonNode testCase, Object conditions, String datafile,
+            Map<String, Object> instanceContext) {
+        return DynamicTest.dynamicTest(name, () -> {
+            // Any warning or error other than an unknown construct failed the case for another reason.
+            List<String> others = new ArrayList<>();
+            Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
+                .datafileString(datafile)
+                .context(instanceContext)
+                .logLevel(FeaturevisorLogLevel.WARN)
+                .onDiagnostic(diagnostic -> {
+                    if (!Supported.CODE.equals(diagnostic.getCode())) {
+                        others.add(diagnostic.getLevel() + " " + diagnostic.getCode());
+                    }
+                }));
+            try {
                 if (testCase.has("module")) {
                     // A module whose beforeEvaluation merges this context over every evaluation's.
                     Map<String, Object> added = JSON.convertValue(testCase.get("module").get("context"), Map.class);
@@ -58,7 +81,6 @@ class PackageConditionsConformanceTest {
                 }
                 AtomicReference<FeaturevisorModuleApi> api = new AtomicReference<>();
                 f.addModule(new FeaturevisorModule("package").setup(api::set));
-                Object conditions = JSON.convertValue(testCase.get("conditions"), Object.class);
                 Map<String, Object> context = testCase.has("context")
                     ? JSON.convertValue(testCase.get("context"), Map.class)
                     : Map.of();
@@ -74,10 +96,12 @@ class PackageConditionsConformanceTest {
                     boolean matched = api.get().evaluate(
                         new PackageEvaluationRequest("schema", "subject").context(context),
                         scope -> scope.matchConditions(conditions, readers));
-                    assertEquals(expected, matched, testCase.get("name").asText());
+                    assertEquals(expected, matched, name + ", attempt " + attempt);
                 }
-            }));
-        }
-        return tests.stream();
+                assertEquals(List.of(), others, name + ", other warnings and errors");
+            } finally {
+                f.close();
+            }
+        });
     }
 }
