@@ -212,27 +212,41 @@ class InstanceEvaluationDataProvider {
      * Keeps what checking a package's conditions found, null for nothing. Past
      * {@link #PACKAGE_CHECKS_KEPT} conditions, as a package that makes them up at run time
      * reaches, the cache starts over, which only costs checking them again, since what was
-     * reported is kept apart and stays reported.
+     * reported is kept apart.
      */
     void keepPackageCheck(Object conditions, String readers, String construct) {
         if (packageChecks.size() >= PACKAGE_CHECKS_KEPT) packageChecks.clear();
         packageChecks.putIfAbsent(new PackageCheck(conditions, readers), construct == null ? "" : construct);
     }
 
+    int getCachedPackageCheckCount() { return packageChecks.size(); }
+
+    /** How many reports the package report set holds before it starts over. */
+    static final int PACKAGE_REPORTS_KEPT = 1000;
+
     /**
      * What package entries have reported, by type, key, reader names and construct, for this
      * datafile. The conditions themselves are never kept, so text a package builds at run time
-     * cannot grow it with every call.
+     * cannot grow it with every call, and entries a package names at run time cannot grow it
+     * past {@link #PACKAGE_REPORTS_KEPT}.
      */
     private final java.util.Set<List<String>> packageReports = ConcurrentHashMap.newKeySet();
+
+    int getCachedPackageReportCount() { return packageReports.size(); }
 
     /**
      * Whether a package's entry reports a construct this SDK does not know now: the first time
      * for each entry, set of readers and construct, so two entries with the same conditions both
-     * say they are affected, and one entry says each construct once.
+     * say they are affected, and one entry says each construct once. Past
+     * {@link #PACKAGE_REPORTS_KEPT} reports the set starts over, as JavaScript's caches do, so a
+     * construct never reported before still reports, and one reported before reports again at
+     * most once each time the set starts over, never on every call.
      */
     boolean firstPackageReport(String type, String key, String readers, String construct) {
-        return packageReports.add(java.util.Arrays.asList(type, key, readers, construct));
+        List<String> report = java.util.Arrays.asList(type, key, readers, construct);
+        if (packageReports.contains(report)) return false;
+        if (packageReports.size() >= PACKAGE_REPORTS_KEPT) packageReports.clear();
+        return packageReports.add(report);
     }
 
     public DatafileContent getDatafile() {

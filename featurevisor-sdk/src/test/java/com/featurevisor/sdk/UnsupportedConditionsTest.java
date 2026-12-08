@@ -210,6 +210,49 @@ class UnsupportedConditionsTest {
     }
 
     @Test
+    void packageMemoriesStartOverAtTheirBound() throws Exception {
+        List<FeaturevisorDiagnostic> diagnostics = new ArrayList<>();
+        Featurevisor f = create(datafile(Map.of(), Map.of(), Map.of()), diagnostics);
+        AtomicReference<FeaturevisorModuleApi> api = new AtomicReference<>();
+        f.addModule(new FeaturevisorModule("@featurevisor/schemas").setup(api::set));
+        try {
+            InstanceEvaluationDataProvider data = provider(f);
+            int kept = InstanceEvaluationDataProvider.PACKAGE_REPORTS_KEPT;
+            Object unknown = ordered("session", "pages", "operator", "greaterThan", "value", 3);
+            // Entries named at run time fill the reports, each reporting once.
+            for (int index = 0; index < kept; index++) {
+                assertFalse(api.get().matchConditions(unknown, Map.of(), new MatchConditionsOptions().type("schema").key("k" + index)));
+            }
+            assertEquals(kept, diagnostics.size());
+            assertEquals(kept, data.getCachedPackageReportCount());
+            // A full memory does not report what it holds again.
+            assertFalse(api.get().matchConditions(unknown, Map.of(), new MatchConditionsOptions().type("schema").key("k0")));
+            assertEquals(kept, diagnostics.size());
+            // An entry not seen before still reports, and the memory starts over to hold it.
+            assertFalse(api.get().matchConditions(unknown, Map.of(), new MatchConditionsOptions().type("schema").key("new")));
+            assertEquals(kept + 1, diagnostics.size());
+            assertEquals(1, data.getCachedPackageReportCount());
+            // One reported before reports again once in the new cycle, never on every call.
+            for (int call = 0; call < 3; call++) {
+                assertFalse(api.get().matchConditions(unknown, Map.of(), new MatchConditionsOptions().type("schema").key("k0")));
+            }
+            assertEquals(kept + 2, diagnostics.size());
+
+            // Conditions objects built at run time never grow the check cache past its bound,
+            // and each object with a construct this SDK does not know is still answered so.
+            for (int index = 0; index <= InstanceEvaluationDataProvider.PACKAGE_CHECKS_KEPT * 2; index++) {
+                Object made = ordered("session", "pages", "operator", "greaterThan", "value", index);
+                assertFalse(api.get().matchConditions(made, Map.of(), new MatchConditionsOptions().type("schema").key("k0")));
+                assertTrue(data.getCachedPackageCheckCount() <= InstanceEvaluationDataProvider.PACKAGE_CHECKS_KEPT);
+                assertTrue(data.getCachedPackageReportCount() <= kept);
+            }
+            assertEquals(kept + 2, diagnostics.size());
+        } finally {
+            f.close();
+        }
+    }
+
+    @Test
     void anEntryReportsEachConstructItDoesNotKnowOnce() throws Exception {
         List<FeaturevisorDiagnostic> diagnostics = new ArrayList<>();
         Featurevisor f = create(datafile(Map.of(), Map.of(), Map.of()), diagnostics);
