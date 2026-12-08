@@ -71,6 +71,37 @@ class ValueFromTest {
     }
 
     @Test
+    void aSegmentKeepsWhetherItsConditionsReadAttributesAlone() throws Exception {
+        Map<String, Object> dutch = Map.of("attribute", "country", "operator", "equals", "value", "nl");
+        Map<String, Object> segments = Map.of(
+            "grouped", Map.of("conditions", List.of(Map.of("or", List.of(dutch,
+                Map.of("not", List.of(Map.of("attribute", "device", "operator", "equals", "value", "desktop"))))))),
+            "twoAttributes", Map.of("conditions", List.of(leaf("shippingCountry", "equals", Map.of("attribute", "billingCountry")))),
+            "readsVariable", Map.of("conditions", List.of(leaf("cartTotal", "greaterThanOrEquals", Map.of("variable", "threshold")))),
+            "variable", Map.of("conditions", List.of(Map.of("variable", "threshold", "operator", "equals", "value", 3000))),
+            "feature", Map.of("conditions", List.of(dutch, Map.of("feature", "subject"))));
+        Map<String, Object> variables = Map.of("threshold", Map.of("type", "integer", "defaultValue", 3000));
+        Map<String, Object> features = Map.of("subject", flag("readsVariable"));
+        List<FeaturevisorDiagnostic> diagnostics = new ArrayList<>();
+        Featurevisor f = create(datafile(segments, features, variables), diagnostics);
+        try {
+            assertTrue(f.getSegment("grouped").isAttributeOnly());
+            assertTrue(f.getSegment("twoAttributes").isAttributeOnly());
+            assertFalse(f.getSegment("readsVariable").isAttributeOnly());
+            assertFalse(f.getSegment("variable").isAttributeOnly());
+            assertFalse(f.getSegment("feature").isAttributeOnly());
+            // Kept beside the segment, never written with it.
+            assertFalse(JSON.writeValueAsString(f.getSegment("grouped")).contains("attributeOnly"));
+            // A segment that reads a variable still reads it, through the dependency session.
+            assertTrue(f.isEnabled("subject", Map.of("userId", "user-1", "cartTotal", 3000)));
+            assertFalse(f.isEnabled("subject", Map.of("userId", "user-1", "cartTotal", 2999)));
+            assertEquals(List.of(), diagnostics);
+        } finally {
+            f.close();
+        }
+    }
+
+    @Test
     void aVariableComparedWithALiteralKeepsComparingNoValueAsNull() throws Exception {
         Map<String, Object> closed = Map.of("bucketBy", "userId",
             "variablesSchema", Map.of(

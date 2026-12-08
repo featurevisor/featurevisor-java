@@ -1,5 +1,6 @@
 package com.featurevisor.sdk;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.featurevisor.sdk.GroupSegment;
 import java.util.List;
@@ -16,6 +17,13 @@ public class Segment {
 
     @JsonProperty("description")
     private String description;
+
+    /**
+     * Whether the conditions read attributes alone, so a reference answers them from the context
+     * with no dependency session. Worked out once, when the segment is normalized.
+     */
+    @JsonIgnore
+    private boolean attributeOnly;
 
     // Constructors
     public Segment() {}
@@ -55,6 +63,14 @@ public class Segment {
 
     public void setDescription(String description) {
         this.description = description;
+    }
+
+    boolean isAttributeOnly() {
+        return attributeOnly;
+    }
+
+    void setAttributeOnly(boolean attributeOnly) {
+        this.attributeOnly = attributeOnly;
     }
 
 

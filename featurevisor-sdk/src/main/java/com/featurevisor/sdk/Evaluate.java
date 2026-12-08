@@ -250,7 +250,8 @@ final class Evaluate {
         catch (InvalidSelector error) { return false; }
     }
 
-    private static boolean attributeOnly(Object expression) {
+    /** Whether conditions read attributes alone, which the context answers with no dependency session. */
+    static boolean attributeOnly(Object expression) {
         if (expression == Normalize.INVALID) return false;
         if (expression instanceof Condition) return true;
         if (expression instanceof List) {
@@ -286,7 +287,7 @@ final class Evaluate {
             Segment segment = options.getCurrentDatafile().getSegment(key);
             if (segment == null) return false;
             if (segment.getConditions() == Normalize.INVALID) throw new InvalidSelector();
-            if (attributeOnly(segment.getConditions())) return condition(segment.getConditions(), options);
+            if (segment.isAttributeOnly()) return condition(segment.getConditions(), options);
             return options.getSession().segment(key, () -> condition(segment.getConditions(), options));
         }
         if (expression instanceof List) {

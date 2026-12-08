@@ -200,6 +200,7 @@ final class Normalize {
         Segment value = copy(source);
         Object conditions = n.parse(source.getConditions());
         value.setConditions(legacy ? old(conditions, false) : conditions);
+        value.setAttributeOnly(Evaluate.attributeOnly(value.getConditions()));
         return new Result<>(value, n.errors());
     }
 
