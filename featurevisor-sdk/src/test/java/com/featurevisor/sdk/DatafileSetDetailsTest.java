@@ -132,4 +132,38 @@ class DatafileSetDetailsTest {
         assertEquals(1, info.size());
         assertFalse(keepsIndex(f));
     }
+
+    @Test
+    void aFeatureReadingAVariableOnTheOtherSideOfAComparisonChangesWithIt() throws Exception {
+        String first = "{\"schemaVersion\":\"4\",\"revision\":\"1\",\"segments\":{},\"features\":{"
+            + "\"banner\":{\"hash\":\"b1\",\"bucketBy\":\"userId\",\"traffic\":[{\"key\":\"free\",\"conditions\":"
+            + "[{\"attribute\":\"cartTotal\",\"operator\":\"greaterThanOrEquals\",\"valueFrom\":{\"variable\":\"threshold\"}}],"
+            + "\"percentage\":100000}]},"
+            + "\"express\":{\"hash\":\"e1\",\"bucketBy\":\"userId\",\"traffic\":[{\"key\":\"all\",\"conditions\":"
+            + "[{\"attribute\":\"cartTotal\",\"operator\":\"greaterThanOrEquals\",\"valueFrom\":{\"feature\":\"shipping\",\"variable\":\"minimum\"}}],"
+            + "\"percentage\":100000}]},"
+            + "\"shipping\":{\"hash\":\"s1\",\"bucketBy\":\"userId\",\"variablesSchema\":{\"minimum\":{\"type\":\"integer\",\"defaultValue\":2500}},"
+            + "\"traffic\":[{\"key\":\"all\",\"conditions\":\"*\",\"percentage\":100000}]},"
+            + "\"simple\":{\"hash\":\"simple-1\",\"bucketBy\":\"userId\",\"traffic\":[{\"key\":\"all\",\"conditions\":\"*\",\"percentage\":100000}]}},"
+            + "\"variables\":{\"threshold\":{\"hash\":\"t1\",\"type\":\"integer\",\"defaultValue\":5000}}}";
+        Featurevisor f = create(first, FeaturevisorLogLevel.FATAL, null);
+        List<FeaturevisorEventDetails> events = new ArrayList<>();
+        f.on(FeaturevisorEventName.DATAFILE_SET, events::add);
+        Map<String, Object> context = Map.of("userId", "user-1", "cartTotal", 4000);
+        assertFalse(f.isEnabled("banner", context));
+
+        // A partial update of the variable alone: the feature reading it through valueFrom changes too.
+        f.setDatafile("{\"schemaVersion\":\"4\",\"revision\":\"2\",\"segments\":{},\"features\":{},"
+            + "\"variables\":{\"threshold\":{\"hash\":\"t2\",\"type\":\"integer\",\"defaultValue\":3000}}}");
+        assertTrue(f.isEnabled("banner", context));
+        assertEquals(List.of("banner"), sorted(events.get(0), "features"));
+        assertEquals(List.of("threshold"), sorted(events.get(0), "variables"));
+
+        // And a feature whose variable is read on the other side.
+        f.setDatafile("{\"schemaVersion\":\"4\",\"revision\":\"3\",\"segments\":{},\"features\":{"
+            + "\"shipping\":{\"hash\":\"s2\",\"bucketBy\":\"userId\",\"variablesSchema\":{\"minimum\":{\"type\":\"integer\",\"defaultValue\":5000}},"
+            + "\"traffic\":[{\"key\":\"all\",\"conditions\":\"*\",\"percentage\":100000}]}}}");
+        assertEquals(List.of("express", "shipping"), sorted(events.get(1), "features"));
+        f.close();
+    }
 }
