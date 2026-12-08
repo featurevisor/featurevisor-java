@@ -92,6 +92,23 @@ final class NativeV4SegmentsTest {
         assertTrue(report.toString().contains("selected datafile"));
     }
 
+    @Test void readsThroughValueFromNeedTheirFeatureOrVariableInTheSelectedDatafile(@TempDir Path project) throws Exception {
+        // Two attributes need nothing from the datafile, a feature's variable on the other side does.
+        JsonNode report = run(project, "{\"environments\":false}", DATAFILE, """
+            [{"segment":"abroad","_segments":{"abroad":{"conditions":{"attribute":"shipping","operator":"notEquals",
+               "valueFrom":{"attribute":"billing"}}}},
+              "assertions":[{"context":{"shipping":"nl","billing":"de"},"expectedToMatch":true},
+                {"context":{"billing":"de"},"expectedToMatch":false}]},
+             {"segment":"express","_segments":{"express":{"conditions":{"attribute":"cartTotal","operator":"greaterThanOrEquals",
+               "valueFrom":{"feature":"shipping","variable":"minimumOrder"}}}},
+              "assertions":[{"context":{"cartTotal":3000},"expectedToMatch":true}]}]
+            """, 1);
+        assertFalse(report.path("passed").asBoolean());
+        assertEquals(2, report.path("summary").path("assertions").path("passed").asInt(), report.toString());
+        assertEquals(1, report.path("summary").path("assertions").path("failed").asInt(), report.toString());
+        assertTrue(report.toString().contains("feature \\\"shipping\\\" is absent from the selected datafile"), report.toString());
+    }
+
     @Test void preflightVisitsSkippedTransitiveBranchesBeforeAnyOwnerGetter(@TempDir Path project) throws Exception {
         JsonNode report = run(project, "{\"environments\":false}", DATAFILE, """
             [{"feature":"gate","_segments":{"outer":{"conditions":{"or":["*","inner"]}},

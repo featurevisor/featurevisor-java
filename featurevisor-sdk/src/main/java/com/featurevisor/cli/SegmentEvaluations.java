@@ -116,12 +116,22 @@ final class SegmentEvaluations {
         } else if (value instanceof List) for (Object child : (List<?>) value) visit(child, pending, legacy);
         else if (value instanceof Map) {
             Map<?, ?> map = (Map<?, ?>) value;
-            if (map.get("variable") instanceof String || map.get("feature") instanceof String) {
-                Map<String, Object> reference = new LinkedHashMap<>();
-                if (map.get("variable") instanceof String) reference.put("variable", map.get("variable"));
-                if (map.get("feature") instanceof String) reference.put("feature", map.get("feature"));
-                pending.add(reference);
-            } else if (!map.containsKey("attribute")) for (String group : List.of("and", "or", "not")) visit(map.get(group), pending, legacy);
+            if (!read(map, pending) && !map.containsKey("attribute")) {
+                for (String group : List.of("and", "or", "not")) visit(map.get(group), pending, legacy);
+            }
+            // A comparison's other side can read a variable or a feature's variable too.
+            Object from = map.get("valueFrom");
+            if (from instanceof Map && !(((Map<?, ?>) from).get("attribute") instanceof String)) read((Map<?, ?>) from, pending);
         }
+    }
+
+    /** Adds the variable or feature one side of a comparison reads, and says whether it read one. */
+    private static boolean read(Map<?, ?> side, List<Map<String, Object>> pending) {
+        if (!(side.get("variable") instanceof String) && !(side.get("feature") instanceof String)) return false;
+        Map<String, Object> reference = new LinkedHashMap<>();
+        if (side.get("variable") instanceof String) reference.put("variable", side.get("variable"));
+        if (side.get("feature") instanceof String) reference.put("feature", side.get("feature"));
+        pending.add(reference);
+        return true;
     }
 }
