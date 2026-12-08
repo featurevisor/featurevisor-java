@@ -330,9 +330,8 @@ final class Evaluate {
         // A leaf only a package knows, such as `input`, is read through the package's reader.
         Map<String, ConditionReader> readers = options.getReaders();
         if (readers != null && !readers.isEmpty()) {
-            for (Object name : value.keySet()) {
-                if (readers.containsKey(name)) return readerCondition(value, readers, (String) name, options);
-            }
+            String kind = readerKey(value, readers);
+            if (kind != null) return readerCondition(value, readers, kind, options);
         }
         for (String group : List.of("and", "or", "not")) {
             if (!value.containsKey(group)) continue;
@@ -378,15 +377,24 @@ final class Evaluate {
         if (attribute instanceof String) return Conditions.readAttribute(options.getContext(), (String) attribute);
         Map<String, ConditionReader> readers = options.getReaders();
         if (readers != null && !readers.isEmpty()) {
-            for (Object name : source.keySet()) {
-                if (name instanceof String && readers.containsKey(name)) {
-                    return readers.get(name).read(String.valueOf(source.get(name)));
-                }
-            }
+            String name = readerKey(source, readers);
+            if (name != null) return readers.get(name).read(String.valueOf(source.get(name)));
         }
         if (!(source.get("variable") instanceof String)) return ConditionReader.ABSENT;
         Object value = readVariable(source, options);
         return source.containsKey("path") ? atPath(value, source.get("path")) : value;
+    }
+
+    /**
+     * The first of a package's readers whose key a leaf or a source has, or null. The unknown
+     * check leaves one reader's key per leaf, so walking the readers, of which there are few,
+     * finds it without walking every key of the leaf.
+     */
+    private static String readerKey(Map<?, ?> map, Map<String, ConditionReader> readers) {
+        for (String name : readers.keySet()) {
+            if (name != null && map.containsKey(name)) return name;
+        }
+        return null;
     }
 
     /** A leaf a package's reader answers, compared with a value or what its {@code valueFrom} reads. */
@@ -404,12 +412,7 @@ final class Evaluate {
                 leaf.containsKey("value"), regexFlags, getRegex);
         }
         Object from = leaf.get("valueFrom");
-        String other = null;
-        if (from instanceof Map) {
-            for (Object name : ((Map<?, ?>) from).keySet()) {
-                if (name instanceof String && readers.containsKey(name)) { other = (String) name; break; }
-            }
-        }
+        String other = from instanceof Map ? readerKey((Map<?, ?>) from, readers) : null;
         // An attribute, a variable or a feature's variable is read as any comparison reads them,
         // with the safe rule for a missing side.
         if (other == null) {
