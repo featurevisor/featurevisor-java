@@ -359,6 +359,14 @@ class InstanceEvaluationDataProvider {
         return feature.getVariations() != null && !feature.getVariations().isEmpty();
     }
 
+    /**
+     * {@link #getRegex} as the comparisons take it, made once for the datafile rather than as a
+     * new lambda for every comparison.
+     */
+    private final Conditions.GetRegex regexes = this::getRegex;
+
+    Conditions.GetRegex regexes() { return regexes; }
+
     public Pattern getRegex(String regexString, String regexFlags) {
         String flags = regexFlags != null ? regexFlags : "";
         String cacheKey = regexString + "-" + flags;
@@ -399,7 +407,7 @@ class InstanceEvaluationDataProvider {
             return false;
         }
 
-        Conditions.GetRegex getRegex = (regexString, regexFlags) -> this.getRegex(regexString, regexFlags);
+        Conditions.GetRegex getRegex = regexes;
 
         // Handle Condition object
         if (conditions instanceof Condition) {

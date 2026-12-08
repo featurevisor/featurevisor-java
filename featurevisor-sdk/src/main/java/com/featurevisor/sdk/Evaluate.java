@@ -406,7 +406,7 @@ final class Evaluate {
         Object read = readers.get(kind).read(String.valueOf(leaf.get(kind)));
         boolean present = read != ConditionReader.ABSENT;
         String regexFlags = leaf.get("regexFlags") instanceof String ? (String) leaf.get("regexFlags") : "";
-        Conditions.GetRegex getRegex = (pattern, flags) -> options.getInstanceEvaluationDataProvider().getRegex(pattern, flags);
+        Conditions.GetRegex getRegex = options.getInstanceEvaluationDataProvider().regexes();
         // `value` is always a value. `valueFrom` reads the other side, such as another input.
         if (!leaf.containsKey("valueFrom")) {
             return Conditions.valueIsMatched(present ? read : null, present, operator, leaf.get("value"),
@@ -447,7 +447,7 @@ final class Evaluate {
         String regexFlags = map.get("regexFlags") instanceof String ? (String) map.get("regexFlags") : "";
         boolean present = value != ConditionReader.ABSENT;
         return Conditions.valueIsMatched(present ? value : null, present, operator, map.get("value"), regexFlags,
-            (pattern, flags) -> options.getInstanceEvaluationDataProvider().getRegex(pattern, flags));
+            options.getInstanceEvaluationDataProvider().regexes());
     }
 
     /**
