@@ -2,6 +2,7 @@ package com.featurevisor.sdk;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
@@ -43,16 +44,39 @@ final class Normalize {
         return errors;
     }
 
+    /** A class's constructor and its own instance fields, as {@link #copy} reads and writes them. */
+    private static final class Shape {
+        final Constructor<?> constructor;
+        final Field[] fields;
+        Shape(Constructor<?> constructor, Field[] fields) { this.constructor = constructor; this.fields = fields; }
+    }
+
+    /**
+     * Each class's shape, looked up once. Looking up and opening its fields on every copy took a
+     * fifth of a definition's first read, since each lookup copies every field.
+     */
+    private static final ClassValue<Shape> SHAPES = new ClassValue<>() {
+        @Override
+        protected Shape computeValue(Class<?> type) {
+            List<Field> fields = new ArrayList<>();
+            for (Field field : type.getDeclaredFields()) {
+                if (Modifier.isStatic(field.getModifiers())) continue;
+                field.setAccessible(true);
+                fields.add(field);
+            }
+            // A class that cannot be copied is not kept, so each copy fails as it always has.
+            try { return new Shape(type.getDeclaredConstructor(), fields.toArray(new Field[0])); }
+            catch (NoSuchMethodException error) { throw new IllegalArgumentException(error); }
+        }
+    };
+
     @SuppressWarnings("unchecked")
     static <T> T copy(T source) {
         if (source == null) return null;
+        Shape shape = SHAPES.get(source.getClass());
         try {
-            T result = (T) source.getClass().getDeclaredConstructor().newInstance();
-            for (Field field : source.getClass().getDeclaredFields()) {
-                if (Modifier.isStatic(field.getModifiers())) continue;
-                field.setAccessible(true);
-                field.set(result, field.get(source));
-            }
+            T result = (T) shape.constructor.newInstance();
+            for (Field field : shape.fields) field.set(result, field.get(source));
             return result;
         } catch (ReflectiveOperationException error) { throw new IllegalArgumentException(error); }
     }
