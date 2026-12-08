@@ -193,4 +193,37 @@ class ValueFromTest {
             Map.of("attribute", "cartTotal", "operator", "notEquals", "valueFrom", "threshold"),
             Map.of("cartTotal", 10)));
     }
+
+    @Test
+    void aChildsMergedContextFeedsEitherSideOfAComparison() throws Exception {
+        Map<String, Object> threshold = Map.of("type", "integer", "defaultValue", 5000,
+            "overrides", List.of(Map.of("key", "nl", "value", 4000,
+                "conditions", Map.of("attribute", "country", "operator", "equals", "value", "nl"))));
+        Map<String, Object> features = Map.of(
+            "abroad", flag(leaf("shippingCountry", "notEquals", Map.of("attribute", "billingCountry"))),
+            "freeShipping", flag(leaf("cartTotal", "greaterThanOrEquals", Map.of("variable", "threshold"))),
+            "underThreshold", flag(Map.of("variable", "threshold", "operator", "lessThanOrEquals",
+                "valueFrom", Map.of("attribute", "cartTotal"))));
+        List<FeaturevisorDiagnostic> diagnostics = new ArrayList<>();
+        Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
+            .datafileString(datafile(Map.of(), features, Map.of("threshold", threshold)))
+            .context(Map.of("userId", "user-1", "billingCountry", "nl", "country", "nl"))
+            .logLevel(FeaturevisorLogLevel.WARN)
+            .onDiagnostic(diagnostics::add));
+        try {
+            // The parent's context gives one side, the child's the other.
+            ChildInstance child = f.spawn(Map.of("shippingCountry", "de", "cartTotal", 4500));
+            assertTrue(child.isEnabled("abroad"));
+            assertFalse(child.isEnabled("abroad", Map.of("shippingCountry", "nl")));
+            assertFalse(f.isEnabled("abroad"));
+            // The variable is evaluated with the child's merged context too, so the Dutch override applies.
+            assertTrue(child.isEnabled("freeShipping"));
+            assertTrue(child.isEnabled("underThreshold"));
+            assertFalse(child.isEnabled("freeShipping", Map.of("country", "de")));
+            assertFalse(child.isEnabled("underThreshold", Map.of("country", "de")));
+            assertEquals(List.of(), codes(diagnostics));
+        } finally {
+            f.close();
+        }
+    }
 }

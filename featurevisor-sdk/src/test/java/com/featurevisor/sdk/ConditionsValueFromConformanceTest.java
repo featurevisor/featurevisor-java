@@ -21,7 +21,8 @@ import org.junit.jupiter.api.TestFactory;
  * {@code valueFrom}, and conditions this SDK does not know failing closed. Each case evaluates
  * the flag or global variable {@code subject} twice, then compares the
  * {@code condition_unsupported} diagnostics by code, level and the details the case lists, so a
- * definition reports once however often it is read.
+ * definition reports once however often it is read. Any other warning or error fails the case,
+ * since it would have failed for another reason, except an error in a case that expects one.
  */
 class ConditionsValueFromConformanceTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -54,11 +55,17 @@ class ConditionsValueFromConformanceTest {
             String name = testCase.get("name").asText();
             tests.add(DynamicTest.dynamicTest(name, () -> {
                 List<FeaturevisorDiagnostic> diagnostics = new ArrayList<>();
+                List<String> others = new ArrayList<>();
+                boolean expectsError = "error".equals(testCase.get("expected").path("reason").asText(null));
                 Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
                     .datafileString(JSON.writeValueAsString(testCase.get("datafile")))
                     .logLevel(FeaturevisorLogLevel.WARN)
                     .onDiagnostic(diagnostic -> {
                         if (Supported.CODE.equals(diagnostic.getCode())) diagnostics.add(diagnostic);
+                        // Anything else failed the case for another reason, unless it expects an error.
+                        else if (!(expectsError && diagnostic.getLevel() == FeaturevisorLogLevel.ERROR)) {
+                            others.add(diagnostic.getLevel() + " " + diagnostic.getCode());
+                        }
                     }));
                 try {
                     Map<String, Object> context = JSON.convertValue(testCase.get("context"), Map.class);
@@ -84,6 +91,7 @@ class ConditionsValueFromConformanceTest {
                         actual.add(entry);
                     }
                     assertEquals(JSON.convertValue(wanted, List.class), actual, name + ", diagnostics");
+                    assertEquals(List.of(), others, name + ", other warnings and errors");
                 } finally {
                     f.close();
                 }
