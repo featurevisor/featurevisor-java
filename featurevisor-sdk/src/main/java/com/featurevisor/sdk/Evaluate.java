@@ -259,9 +259,11 @@ final class Evaluate {
         }
         if (!(expression instanceof Map)) return false;
         Map<?, ?> value = (Map<?, ?>) expression;
-        if (value.containsKey("variable") || value.containsKey("feature")) return false;
-        // A comparison whose other side reads a variable, a feature or a package's reader needs the session.
+        // Attributes first, as most comparisons read them. Conditions reach here checked, so no
+        // other kind sits beside an attribute. One whose other side reads a variable, a feature or
+        // a package's reader needs the session.
         if (value.containsKey("attribute")) return !value.containsKey("valueFrom") || readsAttribute(value.get("valueFrom"));
+        if (value.containsKey("variable") || value.containsKey("feature")) return false;
         for (String group : List.of("and", "or", "not")) {
             if (value.containsKey(group)) return value.get(group) instanceof List && attributeOnly(value.get(group));
         }
@@ -295,6 +297,17 @@ final class Evaluate {
         }
         if (!(expression instanceof Map)) return false;
         Map<?, ?> value = (Map<?, ?>) expression;
+        // Attributes first, as most comparisons read them, and those on both sides are answered
+        // from the context with no dependency session. Conditions reach here checked, so no other
+        // kind sits beside an attribute.
+        if (value.containsKey("attribute")) {
+            if (!value.containsKey("valueFrom") || readsAttribute(value.get("valueFrom"))) {
+                return options.getInstanceEvaluationDataProvider().allConditionsAreMatched(expression, options.getContext());
+            }
+            try { return readsAreMatched(value, options); }
+            catch (EvaluationSession.Cycle | EvaluationSession.RequirementFailure error) { throw error; }
+            catch (RuntimeException error) { throw new EvaluationSession.RequirementFailure(error); }
+        }
         if (value.containsKey("variable")) {
             try { return value.containsKey("valueFrom") ? readsAreMatched(value, options) : variableCondition(value, options); }
             catch (EvaluationSession.Cycle | EvaluationSession.RequirementFailure error) { throw error; }
@@ -309,15 +322,6 @@ final class Evaluate {
             if (Boolean.TRUE.equals(readDependency(clean.type(Evaluation.TYPE_FLAG))) != enabled) return false;
             return !value.containsKey("variation")
                 || java.util.Objects.equals(value.get("variation"), readDependency(clean.copy().type(Evaluation.TYPE_VARIATION)));
-        }
-        if (value.containsKey("attribute")) {
-            // Attributes on both sides are answered from the context, with no dependency session.
-            if (!value.containsKey("valueFrom") || readsAttribute(value.get("valueFrom"))) {
-                return options.getInstanceEvaluationDataProvider().allConditionsAreMatched(expression, options.getContext());
-            }
-            try { return readsAreMatched(value, options); }
-            catch (EvaluationSession.Cycle | EvaluationSession.RequirementFailure error) { throw error; }
-            catch (RuntimeException error) { throw new EvaluationSession.RequirementFailure(error); }
         }
         // A leaf only a package knows, such as `input`, is read through the package's reader.
         Map<String, ConditionReader> readers = options.getReaders();
