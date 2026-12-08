@@ -390,8 +390,8 @@ public class Featurevisor {
      * Whether a package's conditions hold a construct neither this SDK nor the package's readers
      * know, so they do not match. Each conditions object is checked once per datafile and set of
      * reader names, since a leaf only a reader answers is unknown without it. Each entry, by the
-     * package's type and key, reports once per datafile, so two entries with the same conditions
-     * both say they are affected.
+     * package's type and key, reports a construct once per datafile and set of reader names, so
+     * two entries with the same conditions both say they are affected.
      */
     private boolean packageConditionsUnsupported(Object conditions, EvaluateOptions dependencies, String type, String key) {
         if (!(conditions instanceof Map) && !(conditions instanceof List)) return false;
@@ -406,7 +406,7 @@ public class Featurevisor {
         } else if (construct.isEmpty()) {
             return false;
         }
-        if (data.firstPackageReport(type, key)) {
+        if (data.firstPackageReport(type, key, names, construct)) {
             reportDiagnostic(new FeaturevisorDiagnostic()
                 .level(FeaturevisorLogLevel.WARN)
                 .code(Supported.CODE)

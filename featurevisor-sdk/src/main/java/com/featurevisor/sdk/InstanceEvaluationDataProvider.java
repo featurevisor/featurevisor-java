@@ -94,6 +94,8 @@ class InstanceEvaluationDataProvider {
 
     synchronized int getCachedDependencyIndexCount() { return dependencyIndex == null ? 0 : 1; }
 
+    int getCachedParsedTextCount() { return parsedExpressionCache.size(); }
+
     // Cache for regex patterns to avoid creating new objects for the same regex
     private Map<String, Pattern> regexCache;
     private Map<String, Object> parsedExpressionCache;
@@ -164,7 +166,7 @@ class InstanceEvaluationDataProvider {
         @Override public int hashCode() { return 31 * System.identityHashCode(conditions) + readers.hashCode(); }
     }
 
-    /** How many known conditions the package check cache holds before it lets them go. */
+    /** How many conditions the package check cache holds before it starts over. */
     static final int PACKAGE_CHECKS_KEPT = 1000;
 
     /**
@@ -172,8 +174,6 @@ class InstanceEvaluationDataProvider {
      * datafile. A new datafile starts empty, so its conditions are checked and reported again.
      */
     private final Map<PackageCheck, String> packageChecks = new ConcurrentHashMap<>();
-    /** How many entries of {@link #packageChecks} found nothing, the ones that may be let go. */
-    private final java.util.concurrent.atomic.AtomicInteger knownPackageChecks = new java.util.concurrent.atomic.AtomicInteger();
 
     /**
      * The names of a package's readers as one key, whatever order they were given in. A single
@@ -196,34 +196,30 @@ class InstanceEvaluationDataProvider {
     }
 
     /**
-     * Keeps what checking a package's conditions found, null for nothing. Known conditions a
-     * package makes up at run time are let go past {@link #PACKAGE_CHECKS_KEPT}, so they cannot
-     * grow the cache without bound, while those holding an unknown construct stay, so they are
-     * not checked again.
+     * Keeps what checking a package's conditions found, null for nothing. Past
+     * {@link #PACKAGE_CHECKS_KEPT} conditions, as a package that makes them up at run time
+     * reaches, the cache starts over, which only costs checking them again, since what was
+     * reported is kept apart and stays reported.
      */
     void keepPackageCheck(Object conditions, String readers, String construct) {
-        if (construct == null && knownPackageChecks.get() >= PACKAGE_CHECKS_KEPT) {
-            knownPackageChecks.set(0);
-            packageChecks.values().removeIf(String::isEmpty);
-        }
-        boolean first = packageChecks.putIfAbsent(new PackageCheck(conditions, readers), construct == null ? "" : construct) == null;
-        if (first && construct == null) knownPackageChecks.incrementAndGet();
+        if (packageChecks.size() >= PACKAGE_CHECKS_KEPT) packageChecks.clear();
+        packageChecks.putIfAbsent(new PackageCheck(conditions, readers), construct == null ? "" : construct);
     }
 
     /**
-     * The package entries, by type and key, that have reported conditions this SDK does not
-     * know, for this datafile. Only entries count, never the conditions themselves, so text a
-     * package builds at run time cannot grow it.
+     * What package entries have reported, by type, key, reader names and construct, for this
+     * datafile. The conditions themselves are never kept, so text a package builds at run time
+     * cannot grow it with every call.
      */
     private final java.util.Set<List<String>> packageReports = ConcurrentHashMap.newKeySet();
 
     /**
-     * Whether a package's entry reports its unknown conditions now: the first time for each
-     * entry, so two entries with the same conditions both say they are affected, and one entry
-     * says it once.
+     * Whether a package's entry reports a construct this SDK does not know now: the first time
+     * for each entry, set of readers and construct, so two entries with the same conditions both
+     * say they are affected, and one entry says each construct once.
      */
-    boolean firstPackageReport(String type, String key) {
-        return packageReports.add(java.util.Arrays.asList(type, key));
+    boolean firstPackageReport(String type, String key, String readers, String construct) {
+        return packageReports.add(java.util.Arrays.asList(type, key, readers, construct));
     }
 
     public DatafileContent getDatafile() {
@@ -621,11 +617,21 @@ class InstanceEvaluationDataProvider {
         }
 
         Object parsed = parseConditionsUncached(conditionsStr);
-        if (parsed != null && parsed != conditions) {
-            Object existing = parsedExpressionCache.putIfAbsent(conditionsStr, parsed);
-            return existing != null ? existing : parsed;
-        }
-        return parsed;
+        return parsed != null && parsed != conditions ? keepParsed(conditionsStr, parsed) : parsed;
+    }
+
+    /** How many texts the parse cache holds before it starts over, as JavaScript's does. */
+    static final int PARSED_TEXTS_KEPT = 1000;
+
+    /**
+     * Keeps a parse of conditions or segments text. Past {@link #PARSED_TEXTS_KEPT} texts, as a
+     * package building conditions at run time reaches, the cache starts over, so it cannot grow
+     * without bound.
+     */
+    private Object keepParsed(String text, Object parsed) {
+        if (parsedExpressionCache.size() >= PARSED_TEXTS_KEPT) parsedExpressionCache.clear();
+        Object existing = parsedExpressionCache.putIfAbsent(text, parsed);
+        return existing != null ? existing : parsed;
     }
 
     private Object parseConditionsUncached(String conditions) {
@@ -654,8 +660,7 @@ class InstanceEvaluationDataProvider {
                     if (parsed == null) {
                         return null;
                     }
-                    Object existing = parsedExpressionCache.putIfAbsent(segmentsStr, parsed);
-                    return existing != null ? existing : parsed;
+                    return keepParsed(segmentsStr, parsed);
                 } catch (Exception e) {
                     throw new IllegalArgumentException("Error parsing segments", e);
                 }

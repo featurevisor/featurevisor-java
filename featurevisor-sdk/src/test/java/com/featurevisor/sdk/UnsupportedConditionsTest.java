@@ -176,11 +176,15 @@ class UnsupportedConditionsTest {
             assertEquals("schema", diagnostics.get(0).getDetails().get("entityType"));
             assertFalse(diagnostics.get(0).getDetails().containsKey("entityKey"));
 
-            // More known conditions than the cache keeps let known ones go, never a found construct.
+            // More conditions than the caches keep start them over, and a construct reported
+            // before is not reported again.
             for (int index = 0; index <= InstanceEvaluationDataProvider.PACKAGE_CHECKS_KEPT * 2; index++) {
                 Object known = Map.of("attribute", "country", "operator", "equals", "value", "nl" + index);
                 assertFalse(api.get().matchConditions(known, Map.of("country", "de"), noKey));
+                String text = "{\"attribute\":\"country\",\"operator\":\"equals\",\"value\":\"de" + index + "\"}";
+                assertFalse(api.get().matchConditions(text, Map.of("country", "nl"), noKey));
             }
+            assertTrue(provider(f).getCachedParsedTextCount() <= InstanceEvaluationDataProvider.PARSED_TEXTS_KEPT);
             assertFalse(api.get().matchConditions(unknown, Map.of(), noKey));
             assertEquals(1, diagnostics.size());
 
@@ -203,6 +207,39 @@ class UnsupportedConditionsTest {
         } finally {
             f.close();
         }
+    }
+
+    @Test
+    void anEntryReportsEachConstructItDoesNotKnowOnce() throws Exception {
+        List<FeaturevisorDiagnostic> diagnostics = new ArrayList<>();
+        Featurevisor f = create(datafile(Map.of(), Map.of(), Map.of()), diagnostics);
+        AtomicReference<FeaturevisorModuleApi> api = new AtomicReference<>();
+        f.addModule(new FeaturevisorModule("@featurevisor/schemas").setup(api::set));
+        try {
+            Map<String, ConditionReader> readers = Map.of("input", path -> "a");
+            // Two conditions of one entry, each with its own construct, and the first again.
+            List<String> texts = List.of(
+                "{\"input\":\"email\",\"operator\":\"equalsIgnoringCase\",\"value\":\"a\"}",
+                "{\"input\":\"email\",\"operator\":\"equals\",\"valueFrom\":{\"session\":\"email\"}}",
+                "[{\"input\":\"email\",\"operator\":\"equalsIgnoringCase\",\"value\":\"b\"}]");
+            for (String text : texts) {
+                boolean matched = api.get().evaluate(new PackageEvaluationRequest("schema", "signUp"),
+                    scope -> scope.matchConditions(text, readers));
+                assertFalse(matched, text);
+            }
+            List<Object> constructs = new ArrayList<>();
+            for (FeaturevisorDiagnostic diagnostic : diagnostics) constructs.add(diagnostic.getDetails().get("construct"));
+            assertEquals(List.of("operator equalsIgnoringCase", "valueFrom session"), constructs);
+        } finally {
+            f.close();
+        }
+    }
+
+    /** The instance's datafile, for what its caches hold. */
+    private static InstanceEvaluationDataProvider provider(Featurevisor f) throws Exception {
+        java.lang.reflect.Field field = Featurevisor.class.getDeclaredField("evaluationData");
+        field.setAccessible(true);
+        return (InstanceEvaluationDataProvider) field.get(f);
     }
 
     @Test
