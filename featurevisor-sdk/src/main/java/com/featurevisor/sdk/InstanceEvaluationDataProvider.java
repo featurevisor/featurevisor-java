@@ -436,9 +436,12 @@ class InstanceEvaluationDataProvider {
                     Condition condition = new Condition();
                     condition.setAttribute((String) conditionMap.get("attribute"));
 
-                    String operatorStr = (String) conditionMap.get("operator");
-                    if (operatorStr != null) {
-                        condition.setOperator(Operator.lookup(operatorStr));
+                    // An operator that is not text names no comparison, so it does not match,
+                    // as one this SDK does not know or none at all.
+                    Object operatorValue = conditionMap.get("operator");
+                    if (operatorValue != null && !(operatorValue instanceof String)) return false;
+                    if (operatorValue != null) {
+                        condition.setOperator(Operator.lookup((String) operatorValue));
                     }
 
                     condition.setValue(conditionMap.get("value"));

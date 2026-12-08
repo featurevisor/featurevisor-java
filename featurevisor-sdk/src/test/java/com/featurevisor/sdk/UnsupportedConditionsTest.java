@@ -210,6 +210,23 @@ class UnsupportedConditionsTest {
     }
 
     @Test
+    void anOperatorThatIsNotTextDoesNotMatchAndSaysNothingInObjectsBuiltInCode() throws Exception {
+        List<FeaturevisorDiagnostic> diagnostics = new ArrayList<>();
+        Featurevisor f = create(datafile(Map.of(), Map.of(), Map.of()), diagnostics);
+        AtomicReference<FeaturevisorModuleApi> api = new AtomicReference<>();
+        f.addModule(new FeaturevisorModule("@featurevisor/schemas").setup(api::set));
+        try {
+            Map<String, Object> leaf = ordered("attribute", "country", "operator", 5, "value", "nl");
+            MatchConditionsOptions options = new MatchConditionsOptions().type("schema").key("signUp");
+            assertFalse(api.get().matchConditions(leaf, Map.of("country", "nl"), options));
+            assertTrue(api.get().matchConditions(ordered("not", List.of(leaf)), Map.of("country", "nl"), options));
+            assertEquals(List.of(), codes(diagnostics));
+        } finally {
+            f.close();
+        }
+    }
+
+    @Test
     void packageMemoriesStartOverAtTheirBound() throws Exception {
         List<FeaturevisorDiagnostic> diagnostics = new ArrayList<>();
         Featurevisor f = create(datafile(Map.of(), Map.of(), Map.of()), diagnostics);

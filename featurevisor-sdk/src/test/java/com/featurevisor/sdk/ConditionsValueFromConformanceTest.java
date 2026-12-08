@@ -25,7 +25,8 @@ import org.junit.jupiter.api.TestFactory;
  * {@code condition_unsupported} diagnostics by code, level and the details the case lists, so a
  * definition reports once however often it is read. A case in the {@code update} group then
  * applies each of its updates and does the same again. Any other warning or error fails the case,
- * since it would have failed for another reason, except an error in a case that expects one.
+ * since it would have failed for another reason, except an error in a case that expects one and
+ * a warning whose code the case lists in {@code tolerated}, which may appear or not.
  */
 class ConditionsValueFromConformanceTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -39,7 +40,7 @@ class ConditionsValueFromConformanceTest {
     @Test
     void namesEveryCaseOnce() throws Exception {
         JsonNode fixture = fixture();
-        assertEquals(2, fixture.get("version").asInt());
+        assertEquals(3, fixture.get("version").asInt());
         Set<String> names = new HashSet<>();
         Set<String> groups = new HashSet<>();
         for (JsonNode testCase : fixture.get("cases")) {
@@ -47,7 +48,7 @@ class ConditionsValueFromConformanceTest {
             groups.add(testCase.get("group").asText());
         }
         assertEquals(fixture.get("cases").size(), names.size());
-        assertEquals(Set.of("unsupported", "attribute", "variable", "feature", "known", "update"), groups);
+        assertEquals(Set.of("unsupported", "attribute", "variable", "feature", "known", "update", "malformed"), groups);
     }
 
     @TestFactory
@@ -70,12 +71,16 @@ class ConditionsValueFromConformanceTest {
         AtomicReference<JsonNode> step = new AtomicReference<>(testCase);
         List<FeaturevisorDiagnostic> diagnostics = new ArrayList<>();
         List<String> others = new ArrayList<>();
+        // Warnings an SDK may give or not, such as one about a malformed comparison.
+        Set<String> tolerated = new HashSet<>();
+        testCase.path("tolerated").forEach(code -> tolerated.add(code.asText()));
         Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
             .datafileString(JSON.writeValueAsString(testCase.get("datafile")))
             .logLevel(FeaturevisorLogLevel.WARN)
             .onDiagnostic(diagnostic -> {
                 boolean expectsError = "error".equals(step.get().get("expected").path("reason").asText(null));
                 if (Supported.CODE.equals(diagnostic.getCode())) diagnostics.add(diagnostic);
+                else if (diagnostic.getLevel() == FeaturevisorLogLevel.WARN && tolerated.contains(diagnostic.getCode())) return;
                 // Anything else failed the case for another reason, unless it expects an error.
                 else if (!(expectsError && diagnostic.getLevel() == FeaturevisorLogLevel.ERROR)) {
                     others.add(diagnostic.getLevel() + " " + diagnostic.getCode());
