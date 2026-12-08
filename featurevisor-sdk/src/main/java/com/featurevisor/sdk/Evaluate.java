@@ -260,11 +260,17 @@ final class Evaluate {
         if (!(expression instanceof Map)) return false;
         Map<?, ?> value = (Map<?, ?>) expression;
         if (value.containsKey("variable") || value.containsKey("feature")) return false;
-        if (value.containsKey("attribute")) return true;
+        // A comparison whose other side reads a variable, a feature or a package's reader needs the session.
+        if (value.containsKey("attribute")) return !value.containsKey("valueFrom") || readsAttribute(value.get("valueFrom"));
         for (String group : List.of("and", "or", "not")) {
             if (value.containsKey(group)) return value.get(group) instanceof List && attributeOnly(value.get(group));
         }
         return false;
+    }
+
+    /** Whether a {@code valueFrom} reads an attribute, which the context alone answers. */
+    private static boolean readsAttribute(Object from) {
+        return from instanceof Map && ((Map<?, ?>) from).get("attribute") instanceof String;
     }
 
     private static boolean condition(Object expression, EvaluateOptions options) {
@@ -290,7 +296,7 @@ final class Evaluate {
         if (!(expression instanceof Map)) return false;
         Map<?, ?> value = (Map<?, ?>) expression;
         if (value.containsKey("variable")) {
-            try { return variableCondition(value, options); }
+            try { return value.containsKey("valueFrom") ? readsAreMatched(value, options) : variableCondition(value, options); }
             catch (EvaluationSession.Cycle | EvaluationSession.RequirementFailure error) { throw error; }
             catch (RuntimeException error) { throw new EvaluationSession.RequirementFailure(error); }
         }
@@ -305,7 +311,13 @@ final class Evaluate {
                 || java.util.Objects.equals(value.get("variation"), readDependency(clean.copy().type(Evaluation.TYPE_VARIATION)));
         }
         if (value.containsKey("attribute")) {
-            return options.getInstanceEvaluationDataProvider().allConditionsAreMatched(expression, options.getContext());
+            // Attributes on both sides are answered from the context, with no dependency session.
+            if (!value.containsKey("valueFrom") || readsAttribute(value.get("valueFrom"))) {
+                return options.getInstanceEvaluationDataProvider().allConditionsAreMatched(expression, options.getContext());
+            }
+            try { return readsAreMatched(value, options); }
+            catch (EvaluationSession.Cycle | EvaluationSession.RequirementFailure error) { throw error; }
+            catch (RuntimeException error) { throw new EvaluationSession.RequirementFailure(error); }
         }
         // A leaf only a package knows, such as `input`, is read through the package's reader.
         Map<String, ConditionReader> readers = options.getReaders();
@@ -328,51 +340,110 @@ final class Evaluate {
         return false;
     }
 
-    private static boolean readerCondition(Map<?, ?> leaf, Map<String, ConditionReader> readers, String kind,
-            EvaluateOptions options) {
-        if (!(leaf.get("operator") instanceof String)) return false;
-        String operatorName = (String) leaf.get("operator");
-        Operator operator;
-        try { operator = Operator.fromValue(operatorName); }
-        catch (IllegalArgumentException unknown) { return false; }
-        // `value` is always a value. `valueFrom` reads the other side, such as another input.
-        Object compared = leaf.get("value");
-        boolean hasCompared = leaf.containsKey("value");
-        if (leaf.containsKey("valueFrom")) {
-            Object from = leaf.get("valueFrom");
-            String other = null;
-            if (from instanceof Map) {
-                for (Object name : ((Map<?, ?>) from).keySet()) {
-                    if (readers.containsKey(name)) { other = (String) name; break; }
+    /**
+     * An attribute or a variable compared with what its {@code valueFrom} reads, with the safe
+     * rule for a missing side. Nothing on the other side is read when the left side is missing,
+     * since nothing can match, which saves a variable's evaluation.
+     */
+    private static boolean readsAreMatched(Map<?, ?> leaf, EvaluateOptions options) {
+        Object left = read(leaf, options);
+        Object other = left == ConditionReader.ABSENT ? ConditionReader.ABSENT : read(leaf.get("valueFrom"), options);
+        return Conditions.readsAreMatched(left, other, operator(leaf));
+    }
+
+    /** A leaf's operator, or null for one this SDK does not know, which matches nothing. */
+    private static Operator operator(Map<?, ?> leaf) {
+        Object name = leaf.get("operator");
+        return name instanceof String ? Operator.lookup((String) name) : null;
+    }
+
+    /**
+     * What one side of a comparison reads: an attribute from the context, a key a package's
+     * reader answers, or a global or a feature's variable through the dependency session with
+     * its compiled path. {@link ConditionReader#ABSENT} when it reads nothing, as a variable with
+     * no value does.
+     */
+    private static Object read(Object side, EvaluateOptions options) {
+        if (!(side instanceof Map)) return ConditionReader.ABSENT;
+        Map<?, ?> source = (Map<?, ?>) side;
+        Object attribute = source.get("attribute");
+        if (attribute instanceof String) return Conditions.readAttribute(options.getContext(), (String) attribute);
+        Map<String, ConditionReader> readers = options.getReaders();
+        if (readers != null && !readers.isEmpty()) {
+            for (Object name : source.keySet()) {
+                if (name instanceof String && readers.containsKey(name)) {
+                    return readers.get(name).read(String.valueOf(source.get(name)));
                 }
             }
-            // A source no reader answers matches nothing, and a pattern read from
-            // a value is one nobody reviewed, so it never runs.
-            if (other == null || operatorName.endsWith("atches")) return false;
-            Object read = readers.get(other).read(String.valueOf(((Map<?, ?>) from).get(other)));
-            hasCompared = read != ConditionReader.ABSENT;
-            compared = hasCompared ? read : null;
         }
+        if (!(source.get("variable") instanceof String)) return ConditionReader.ABSENT;
+        Object value = readVariable(source, options);
+        return source.containsKey("path") ? atPath(value, source.get("path")) : value;
+    }
+
+    /** A leaf a package's reader answers, compared with a value or what its {@code valueFrom} reads. */
+    private static boolean readerCondition(Map<?, ?> leaf, Map<String, ConditionReader> readers, String kind,
+            EvaluateOptions options) {
+        Operator operator = operator(leaf);
+        if (operator == null) return false;
         Object read = readers.get(kind).read(String.valueOf(leaf.get(kind)));
         boolean present = read != ConditionReader.ABSENT;
-        if (!hasCompared) {
-            // Without a value to compare, JavaScript compares with undefined, which only an absent read equals.
-            if (operator == Operator.EQUALS) return !present;
-            if (operator == Operator.NOT_EQUALS) return present;
-        }
         String regexFlags = leaf.get("regexFlags") instanceof String ? (String) leaf.get("regexFlags") : "";
-        return Conditions.valueIsMatched(present ? read : null, present, operator, compared, regexFlags,
+        Conditions.GetRegex getRegex = (pattern, flags) -> options.getInstanceEvaluationDataProvider().getRegex(pattern, flags);
+        // `value` is always a value. `valueFrom` reads the other side, such as another input.
+        if (!leaf.containsKey("valueFrom")) {
+            return Conditions.valueIsMatched(present ? read : null, present, operator, leaf.get("value"),
+                leaf.containsKey("value"), regexFlags, getRegex);
+        }
+        Object from = leaf.get("valueFrom");
+        String other = null;
+        if (from instanceof Map) {
+            for (Object name : ((Map<?, ?>) from).keySet()) {
+                if (name instanceof String && readers.containsKey(name)) { other = (String) name; break; }
+            }
+        }
+        // An attribute, a variable or a feature's variable is read as any comparison reads them,
+        // with the safe rule for a missing side.
+        if (other == null) {
+            Object compared;
+            try { compared = present ? read(from, options) : ConditionReader.ABSENT; }
+            catch (EvaluationSession.Cycle | EvaluationSession.RequirementFailure error) { throw error; }
+            catch (RuntimeException error) { throw new EvaluationSession.RequirementFailure(error); }
+            return Conditions.readsAreMatched(read, compared, operator);
+        }
+        // Two of a package's reads keep the answers they have had since 4.14. A pattern read from
+        // a value is one nobody reviewed, so it never runs.
+        if (operator == Operator.MATCHES || operator == Operator.NOT_MATCHES) return false;
+        Object compared = readers.get(other).read(String.valueOf(((Map<?, ?>) from).get(other)));
+        boolean hasCompared = compared != ConditionReader.ABSENT;
+        return Conditions.valueIsMatched(present ? read : null, present, operator, hasCompared ? compared : null,
+            hasCompared, regexFlags, getRegex);
+    }
+
+    /** A variable comparison with a literal {@code value}. */
+    private static boolean variableCondition(Map<?, ?> map, EvaluateOptions options) {
+        if (!(map.get("variable") instanceof String)) return false;
+        Object value = readVariable(map, options);
+        // A variable with no value has always compared as null with a literal. Through a path it is missing.
+        if (map.containsKey("path")) value = atPath(value, map.get("path"));
+        else if (value == ConditionReader.ABSENT) value = null;
+        Object operatorValue = map.get("operator");
+        if (!(operatorValue instanceof String)) return false;
+        Operator operator = Operator.fromValue((String) operatorValue);
+        String regexFlags = map.get("regexFlags") instanceof String ? (String) map.get("regexFlags") : "";
+        boolean present = value != ConditionReader.ABSENT;
+        return Conditions.valueIsMatched(present ? value : null, present, operator, map.get("value"), regexFlags,
             (pattern, flags) -> options.getInstanceEvaluationDataProvider().getRegex(pattern, flags));
     }
 
-    private static boolean variableCondition(Object required, EvaluateOptions options) {
-        if (!(required instanceof Map)) return false;
-        Map<?, ?> map = (Map<?, ?>) required;
-        Object variableValue = map.get("variable");
-        if (!(variableValue instanceof String)) return false;
-        String variableKey = (String) variableValue;
-        Object featureValue = map.get("feature");
-        Object value;
+    /**
+     * A global variable, or a feature's when {@code feature} names one, read through the getter
+     * as a dependency, or {@link ConditionReader#ABSENT} when it has no value. The variable is
+     * evaluated as itself, never with a package's key or readers.
+     */
+    private static Object readVariable(Map<?, ?> source, EvaluateOptions options) {
+        String variableKey = (String) source.get("variable");
+        Object featureValue = source.get("feature");
         EvaluateOptions clean = options.copy()
             .defaultVariableValue(null, false)
             .defaultVariationValue(null)
@@ -381,54 +452,50 @@ final class Evaluate {
             .readers(null)
             .key(null);
         if (featureValue instanceof String) {
-            value = readDependency(clean.featureKey((String) featureValue).globalVariable(false));
-        } else {
-            value = readDependency(clean.featureKey(null).globalVariable(true));
+            return readDependency(clean.featureKey((String) featureValue).globalVariable(false));
         }
-        boolean present = true;
-        if (map.containsKey("path")) {
-            Object pathValue = map.get("path");
-            if (!(pathValue instanceof List)) throw new IllegalArgumentException("Variable requirement path must be compiled");
-            for (Object part : (List<?>) pathValue) {
-                if (!(part instanceof String) && !(part instanceof Number)) {
-                    throw new IllegalArgumentException("Variable requirement path must be compiled");
+        return readDependency(clean.featureKey(null).globalVariable(true));
+    }
+
+    /**
+     * The value at a compiled path, or {@link ConditionReader#ABSENT} when a part is missing.
+     * Text parts address own object properties, and a canonical decimal or {@code length}
+     * addresses a list, as JavaScript reads them.
+     */
+    private static Object atPath(Object value, Object pathValue) {
+        if (!(pathValue instanceof List)) throw new IllegalArgumentException("Variable requirement path must be compiled");
+        for (Object part : (List<?>) pathValue) {
+            if (!(part instanceof String) && !(part instanceof Number)) {
+                throw new IllegalArgumentException("Variable requirement path must be compiled");
+            }
+            if (part instanceof String && List.of("__proto__", "prototype", "constructor").contains(part)) {
+                throw new IllegalArgumentException("Unsafe variable requirement path");
+            }
+            if (part instanceof Number) {
+                double numeric = ((Number) part).doubleValue();
+                if (!(value instanceof List) || numeric < 0 || numeric != Math.rint(numeric)
+                        || numeric > Integer.MAX_VALUE || (int) numeric >= ((List<?>) value).size()) {
+                    return ConditionReader.ABSENT;
                 }
-                if (part instanceof String && List.of("__proto__", "prototype", "constructor").contains(part)) {
-                    throw new IllegalArgumentException("Unsafe variable requirement path");
-                }
-                if (part instanceof Number) {
-                    double numeric = ((Number) part).doubleValue();
-                    if (!(value instanceof List) || numeric < 0 || numeric != Math.rint(numeric)
-                            || numeric > Integer.MAX_VALUE || (int) numeric >= ((List<?>) value).size()) {
-                        present = false;
+                value = ((List<?>) value).get((int) numeric);
+            } else {
+                String key = (String) part;
+                if (value instanceof List) {
+                    if ("length".equals(key)) {
+                        value = ((List<?>) value).size();
                     } else {
-                        value = ((List<?>) value).get((int) numeric);
+                        Integer index = arrayPropertyIndex(key);
+                        if (index == null || index >= ((List<?>) value).size()) return ConditionReader.ABSENT;
+                        value = ((List<?>) value).get(index);
                     }
+                } else if (!(value instanceof Map) || !((Map<?, ?>) value).containsKey(key)) {
+                    return ConditionReader.ABSENT;
                 } else {
-                    String key = (String) part;
-                    if (value instanceof List) {
-                        if ("length".equals(key)) {
-                            value = ((List<?>) value).size();
-                        } else {
-                            Integer index = arrayPropertyIndex(key);
-                            if (index == null || index >= ((List<?>) value).size()) present = false;
-                            else value = ((List<?>) value).get(index);
-                        }
-                    } else if (!(value instanceof Map) || !((Map<?, ?>) value).containsKey(key)) {
-                        present = false;
-                    } else {
-                        value = ((Map<?, ?>) value).get(key);
-                    }
+                    value = ((Map<?, ?>) value).get(key);
                 }
-                if (!present) { value = null; break; }
             }
         }
-        Object operatorValue = map.get("operator");
-        if (!(operatorValue instanceof String)) return false;
-        Operator operator = Operator.fromValue((String) operatorValue);
-        String regexFlags = map.get("regexFlags") instanceof String ? (String) map.get("regexFlags") : "";
-        return Conditions.valueIsMatched(value, present, operator, map.get("value"), regexFlags,
-            (pattern, flags) -> options.getInstanceEvaluationDataProvider().getRegex(pattern, flags));
+        return value;
     }
 
     private static Integer arrayPropertyIndex(String key) {
@@ -463,7 +530,10 @@ final class Evaluate {
                 case Evaluation.TYPE_VARIATION:
                     return evaluation.getVariationValue() != null ? evaluation.getVariationValue()
                         : evaluation.getVariation() != null ? evaluation.getVariation().getValue() : null;
-                case Evaluation.TYPE_VARIABLE: return normalizeGetterValue(evaluation, requested.getDiagnostics());
+                case Evaluation.TYPE_VARIABLE:
+                    // Compositions hold null for a variable with no value. A comparison reads it as missing.
+                    if (!evaluation.hasVariableValue()) return "composition".equals(purpose) ? null : ConditionReader.ABSENT;
+                    return normalizeGetterValue(evaluation, requested.getDiagnostics());
                 default: return null;
             }
         });

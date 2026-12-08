@@ -1,0 +1,167 @@
+package com.featurevisor.sdk;
+
+import static com.featurevisor.sdk.ConditionTesting.JSON;
+import static com.featurevisor.sdk.ConditionTesting.codes;
+import static com.featurevisor.sdk.ConditionTesting.create;
+import static com.featurevisor.sdk.ConditionTesting.datafile;
+import static com.featurevisor.sdk.ConditionTesting.flag;
+import static com.featurevisor.sdk.ConditionTesting.leaf;
+import static com.featurevisor.sdk.ConditionTesting.rule;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Comparisons that read their other side through {@code valueFrom}, beyond what
+ * conditions-value-from.json and sdk-package-conditions.json pin: what is read and how often,
+ * and how failures surface.
+ */
+class ValueFromTest {
+    @Test
+    void theOtherSideIsReadOncePerEvaluationAndNotAtAllWhenTheLeftSideIsMissing() throws Exception {
+        Map<String, Object> closed = Map.of("bucketBy", "userId",
+            "variablesSchema", Map.of("threshold", Map.of("type", "integer", "defaultValue", 4000)),
+            "traffic", List.of(Map.of("key", "everyone", "conditions", "*", "percentage", 0)));
+        Map<String, Object> fromClosed = Map.of("feature", "closed", "variable", "threshold");
+        Map<String, Object> features = Map.of(
+            "closed", closed,
+            // A disabled feature's variable has no value, so both reads find the other side missing.
+            "subject", flag(List.of(leaf("cartTotal", "notEquals", fromClosed), leaf("itemTotal", "notEquals", fromClosed))),
+            "threshold", flag(leaf("cartTotal", "lessThan", Map.of("variable", "freeShippingThreshold"))));
+        Map<String, Object> variables = Map.of("freeShippingThreshold", Map.of("type", "integer", "defaultValue", 5000));
+        List<String> reads = new ArrayList<>();
+        List<String> purposes = new ArrayList<>();
+        FeaturevisorModule observer = new FeaturevisorModule("observer").beforeEvaluation(options -> {
+            if ("variable".equals(options.getType())) {
+                reads.add(options.getFeatureKey() == null ? options.getVariableKey()
+                    : options.getFeatureKey() + "." + options.getVariableKey());
+                DependencyOf parent = options.getDependencyOf();
+                purposes.add(parent.getType() + " " + parent.getFeatureKey() + " " + options.getDependencyPurpose());
+            }
+            return options;
+        });
+        List<FeaturevisorDiagnostic> diagnostics = new ArrayList<>();
+        Featurevisor f = create(datafile(Map.of(), features, variables), diagnostics, observer);
+        try {
+            // A variable with no value, read by two comparisons, is evaluated once, and missing both times.
+            assertTrue(f.isEnabled("subject", Map.of("userId", "user-1", "cartTotal", 4500, "itemTotal", 10)));
+            assertEquals(List.of("closed.threshold"), reads);
+            assertEquals(List.of("flag subject condition"), purposes);
+
+            reads.clear();
+            purposes.clear();
+            // Nothing matches a missing left side, so the variable is never evaluated.
+            assertFalse(f.isEnabled("threshold", Map.of("userId", "user-1")));
+            assertEquals(List.of(), reads);
+            assertTrue(f.isEnabled("threshold", Map.of("userId", "user-1", "cartTotal", 4500)));
+            assertEquals(List.of("freeShippingThreshold"), reads);
+            assertEquals(List.of("flag threshold condition"), purposes);
+            assertEquals(List.of(), diagnostics);
+        } finally {
+            f.close();
+        }
+    }
+
+    @Test
+    void aVariableComparedWithALiteralKeepsComparingNoValueAsNull() throws Exception {
+        Map<String, Object> closed = Map.of("bucketBy", "userId",
+            "variablesSchema", Map.of(
+                "threshold", Map.of("type", "integer", "defaultValue", 4000),
+                "limits", Map.of("type", "object", "defaultValue", Map.of("threshold", 4000))),
+            "traffic", List.of(Map.of("key", "everyone", "conditions", "*", "percentage", 0)));
+        Map<String, Object> features = Map.of(
+            "closed", closed,
+            "isNull", flag(Map.of("feature", "closed", "variable", "threshold", "operator", "isNull")),
+            "throughPath", flag(Map.of("feature", "closed", "variable", "limits", "path", List.of("threshold"),
+                "operator", "notExists")),
+            "asOtherSide", flag(leaf("cartTotal", "equals", Map.of("feature", "closed", "variable", "threshold"))));
+        List<FeaturevisorDiagnostic> diagnostics = new ArrayList<>();
+        Featurevisor f = create(datafile(Map.of(), features, Map.of()), diagnostics);
+        try {
+            Map<String, Object> context = new HashMap<>();
+            context.put("userId", "user-1");
+            context.put("cartTotal", null);
+            assertTrue(f.isEnabled("isNull", context));
+            assertTrue(f.isEnabled("throughPath", context));
+            // As the other side of a comparison it is missing, which a present null does not equal.
+            assertFalse(f.isEnabled("asOtherSide", context));
+        } finally {
+            f.close();
+        }
+    }
+
+    @Test
+    void aStackOverflowReadingTheOtherSideFailsTheCallWithoutCachingAnything() throws Exception {
+        Map<String, Object> features = Map.of("subject", Map.of("bucketBy", "userId", "traffic", List.of(
+            rule("subject", Map.of("not", List.of(leaf("cartTotal", "greaterThan", Map.of("variable", "threshold"))))))));
+        Map<String, Object> variables = Map.of("threshold", Map.of("type", "integer", "defaultValue", 5000));
+        AtomicBoolean overflow = new AtomicBoolean(true);
+        // Overflow where a deep chain would, as the variable is read, on every platform.
+        FeaturevisorModule module = new FeaturevisorModule("overflow").beforeEvaluation(options -> {
+            if (overflow.get() && "threshold".equals(options.getVariableKey())) throw new StackOverflowError();
+            return options;
+        });
+        List<FeaturevisorDiagnostic> diagnostics = new ArrayList<>();
+        Featurevisor f = create(datafile(Map.of(), features, variables), diagnostics, module);
+        AtomicReference<FeaturevisorModuleApi> api = new AtomicReference<>();
+        f.addModule(new FeaturevisorModule("@featurevisor/schemas").setup(api::set));
+        try {
+            Map<String, Object> context = Map.of("userId", "user-1", "cartTotal", 10);
+            // Not cannot turn the failure into a match, and the call reports it once.
+            Evaluation failed = f.evaluateFlag("subject", context);
+            assertEquals(Evaluation.REASON_ERROR, failed.getReason());
+            assertEquals(List.of("evaluation_error"), codes(diagnostics));
+
+            // A package's conditions fail the same way, reported as matchConditions failing.
+            Object packageConditions = Map.of("not", List.of(Map.of("input", "guests", "operator", "greaterThan",
+                "valueFrom", Map.of("variable", "threshold"))));
+            Map<String, ConditionReader> readers = Map.of("input", path -> 10);
+            java.util.function.Supplier<Boolean> booking = () -> api.get().evaluate(
+                new PackageEvaluationRequest("schema", "booking"), scope -> scope.matchConditions(packageConditions, readers));
+            assertFalse(booking.get());
+            assertEquals(List.of("evaluation_error", "evaluation_error"), codes(diagnostics));
+
+            // Once the stack is back, the same conditions answer: nothing was cached as invalid.
+            overflow.set(false);
+            assertTrue(f.isEnabled("subject", context));
+            assertTrue(booking.get());
+            assertEquals(2, diagnostics.size());
+        } finally {
+            f.close();
+        }
+    }
+
+    @Test
+    void theContextMatcherComparesTwoAttributesAndNothingElse() throws Exception {
+        Condition abroad = new Condition("shippingCountry", Operator.NOT_EQUALS);
+        abroad.setValueFrom(Map.of("attribute", "billingCountry"));
+        assertTrue(Conditions.allConditionsAreMatched(abroad, Map.of("shippingCountry", "nl", "billingCountry", "de")));
+        assertFalse(Conditions.allConditionsAreMatched(abroad, Map.of("shippingCountry", "nl", "billingCountry", "nl")));
+        // Only the other side missing: a negative operator matches. The left side missing: nothing does.
+        assertTrue(Conditions.allConditionsAreMatched(abroad, Map.of("shippingCountry", "nl")));
+        assertFalse(Conditions.allConditionsAreMatched(abroad, Map.of("billingCountry", "nl")));
+        assertFalse(Conditions.allConditionsAreMatched(abroad, Map.of()));
+
+        // Decoded from JSON, the typed condition keeps its valueFrom, and dotted paths read into objects.
+        Condition nested = JSON.readValue("{\"attribute\":\"order.total\",\"operator\":\"lessThan\","
+            + "\"valueFrom\":{\"attribute\":\"limits.total\"}}", Condition.class);
+        assertTrue(Conditions.allConditionsAreMatched(nested,
+            Map.of("order", Map.of("total", 10), "limits", Map.of("total", 20))));
+
+        // A context alone cannot read a variable, so such a comparison does not match here.
+        assertFalse(Conditions.allConditionsAreMatched(
+            Map.of("attribute", "cartTotal", "operator", "lessThan", "valueFrom", Map.of("variable", "threshold")),
+            Map.of("cartTotal", 10)));
+        assertFalse(Conditions.allConditionsAreMatched(
+            Map.of("attribute", "cartTotal", "operator", "notEquals", "valueFrom", "threshold"),
+            Map.of("cartTotal", 10)));
+    }
+}

@@ -347,16 +347,17 @@ class InstanceEvaluationDataProvider {
 
                     String operatorStr = (String) conditionMap.get("operator");
                     if (operatorStr != null) {
-                        for (Operator op : Operator.values()) {
-                            if (op.getValue().equals(operatorStr)) {
-                                condition.setOperator(op);
-                                break;
-                            }
-                        }
+                        condition.setOperator(Operator.lookup(operatorStr));
                     }
 
                     condition.setValue(conditionMap.get("value"));
                     condition.setRegexFlags((String) conditionMap.get("regexFlags"));
+                    if (conditionMap.containsKey("valueFrom")) {
+                        // A valueFrom that is not an object reads nothing, so it never matches.
+                        Object from = conditionMap.get("valueFrom");
+                        if (!(from instanceof Map)) return false;
+                        condition.setValueFrom((Map<String, Object>) from);
+                    }
 
                     return Conditions.conditionIsMatched(condition, context, getRegex);
                 } catch (Exception e) {

@@ -3,6 +3,7 @@ package com.featurevisor.sdk;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 
 public class Condition {
     // This class represents the Condition type which can be:
@@ -20,6 +21,14 @@ public class Condition {
 
     @JsonProperty("value")
     private Object value;
+
+    /**
+     * Where the other side of the comparison is read instead of {@code value}, such as
+     * {@code { "attribute": "billingCountry" }}. A condition matched with a context alone reads
+     * only attributes, and an evaluation also reads variables and a feature's variables.
+     */
+    @JsonProperty("valueFrom")
+    private Map<String, Object> valueFrom;
 
     @JsonProperty("regexFlags")
     private String regexFlags;
@@ -77,6 +86,14 @@ public class Condition {
 
     public void setValue(Object value) {
         this.value = value;
+    }
+
+    public Map<String, Object> getValueFrom() {
+        return valueFrom;
+    }
+
+    public void setValueFrom(Map<String, Object> valueFrom) {
+        this.valueFrom = valueFrom;
     }
 
     public String getRegexFlags() {
