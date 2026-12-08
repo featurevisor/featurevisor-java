@@ -164,29 +164,51 @@ class InstanceEvaluationDataProvider {
         @Override public int hashCode() { return 31 * System.identityHashCode(conditions) + readers.hashCode(); }
     }
 
-    /** What each package's conditions hold that this SDK does not know, "" for nothing, for this datafile. */
-    private final Map<PackageCheck, String> packageChecks = new ConcurrentHashMap<>();
+    /** How many known conditions the package check cache holds before it lets them go. */
+    static final int PACKAGE_CHECKS_KEPT = 1000;
 
     /**
-     * Whether a package's conditions hold a construct neither this SDK nor the package's readers
-     * know. Each conditions object is checked the first time it is matched with each set of
-     * reader names, since a leaf only a reader answers is unknown without it, and
-     * {@code report} receives the construct only from the call that found it.
+     * What each package's conditions hold that this SDK does not know, or "" for nothing, for this
+     * datafile. A new datafile starts empty, so its conditions are checked and reported again.
      */
-    boolean packageConditionsUnsupported(Object conditions, Map<String, ConditionReader> readers,
-            java.util.function.Consumer<String> report) {
-        if (!(conditions instanceof Map) && !(conditions instanceof List)) return false;
-        PackageCheck check = new PackageCheck(conditions,
-            readers == null || readers.isEmpty() ? "" : String.join(",", readers.keySet()));
-        String found = packageChecks.get(check);
-        if (found == null) {
-            String construct = Supported.find(conditions, readers);
-            found = construct == null ? "" : construct;
-            // Conditions a package makes up at run time cannot grow the cache without bound.
-            if (packageChecks.size() >= 1000) packageChecks.clear();
-            if (packageChecks.putIfAbsent(check, found) == null && construct != null) report.accept(construct);
+    private final Map<PackageCheck, String> packageChecks = new ConcurrentHashMap<>();
+    /** How many entries of {@link #packageChecks} found nothing, the ones that may be let go. */
+    private final java.util.concurrent.atomic.AtomicInteger knownPackageChecks = new java.util.concurrent.atomic.AtomicInteger();
+
+    /**
+     * The names of a package's readers as one key, whatever order they were given in. A single
+     * reader, as packages pass, costs nothing.
+     */
+    static String readerNames(Map<String, ?> readers) {
+        if (readers == null || readers.isEmpty()) return "";
+        if (readers.size() == 1) return readers.keySet().iterator().next();
+        String[] names = readers.keySet().toArray(new String[0]);
+        java.util.Arrays.sort(names);
+        return String.join("\u0000", names);
+    }
+
+    /**
+     * What an earlier check of a package's conditions with these readers found: "" for nothing,
+     * the construct this SDK does not know, or null when they have not been checked.
+     */
+    String checkedPackageConditions(Object conditions, String readers) {
+        return packageChecks.get(new PackageCheck(conditions, readers));
+    }
+
+    /**
+     * Keeps what checking a package's conditions found, null for nothing, and says whether this
+     * call kept it first, so only that call reports it. Known conditions a package makes up at
+     * run time are let go past {@link #PACKAGE_CHECKS_KEPT}, so they cannot grow the cache
+     * without bound, while those holding an unknown construct stay, so none is reported twice.
+     */
+    boolean keepPackageCheck(Object conditions, String readers, String construct) {
+        if (construct == null && knownPackageChecks.get() >= PACKAGE_CHECKS_KEPT) {
+            knownPackageChecks.set(0);
+            packageChecks.values().removeIf(String::isEmpty);
         }
-        return !found.isEmpty();
+        boolean first = packageChecks.putIfAbsent(new PackageCheck(conditions, readers), construct == null ? "" : construct) == null;
+        if (first && construct == null) knownPackageChecks.incrementAndGet();
+        return first;
     }
 
     public DatafileContent getDatafile() {

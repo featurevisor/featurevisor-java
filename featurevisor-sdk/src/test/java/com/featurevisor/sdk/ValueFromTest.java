@@ -228,6 +228,50 @@ class ValueFromTest {
     }
 
     @Test
+    void readsAndPackageChecksHoldUpUnderConcurrentUpdates() throws Exception {
+        Map<String, Object> features = Map.of(
+            "freeShipping", flag(leaf("cartTotal", "greaterThanOrEquals", Map.of("variable", "threshold"))));
+        String low = datafile(Map.of(), features, Map.of("threshold", Map.of("type", "integer", "defaultValue", 3000)));
+        String high = datafile(Map.of(), features, Map.of("threshold", Map.of("type", "integer", "defaultValue", 5000)))
+            .replace("\"revision\":\"1\"", "\"revision\":\"2\"");
+        List<FeaturevisorDiagnostic> diagnostics = new ArrayList<>();
+        Featurevisor f = create(low, diagnostics);
+        AtomicReference<FeaturevisorModuleApi> api = new AtomicReference<>();
+        f.addModule(new FeaturevisorModule("@featurevisor/schemas").setup(api::set));
+        Object known = Map.of("input", "guests", "operator", "lessThan", "valueFrom", Map.of("variable", "threshold"));
+        Object unknown = Map.of("input", "guests", "operator", "lessThan", "valueFrom", Map.of("session", "threshold"));
+        MatchConditionsOptions readers = new MatchConditionsOptions().type("schema").key("booking").reader("input", path -> 10);
+        int updates = 200;
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(5);
+        try {
+            List<java.util.concurrent.Future<?>> work = new ArrayList<>();
+            work.add(pool.submit(() -> {
+                for (int index = 0; index < updates; index++) f.setDatafile(index % 2 == 0 ? high : low, true);
+                return null;
+            }));
+            for (int thread = 0; thread < 4; thread++) {
+                work.add(pool.submit(() -> {
+                    for (int index = 0; index < 2000; index++) {
+                        // 4000 against a threshold of 3000 or 5000: either answer, never a failure.
+                        f.isEnabled("freeShipping", Map.of("userId", "user-1", "cartTotal", 4000));
+                        assertTrue(api.get().matchConditions(known, Map.of(), readers));
+                        assertFalse(api.get().matchConditions(unknown, Map.of(), readers));
+                    }
+                    return null;
+                }));
+            }
+            for (java.util.concurrent.Future<?> future : work) future.get(60, java.util.concurrent.TimeUnit.SECONDS);
+        } finally {
+            pool.shutdownNow();
+            f.close();
+        }
+        List<String> codes = codes(diagnostics);
+        // Nothing failed, and each datafile reported the unknown conditions at most once.
+        assertTrue(codes.stream().allMatch(Supported.CODE::equals), codes::toString);
+        assertTrue(codes.size() >= 1 && codes.size() <= updates + 1, codes::toString);
+    }
+
+    @Test
     void operatorsThatTakeNoValueNeverCompareWithARead() throws Exception {
         List<FeaturevisorDiagnostic> diagnostics = new ArrayList<>();
         Featurevisor f = create(datafile(Map.of(), Map.of(), Map.of()), diagnostics);

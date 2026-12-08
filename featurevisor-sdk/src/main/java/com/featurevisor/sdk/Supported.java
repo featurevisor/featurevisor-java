@@ -81,13 +81,15 @@ final class Supported {
         return fits ? null : "valueFrom " + String.join(",", names(read));
     }
 
-    /** The warning's details for conditions with a construct this SDK does not know. */
+    /**
+     * The warning's details for conditions with a construct this SDK does not know. A package
+     * that names no key, and a datafile that names no release, leave those details out.
+     */
     static Map<String, Object> details(String entityType, String entityKey, String construct,
             String featurevisorVersion) {
         Map<String, Object> details = new LinkedHashMap<>();
-        details.put("code", CODE);
         details.put("entityType", entityType);
-        details.put("entityKey", entityKey);
+        if (entityKey != null) details.put("entityKey", entityKey);
         details.put("construct", construct);
         if (featurevisorVersion != null) details.put("featurevisorVersion", featurevisorVersion);
         return details;

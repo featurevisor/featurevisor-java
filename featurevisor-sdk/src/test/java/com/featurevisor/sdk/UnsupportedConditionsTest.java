@@ -160,4 +160,46 @@ class UnsupportedConditionsTest {
             f.close();
         }
     }
+
+    @Test
+    void packageChecksLastADatafileAndNeverReportTwiceInOne() throws Exception {
+        List<FeaturevisorDiagnostic> diagnostics = new ArrayList<>();
+        Featurevisor f = create(datafile(Map.of(), Map.of(), Map.of()), diagnostics);
+        AtomicReference<FeaturevisorModuleApi> api = new AtomicReference<>();
+        f.addModule(new FeaturevisorModule("@featurevisor/schemas").setup(api::set));
+        try {
+            Object unknown = ordered("not", List.of(ordered("session", "pages", "operator", "greaterThan", "value", 3)));
+            MatchConditionsOptions noKey = new MatchConditionsOptions().type("schema");
+            assertFalse(api.get().matchConditions(unknown, Map.of(), noKey));
+            assertEquals(List.of(Supported.CODE), codes(diagnostics));
+            // A package that names no key leaves entityKey out.
+            assertEquals("schema", diagnostics.get(0).getDetails().get("entityType"));
+            assertFalse(diagnostics.get(0).getDetails().containsKey("entityKey"));
+
+            // More known conditions than the cache keeps let known ones go, never a found construct.
+            for (int index = 0; index <= InstanceEvaluationDataProvider.PACKAGE_CHECKS_KEPT * 2; index++) {
+                Object known = Map.of("attribute", "country", "operator", "equals", "value", "nl" + index);
+                assertFalse(api.get().matchConditions(known, Map.of("country", "de"), noKey));
+            }
+            assertFalse(api.get().matchConditions(unknown, Map.of(), noKey));
+            assertEquals(1, diagnostics.size());
+
+            // The order readers are given in names the same set.
+            MatchConditionsOptions inputFirst = new MatchConditionsOptions().type("schema").key("a")
+                .reader("input", path -> "nl").reader("other", path -> "nl");
+            MatchConditionsOptions otherFirst = new MatchConditionsOptions().type("schema").key("a")
+                .reader("other", path -> "nl").reader("input", path -> "nl");
+            assertFalse(api.get().matchConditions(unknown, Map.of(), inputFirst));
+            assertFalse(api.get().matchConditions(unknown, Map.of(), otherFirst));
+            assertEquals(2, diagnostics.size());
+
+            // A new datafile checks the same conditions again, and may report them again.
+            f.setDatafile(datafile(Map.of(), Map.of(), Map.of()).replace("\"revision\":\"1\"", "\"revision\":\"2\""));
+            assertFalse(api.get().matchConditions(unknown, Map.of(), noKey));
+            assertFalse(api.get().matchConditions(unknown, Map.of(), noKey));
+            assertEquals(List.of(Supported.CODE, Supported.CODE, Supported.CODE), codes(diagnostics));
+        } finally {
+            f.close();
+        }
+    }
 }

@@ -388,20 +388,26 @@ public class Featurevisor {
 
     /**
      * Whether a package's conditions hold a construct neither this SDK nor the package's readers
-     * know, so they do not match. The first call to find one reports it, naming the package's
-     * type and key as the entity.
+     * know, so they do not match. Each conditions object is checked once per datafile and set of
+     * reader names, since a leaf only a reader answers is unknown without it, and the call that
+     * finds a construct first reports it, naming the package's type and key as the entity.
      */
     private boolean packageConditionsUnsupported(Object conditions, EvaluateOptions dependencies, String type, String key) {
+        if (!(conditions instanceof Map) && !(conditions instanceof List)) return false;
         InstanceEvaluationDataProvider data = dependencies.getInstanceEvaluationDataProvider();
-        return data.packageConditionsUnsupported(conditions, dependencies.getReaders(), construct -> {
-            Map<String, Object> details = Supported.details(type, key, construct, data.getFeaturevisorVersion());
-            details.remove("code");
+        Map<String, ConditionReader> readers = dependencies.getReaders();
+        String names = InstanceEvaluationDataProvider.readerNames(readers);
+        String checked = data.checkedPackageConditions(conditions, names);
+        if (checked != null) return !checked.isEmpty();
+        String construct = Supported.find(conditions, readers);
+        if (data.keepPackageCheck(conditions, names, construct) && construct != null) {
             reportDiagnostic(new FeaturevisorDiagnostic()
                 .level(FeaturevisorLogLevel.WARN)
                 .code(Supported.CODE)
                 .message(Supported.message(construct))
-                .details(details), null);
-        });
+                .details(Supported.details(type, key, construct, data.getFeaturevisorVersion())), null);
+        }
+        return construct != null;
     }
 
     private void reportPackageError(String message, String type, String key, Throwable error, FeaturevisorModule module) {

@@ -35,7 +35,11 @@ final class Normalize {
 
     /** The definition's diagnostics, with one for conditions this SDK does not know after any parse errors. */
     private List<Map<String, Object>> errors() {
-        if (unsupported != null) errors.add(Supported.details(kind, key, unsupported, featurevisorVersion));
+        if (unsupported != null) {
+            Map<String, Object> details = Supported.details(kind, key, unsupported, featurevisorVersion);
+            details.put("code", Supported.CODE);
+            errors.add(details);
+        }
         return errors;
     }
 
