@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -94,6 +95,104 @@ class SupportedTest {
         assertEquals("valueFrom input", Supported.find(json("{\"attribute\":\"country\",\"operator\":\"equals\",\"valueFrom\":{\"input\":\"country\"}}"), null));
         // A reader's leaf takes no path.
         assertEquals("key path", Supported.find(json("{\"input\":\"email\",\"path\":[\"a\"],\"operator\":\"exists\"}"), readers));
+    }
+
+    /** Every shortcut answers as the walk does, for the shapes each one covers and those beside them. */
+    @Test
+    void shortcutsAnswerAsTheWalkDoes() throws Exception {
+        List<Map<String, ConditionReader>> readerSets = new ArrayList<>();
+        readerSets.add(null);
+        readerSets.add(Map.of());
+        for (String name : List.of("input", "operator", "value", "valueFrom", "and", "attribute", "regexFlags")) {
+            readerSets.add(Map.of(name, path -> ConditionReader.ABSENT));
+        }
+        readerSets.add(Map.of("input", path -> ConditionReader.ABSENT, "session", path -> ConditionReader.ABSENT));
+        // In this order, so the first reader is not the one named like a key this SDK reads.
+        Map<String, ConditionReader> inputThenValue = new java.util.LinkedHashMap<>();
+        inputThenValue.put("input", path -> ConditionReader.ABSENT);
+        inputThenValue.put("value", path -> ConditionReader.ABSENT);
+        readerSets.add(inputThenValue);
+        for (String text : List.of(
+            // The shapes the shortcuts take.
+            "{\"attribute\":\"a\",\"operator\":\"equals\",\"value\":1}",
+            "{\"attribute\":\"a\",\"operator\":\"exists\"}",
+            "{\"variable\":\"v\",\"operator\":\"equals\",\"value\":1}",
+            "{\"input\":\"email\",\"operator\":\"equals\",\"value\":\"x\"}",
+            "{\"and\":[{\"attribute\":\"a\",\"operator\":\"exists\"}]}",
+            "{\"or\":[{\"input\":\"email\",\"operator\":\"exists\"}]}",
+            "{\"not\":[{\"attribute\":\"a\",\"operator\":\"atLeast\",\"value\":1}]}",
+            "{\"and\":null}", "{\"or\":\"dutch\"}", "{\"not\":5}",
+            // Beside them: an extra unknown key, an unknown or a non text operator, no value with three keys.
+            "{\"attribute\":\"a\",\"operator\":\"equals\",\"strict\":true}",
+            "{\"attribute\":\"a\",\"operator\":\"atLeast\",\"value\":1}",
+            "{\"attribute\":\"a\",\"operator\":5,\"value\":1}",
+            "{\"attribute\":\"a\",\"operator\":null}",
+            "{\"attribute\":\"a\",\"variable\":\"v\",\"operator\":\"exists\"}",
+            "{\"attribute\":\"a\",\"variable\":\"v\",\"value\":1}",
+            "{\"feature\":\"f\",\"operator\":\"equals\",\"value\":true}",
+            "{\"feature\":\"f\",\"variable\":\"v\",\"operator\":\"exists\"}",
+            "{\"input\":\"email\",\"operator\":\"equals\",\"valueFrom\":{\"input\":\"x\"}}",
+            "{\"value\":\"email\",\"operator\":\"equals\",\"valueFrom\":\"x\"}",
+            "{\"valueFrom\":\"email\",\"operator\":\"equals\",\"value\":\"x\"}",
+            "{\"and\":\"x\",\"operator\":\"equals\",\"value\":\"x\"}",
+            "{\"regexFlags\":\"i\",\"operator\":\"equals\",\"value\":\"x\"}",
+            "{\"session\":\"pages\",\"operator\":\"equals\",\"value\":1}",
+            // A reader named value is this leaf's kind when its key comes first.
+            "{\"value\":\"x\",\"operator\":\"equals\",\"input\":\"email\"}",
+            "{\"operator\":\"equals\",\"value\":1}",
+            "{\"and\":[],\"or\":[]}", "{\"label\":\"x\"}", "{}")) {
+            Object conditions = json(text);
+            for (Map<String, ConditionReader> readers : readerSets) agree(conditions, readers);
+        }
+        // Random records of every size from keys the SDK knows and some it does not, in maps of
+        // several kinds as a package might build them in code, nested in groups and lists.
+        java.util.Random random = new java.util.Random(20261208);
+        List<String> keys = List.of("attribute", "variable", "feature", "operator", "value", "valueFrom",
+            "regexFlags", "path", "enabled", "variation", "and", "or", "not", "input", "session", "strict");
+        List<Object> operators = Arrays.asList("equals", "notIn", "atLeast", 5, null, "");
+        for (int run = 0; run < 100_000; run++) {
+            Object conditions = record(random, keys, operators, 0);
+            for (Map<String, ConditionReader> readers : readerSets) agree(conditions, readers);
+        }
+    }
+
+    /** Asserts that the check with shortcuts names what the walk names. */
+    private static void agree(Object conditions, Map<String, ConditionReader> readers) {
+        assertEquals(Supported.findKeyByKey(conditions, readers), Supported.find(conditions, readers),
+            conditions + " with " + (readers == null ? null : readers.keySet()));
+    }
+
+    private static Object record(java.util.Random random, List<String> keys, List<Object> operators, int depth) {
+        int size = random.nextInt(5);
+        Map<Object, Object> record = random.nextInt(3) == 0 ? new HashMap<>() : new java.util.LinkedHashMap<>();
+        if (random.nextBoolean()) {
+            // Near a plain comparison: a kind, an operator and perhaps a value, with perhaps a key more.
+            record.put(List.of("attribute", "variable", "input", "feature", "session").get(random.nextInt(5)), "x");
+            record.put("operator", operators.get(random.nextInt(operators.size())));
+            if (random.nextInt(3) > 0) record.put("value", "x");
+            size = random.nextInt(3) == 0 ? 1 : 0;
+        }
+        for (int index = 0; index < size; index++) {
+            String key = keys.get(random.nextInt(keys.size()));
+            Object value;
+            switch (key) {
+                case "operator": value = operators.get(random.nextInt(operators.size())); break;
+                case "and": case "or": case "not":
+                    value = depth < 3 && random.nextInt(4) > 0
+                        ? Arrays.asList(record(random, keys, operators, depth + 1), record(random, keys, operators, depth + 1))
+                        : random.nextBoolean() ? "dutch" : null;
+                    break;
+                case "valueFrom":
+                    value = random.nextInt(4) == 0 ? "x" : Map.of(keys.get(random.nextInt(keys.size())), "x");
+                    break;
+                default: value = random.nextInt(8) == 0 ? null : "x";
+            }
+            record.put(key, value);
+        }
+        if (random.nextInt(40) == 0) record.put(null, "x");
+        // Some records as immutable maps, which refuse null keys and values.
+        if (random.nextInt(4) == 0 && !record.containsKey(null) && !record.containsValue(null)) return Map.copyOf(record);
+        return random.nextInt(6) == 0 ? Arrays.asList(record, "dutch") : record;
     }
 
     @Test

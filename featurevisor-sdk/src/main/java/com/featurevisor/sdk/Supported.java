@@ -44,19 +44,43 @@ final class Supported {
      * answers, or null.
      */
     static String find(Object conditions, Map<String, ?> readers) {
+        return find(conditions, readers, true, shortcutReader(readers));
+    }
+
+    /**
+     * As {@link #find}, with every record walked key by key and no shortcut taken, so tests can
+     * check that the shortcuts answer as the walk does.
+     */
+    static String findKeyByKey(Object conditions, Map<String, ?> readers) {
+        return find(conditions, readers, false, null);
+    }
+
+    private static String find(Object conditions, Map<String, ?> readers, boolean shortcuts, String reader) {
         if (conditions instanceof List) {
             for (Object entry : (List<?>) conditions) {
-                String found = find(entry, readers);
+                String found = find(entry, readers, shortcuts, reader);
                 if (found != null) return found;
             }
             return null;
         }
         if (!(conditions instanceof Map)) return null;
         Map<?, ?> record = (Map<?, ?>) conditions;
+        if (shortcuts) {
+            // Nearly every record a released CLI writes is a group or a plain comparison. Each is
+            // known from its size and a few lookups, with nothing built, where the walk below
+            // looks for groups, then kinds, then goes through the keys one by one.
+            int size = record.size();
+            if (size == 1) {
+                Object children = groupChildren(record);
+                if (children != null) return find(children, readers, true, reader);
+            } else if ((size == 2 || size == 3) && plainComparison(record, size, reader)) {
+                return null;
+            }
+        }
         String group = firstKey(record, GROUPS, null);
         if (group != null) {
             Object other = unknownKey(record, Set.of(), group);
-            return other != null ? "key " + other : find(record.get(group), readers);
+            return other != null ? "key " + other : find(record.get(group), readers, shortcuts, reader);
         }
         String kind = firstKey(record, KINDS, readers);
         if (kind == null) return "comparison " + String.join(",", names(record));
@@ -77,6 +101,44 @@ final class Supported {
             && (!"feature".equals(source) || read.get("variable") instanceof String);
         return fits ? null : "valueFrom " + String.join(",", names(read));
     }
+
+    /** What a record of one key holds when that key is {@code and}, {@code or} or {@code not}, or null. */
+    private static Object groupChildren(Map<?, ?> record) {
+        Object children = record.get("and");
+        if (children == null) children = record.get("or");
+        if (children == null) children = record.get("not");
+        return children;
+    }
+
+    /**
+     * Whether a record of two or three keys is a comparison with a known operator and at most a
+     * value, such as {@code { attribute, operator, value }}, which holds nothing this SDK does not
+     * know. An attribute or a variable takes exactly those keys, and so does the leaf of the
+     * {@link #shortcutReader}, if there is one.
+     */
+    private static boolean plainComparison(Map<?, ?> record, int size, String reader) {
+        Object operator = record.get("operator");
+        if (!(operator instanceof String) || Operator.lookup((String) operator) == null) return false;
+        if (size == 3 && !record.containsKey("value")) return false;
+        // With the operator and the value counted, one key is left, which names the kind.
+        if (record.containsKey("attribute") || record.containsKey("variable")) return true;
+        return reader != null && record.containsKey(reader);
+    }
+
+    /**
+     * A package's one reader, whose leaves the shortcuts take, as packages pass one. With
+     * several, or one named like a key this SDK reads, which could name another kind, null, and
+     * their leaves take the walk.
+     */
+    private static String shortcutReader(Map<String, ?> readers) {
+        if (readers == null || readers.size() != 1) return null;
+        Object name = readers.keySet().iterator().next();
+        return name instanceof String && !OWN_KEYS.contains(name) ? (String) name : null;
+    }
+
+    /** Every key a comparison or a group of this SDK can have. */
+    private static final Set<String> OWN_KEYS = Set.of("and", "or", "not", "attribute", "variable", "feature",
+        "operator", "value", "valueFrom", "regexFlags", "path", "enabled", "variation");
 
     /**
      * The warning's details for conditions with a construct this SDK does not know. A package
