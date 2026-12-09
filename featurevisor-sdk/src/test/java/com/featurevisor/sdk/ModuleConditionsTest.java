@@ -71,9 +71,12 @@ class ModuleConditionsTest {
         // `value` is always a value, even an object naming a reader.
         value.put("confirm", "a");
         assertFalse(api.matchConditions(leaf("confirm", "equals", Map.of("input", "password")), Map.of(), readers));
-        // A pattern read from a value never runs, nor a source no reader answers.
+        // A pattern read from a value never runs, nor a source neither the SDK nor a reader knows.
         assertFalse(api.matchConditions(Map.of("input", "confirm", "operator", "matches", "valueFrom", Map.of("input", "password")), Map.of(), readers));
+        assertFalse(api.matchConditions(Map.of("not", List.of(Map.of("input", "confirm", "operator", "equals", "valueFrom", Map.of("session", "country")))), Map.of(), readers));
+        // An attribute is read from the context, as any comparison reads it.
         assertFalse(api.matchConditions(Map.of("input", "confirm", "operator", "equals", "valueFrom", Map.of("attribute", "country")), Map.of(), readers));
+        assertTrue(api.matchConditions(Map.of("input", "confirm", "operator", "equals", "valueFrom", Map.of("attribute", "country")), Map.of("country", "a"), readers));
         // Without a reader for its kind, a leaf does not match.
         assertFalse(api.matchConditions(leaf("accountType", "equals", "business"), Map.of()));
         // Absent differs from null.

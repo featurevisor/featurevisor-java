@@ -14,9 +14,9 @@ public class WarmEvaluationContractTest {
     @Test
     @SuppressWarnings("unchecked")
     public void testDiagnosticMutationCannotEscapeIntoCachedExpressionsWithIdenticalSource() throws Exception {
+        // Only keys a comparison knows: any other, such as metadata, fails the block closed before it is matched.
         String source = """
-            {"attribute":"country","operator":"matches","value":"[",
-             "metadata":{"notes":[{"text":"original"}]}}
+            {"attribute":"country","operator":"matches","value":"["}
             """;
         DatafileContent datafile = DatafileContent.fromJson("""
             {"schemaVersion":"2","revision":"diagnostic-ownership","features":{},
@@ -41,14 +41,9 @@ public class WarmEvaluationContractTest {
                 }
                 diagnostics.add(diagnostic);
                 Map<String, Object> condition = (Map<String, Object>) diagnostic.getDetails().get("condition");
-                Map<String, Object> metadata = (Map<String, Object>) condition.get("metadata");
-                List<Object> notes = (List<Object>) metadata.get("notes");
-                Map<String, Object> note = (Map<String, Object>) notes.get(0);
-                observed.add(List.of(condition.get("operator"), condition.get("value"), note.get("text")));
+                observed.add(List.of(condition.get("operator"), condition.get("value")));
                 condition.put("operator", "equals");
                 condition.put("value", "nl");
-                note.put("text", "changed");
-                notes.add("changed");
             }));
         Map<String, Object> context = Map.of("country", "nl");
 
@@ -63,7 +58,7 @@ public class WarmEvaluationContractTest {
         assertEquals(4, diagnostics.size());
         for (int index = 0; index < diagnostics.size(); index++) {
             FeaturevisorDiagnostic diagnostic = diagnostics.get(index);
-            assertEquals(List.of("matches", "[", "original"), observed.get(index));
+            assertEquals(List.of("matches", "["), observed.get(index));
             assertEquals(FeaturevisorLogLevel.WARN, diagnostic.getLevel());
             assertTrue(diagnostic.getOriginalError() instanceof java.util.regex.PatternSyntaxException);
             assertEquals(((Exception) diagnostic.getOriginalError()).getMessage(), diagnostic.getMessage());

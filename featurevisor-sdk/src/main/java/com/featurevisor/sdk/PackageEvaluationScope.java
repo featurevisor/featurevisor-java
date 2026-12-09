@@ -3,7 +3,11 @@ package com.featurevisor.sdk;
 import java.util.Collections;
 import java.util.Map;
 
-/** What a package evaluation's callback reads with. */
+/**
+ * What a package evaluation's callback reads with. Its conditions answer in one dependency
+ * session, which is not safe to share between threads, so use a scope only on the thread that
+ * runs its callback. Separate package evaluations are safe from many threads.
+ */
 public interface PackageEvaluationScope {
     /** The context after every module's {@code beforeEvaluation}, as a getter's conditions see it. */
     Map<String, Object> getContext();

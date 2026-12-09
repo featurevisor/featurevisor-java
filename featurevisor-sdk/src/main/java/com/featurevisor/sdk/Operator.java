@@ -53,8 +53,22 @@ public enum Operator {
 
     private final String value;
 
+    private static final java.util.Map<String, Operator> BY_VALUE = byValue();
+
+    private static java.util.Map<String, Operator> byValue() {
+        java.util.Map<String, Operator> byValue = new java.util.HashMap<>();
+        for (Operator operator : values()) byValue.put(operator.value, operator);
+        return java.util.Map.copyOf(byValue);
+    }
+
     Operator(String value) {
         this.value = value;
+    }
+
+    /** The operator a datafile names, or null for one this SDK does not know. */
+    static Operator lookup(String value) {
+        // An immutable map refuses to look up null.
+        return value == null ? null : BY_VALUE.get(value);
     }
 
     @JsonValue
@@ -64,12 +78,8 @@ public enum Operator {
 
     @JsonCreator
     public static Operator fromValue(String value) {
-        for (Operator operator : values()) {
-            if (operator.value.equals(value)) {
-                return operator;
-            }
-        }
-
+        Operator operator = lookup(value);
+        if (operator != null) return operator;
         throw new IllegalArgumentException("Unknown condition operator: " + value);
     }
 }

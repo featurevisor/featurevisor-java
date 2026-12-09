@@ -2,9 +2,11 @@ package com.featurevisor.sdk;
 
 import com.featurevisor.sdk.Condition;
 import com.featurevisor.sdk.Operator;
+import java.util.EnumSet;
 import java.util.Map;
 import java.util.List;
 import java.util.Date;
+import java.util.Set;
 import java.util.regex.Pattern;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -81,35 +83,6 @@ public class Conditions {
     @FunctionalInterface
     interface GetRegex {
         Pattern getRegex(String regexString, String regexFlags);
-    }
-
-    /**
-     * Check if a path exists in a context object
-     * @param context The context object
-     * @param path The dot-separated path
-     * @return True if the path exists
-     */
-    private static boolean pathExists(Map<String, Object> context, String path) {
-        if (path.indexOf(".") == -1) {
-            return context.containsKey(path);
-        }
-
-        String[] keys = path.split("\\.");
-        Object current = context;
-
-        for (String key : keys) {
-            if (!(current instanceof Map)) {
-                return false;
-            }
-            @SuppressWarnings("unchecked")
-            Map<String, Object> map = (Map<String, Object>) current;
-            if (!map.containsKey(key)) {
-                return false;
-            }
-            current = map.get(key);
-        }
-
-        return true;
     }
 
     /**
@@ -191,9 +164,91 @@ public class Conditions {
             return false;
         }
 
-        Object contextValue = ContextUtils.getValueFromContext(context, attribute);
+        // Two attributes compared. Only an attribute is read from the context alone.
+        if (condition.getValueFrom() != null) {
+            Object from = condition.getValueFrom().get("attribute");
+            if (!(from instanceof String)) return false;
+            Object left = readAttribute(context, attribute);
+            Object other = left == ConditionReader.ABSENT ? left : readAttribute(context, (String) from);
+            return readsAreMatched(left, other, operator);
+        }
 
-        return valueIsMatched(contextValue, pathExists(context, attribute), operator, value, regexFlags, getRegex);
+        // One walk through the context, which tells a missing path from a present null.
+        Object read = readAttribute(context, attribute);
+        boolean present = read != ConditionReader.ABSENT;
+        return valueIsMatched(present ? read : null, present, operator, value, regexFlags, getRegex);
+    }
+
+    /**
+     * The value at a dotted path in the context, or {@link ConditionReader#ABSENT} when the path
+     * is missing, which differs from a present null.
+     */
+    static Object readAttribute(Map<String, Object> context, String path) {
+        if (context == null) return ConditionReader.ABSENT;
+        if (path.indexOf('.') == -1) {
+            Object value = context.get(path);
+            return value != null || context.containsKey(path) ? value : ConditionReader.ABSENT;
+        }
+        Object current = context;
+        for (String key : path.split("\\.")) {
+            if (!(current instanceof Map)) return ConditionReader.ABSENT;
+            Map<?, ?> map = (Map<?, ?>) current;
+            Object next = map.get(key);
+            if (next == null && !map.containsKey(key)) return ConditionReader.ABSENT;
+            current = next;
+        }
+        return current;
+    }
+
+    /** Operators that match when only the other side of a comparison is missing. */
+    private static final Set<Operator> NEGATIVES = EnumSet.of(Operator.NOT_EQUALS, Operator.NOT_IN,
+        Operator.NOT_INCLUDES, Operator.NOT_INCLUDES_ANY, Operator.NOT_CONTAINS, Operator.SEMVER_NOT_EQUALS);
+
+    /**
+     * Operators that never compare with a read: patterns, which are never read from a value, and
+     * those that take no value at all.
+     */
+    private static final Set<Operator> NEVER_READ = EnumSet.of(Operator.MATCHES, Operator.NOT_MATCHES,
+        Operator.EXISTS, Operator.NOT_EXISTS, Operator.IS_NULL, Operator.NOT_NULL, Operator.EMPTY, Operator.NOT_EMPTY);
+
+    /**
+     * Compares two reads, the left side and what {@code valueFrom} reads, either of which may be
+     * {@link ConditionReader#ABSENT}. A missing side follows one safe rule: no operator matches a
+     * missing left side, and with only the other side missing, each negative operator matches as
+     * the complement of its positive one. Patterns are never read, and operators that take no
+     * value never compare with a read, so none of them match. An operator this SDK does not know,
+     * null here, matches nothing either.
+     */
+    static boolean readsAreMatched(Object left, Object other, Operator operator) {
+        if (operator == null || left == ConditionReader.ABSENT || NEVER_READ.contains(operator)) return false;
+        if (other == ConditionReader.ABSENT) return NEGATIVES.contains(operator);
+        // Patterns returned above, so no regular expression is ever asked for.
+        return valueIsMatched(left, true, operator, other, null, (pattern, flags) -> null);
+    }
+
+    /**
+     * As the comparison below, where a leaf with no {@code value} compares with nothing, as
+     * JavaScript compares with undefined: {@code equals} matches only a missing read,
+     * {@code notEquals} only a present one, and nothing is included in or left out of a list.
+     */
+    static boolean valueIsMatched(
+            Object contextValue,
+            boolean present,
+            Operator operator,
+            Object value,
+            boolean hasValue,
+            String regexFlags,
+            GetRegex getRegex) {
+        if (!hasValue) {
+            switch (operator) {
+                case EQUALS: return !present;
+                case NOT_EQUALS: return present;
+                case INCLUDES:
+                case NOT_INCLUDES: return false;
+                default: break;
+            }
+        }
+        return valueIsMatched(contextValue, present, operator, value, regexFlags, getRegex);
     }
 
     /** Shared comparison semantics for context conditions and variable requirements. */

@@ -94,12 +94,27 @@ class InstanceEvaluationDataProvider {
 
     synchronized int getCachedDependencyIndexCount() { return dependencyIndex == null ? 0 : 1; }
 
+    int getCachedParsedTextCount() { return parsedExpressionCache.size(); }
+
     // Cache for regex patterns to avoid creating new objects for the same regex
     private Map<String, Pattern> regexCache;
     private Map<String, Object> parsedExpressionCache;
+    /**
+     * A definition normalized once for this datafile, and shared with the next one by a partial
+     * update that keeps it. The value is written once, under the lock, and read without it, so a
+     * cached read takes no lock.
+     */
     private static final class EntityCache<T> {
-        private T value;
+        private volatile T value;
+
+        /** The normalized definition, or null before the first read. */
+        T peek() {
+            return value;
+        }
+
         T get(java.util.function.Supplier<Normalize.Result<T>> normalize, InstanceEvaluationDataProvider owner) {
+            T cached = value;
+            if (cached != null) return cached;
             Normalize.Result<T> result;
             synchronized (this) {
                 if (value != null) return value;
@@ -147,6 +162,104 @@ class InstanceEvaluationDataProvider {
         return schemaVersion;
     }
 
+    /** The release of Featurevisor that built the datafile, when it says. */
+    String getFeaturevisorVersion() {
+        return featurevisorVersion;
+    }
+
+    /**
+     * A package's conditions object, by identity, with the names of the readers it was matched
+     * with. Made once per match, for the lookup and the store after a miss, with its hash worked
+     * out once.
+     */
+    static final class PackageCheck {
+        private final Object conditions;
+        private final String readers;
+        private final int hash;
+        PackageCheck(Object conditions, String readers) {
+            this.conditions = conditions;
+            this.readers = readers;
+            this.hash = 31 * System.identityHashCode(conditions) + readers.hashCode();
+        }
+        @Override public boolean equals(Object other) {
+            return other instanceof PackageCheck && ((PackageCheck) other).conditions == conditions
+                && ((PackageCheck) other).readers.equals(readers);
+        }
+        @Override public int hashCode() { return hash; }
+    }
+
+    /** How many conditions the package check cache holds before it starts over. */
+    static final int PACKAGE_CHECKS_KEPT = 1000;
+
+    /**
+     * What each package's conditions hold that this SDK does not know, or "" for nothing, for this
+     * datafile. A new datafile starts empty, so its conditions are checked and reported again.
+     */
+    private volatile Map<PackageCheck, String> packageChecks = new ConcurrentHashMap<>();
+
+    /**
+     * The names of a package's readers as one key, whatever order they were given in. A single
+     * reader, as packages pass, costs nothing.
+     */
+    static String readerNames(Map<String, ?> readers) {
+        if (readers == null || readers.isEmpty()) return "";
+        if (readers.size() == 1) return readers.keySet().iterator().next();
+        String[] names = readers.keySet().toArray(new String[0]);
+        java.util.Arrays.sort(names);
+        return String.join("\u0000", names);
+    }
+
+    /**
+     * What an earlier check of a package's conditions with these readers found: "" for nothing,
+     * the construct this SDK does not know, or null when they have not been checked.
+     */
+    String checkedPackageConditions(PackageCheck check) {
+        return packageChecks.get(check);
+    }
+
+    /**
+     * Keeps what checking a package's conditions found, null for nothing. Past
+     * {@link #PACKAGE_CHECKS_KEPT} conditions, as a package that makes them up at run time
+     * reaches, the cache starts over, which only costs checking them again, since what was
+     * reported is kept apart. It starts over as a new map, since clearing a full one locks each
+     * of its bins in turn.
+     */
+    void keepPackageCheck(PackageCheck check, String construct) {
+        Map<PackageCheck, String> checks = packageChecks;
+        if (checks.size() >= PACKAGE_CHECKS_KEPT) packageChecks = checks = new ConcurrentHashMap<>(PACKAGE_CHECKS_KEPT);
+        checks.put(check, construct == null ? "" : construct);
+    }
+
+    int getCachedPackageCheckCount() { return packageChecks.size(); }
+
+    /** How many reports the package report set holds before it starts over. */
+    static final int PACKAGE_REPORTS_KEPT = 1000;
+
+    /**
+     * What package entries have reported, by type, key, reader names and construct, for this
+     * datafile. The conditions themselves are never kept, so text a package builds at run time
+     * cannot grow it with every call, and entries a package names at run time cannot grow it
+     * past {@link #PACKAGE_REPORTS_KEPT}.
+     */
+    private final java.util.Set<List<String>> packageReports = ConcurrentHashMap.newKeySet();
+
+    int getCachedPackageReportCount() { return packageReports.size(); }
+
+    /**
+     * Whether a package's entry reports a construct this SDK does not know now: the first time
+     * for each entry, set of readers and construct, so two entries with the same conditions both
+     * say they are affected, and one entry says each construct once. Past
+     * {@link #PACKAGE_REPORTS_KEPT} reports the set starts over, as JavaScript's caches do, so a
+     * construct never reported before still reports, and one reported before reports again at
+     * most once each time the set starts over, never on every call.
+     */
+    boolean firstPackageReport(String type, String key, String readers, String construct) {
+        List<String> report = java.util.Arrays.asList(type, key, readers, construct);
+        if (packageReports.contains(report)) return false;
+        if (packageReports.size() >= PACKAGE_REPORTS_KEPT) packageReports.clear();
+        return packageReports.add(report);
+    }
+
     public DatafileContent getDatafile() {
         DatafileContent datafile = new DatafileContent();
         datafile.setSchemaVersion(this.schemaVersion);
@@ -171,7 +284,11 @@ class InstanceEvaluationDataProvider {
             return null;
         }
 
-        return normalizedSegments.get(segmentKey).get(() -> Normalize.segment(segmentKey, segment, false), this);
+        // A cached read builds no normalizing callback.
+        EntityCache<Segment> cache = normalizedSegments.get(segmentKey);
+        Segment cached = cache.peek();
+        return cached != null ? cached
+            : cache.get(() -> Normalize.segment(segmentKey, segment, false, featurevisorVersion), this);
     }
 
     public List<String> getFeatureKeys() {
@@ -180,20 +297,33 @@ class InstanceEvaluationDataProvider {
 
     public Feature getFeature(String featureKey) {
         Feature source = features.get(featureKey);
-        return source == null ? null : normalizedFeatures.get(featureKey).get(() -> Normalize.feature(featureKey, source, false), this);
+        if (source == null) return null;
+        EntityCache<Feature> cache = normalizedFeatures.get(featureKey);
+        Feature cached = cache.peek();
+        return cached != null ? cached
+            : cache.get(() -> Normalize.feature(featureKey, source, false, featurevisorVersion), this);
     }
 
     public List<String> getGlobalVariableKeys() { return new ArrayList<>(variables.keySet()); }
     public GlobalVariable getGlobalVariable(String key) {
         GlobalVariable source = variables.get(key);
-        return source == null ? null : normalizedVariables.get(key).get(() -> Normalize.variable(key, source, false), this);
+        if (source == null) return null;
+        EntityCache<GlobalVariable> cache = normalizedVariables.get(key);
+        GlobalVariable cached = cache.peek();
+        return cached != null ? cached
+            : cache.get(() -> Normalize.variable(key, source, false, featurevisorVersion), this);
     }
 
+    /** Reports what normalizing definitions found: conditions that fail to parse, and those with a construct this SDK does not know. */
     void reportErrors(List<Map<String, Object>> errors) {
         for (Map<String, Object> error : errors) {
             Map<String, Object> details = new LinkedHashMap<>(error);
-            details.put("code", "conditions_parse_error");
-            diagnostics.error("Error parsing conditions", details);
+            if (Supported.CODE.equals(details.get("code"))) {
+                diagnostics.warn(Supported.message(details.get("construct")), details);
+            } else {
+                details.put("code", "conditions_parse_error");
+                diagnostics.error("Error parsing conditions", details);
+            }
         }
     }
 
@@ -228,6 +358,14 @@ class InstanceEvaluationDataProvider {
 
         return feature.getVariations() != null && !feature.getVariations().isEmpty();
     }
+
+    /**
+     * {@link #getRegex} as the comparisons take it, made once for the datafile rather than as a
+     * new lambda for every comparison.
+     */
+    private final Conditions.GetRegex regexes = this::getRegex;
+
+    Conditions.GetRegex regexes() { return regexes; }
 
     public Pattern getRegex(String regexString, String regexFlags) {
         String flags = regexFlags != null ? regexFlags : "";
@@ -269,7 +407,7 @@ class InstanceEvaluationDataProvider {
             return false;
         }
 
-        Conditions.GetRegex getRegex = (regexString, regexFlags) -> this.getRegex(regexString, regexFlags);
+        Conditions.GetRegex getRegex = regexes;
 
         // Handle Condition object
         if (conditions instanceof Condition) {
@@ -298,18 +436,22 @@ class InstanceEvaluationDataProvider {
                     Condition condition = new Condition();
                     condition.setAttribute((String) conditionMap.get("attribute"));
 
-                    String operatorStr = (String) conditionMap.get("operator");
-                    if (operatorStr != null) {
-                        for (Operator op : Operator.values()) {
-                            if (op.getValue().equals(operatorStr)) {
-                                condition.setOperator(op);
-                                break;
-                            }
-                        }
+                    // An operator that is not text names no comparison, so it does not match,
+                    // as one this SDK does not know or none at all.
+                    Object operatorValue = conditionMap.get("operator");
+                    if (operatorValue != null && !(operatorValue instanceof String)) return false;
+                    if (operatorValue != null) {
+                        condition.setOperator(Operator.lookup((String) operatorValue));
                     }
 
                     condition.setValue(conditionMap.get("value"));
                     condition.setRegexFlags((String) conditionMap.get("regexFlags"));
+                    Object from = conditionMap.get("valueFrom");
+                    if (from != null) {
+                        // A valueFrom that is not an object reads nothing, so it never matches.
+                        if (!(from instanceof Map)) return false;
+                        condition.setValueFrom((Map<String, Object>) from);
+                    }
 
                     return Conditions.conditionIsMatched(condition, context, getRegex);
                 } catch (Exception e) {
@@ -536,11 +678,21 @@ class InstanceEvaluationDataProvider {
         }
 
         Object parsed = parseConditionsUncached(conditionsStr);
-        if (parsed != null && parsed != conditions) {
-            Object existing = parsedExpressionCache.putIfAbsent(conditionsStr, parsed);
-            return existing != null ? existing : parsed;
-        }
-        return parsed;
+        return parsed != null && parsed != conditions ? keepParsed(conditionsStr, parsed) : parsed;
+    }
+
+    /** How many texts the parse cache holds before it starts over, as JavaScript's does. */
+    static final int PARSED_TEXTS_KEPT = 1000;
+
+    /**
+     * Keeps a parse of conditions or segments text. Past {@link #PARSED_TEXTS_KEPT} texts, as a
+     * package building conditions at run time reaches, the cache starts over, so it cannot grow
+     * without bound.
+     */
+    private Object keepParsed(String text, Object parsed) {
+        if (parsedExpressionCache.size() >= PARSED_TEXTS_KEPT) parsedExpressionCache.clear();
+        Object existing = parsedExpressionCache.putIfAbsent(text, parsed);
+        return existing != null ? existing : parsed;
     }
 
     private Object parseConditionsUncached(String conditions) {
@@ -569,8 +721,7 @@ class InstanceEvaluationDataProvider {
                     if (parsed == null) {
                         return null;
                     }
-                    Object existing = parsedExpressionCache.putIfAbsent(segmentsStr, parsed);
-                    return existing != null ? existing : parsed;
+                    return keepParsed(segmentsStr, parsed);
                 } catch (Exception e) {
                     throw new IllegalArgumentException("Error parsing segments", e);
                 }

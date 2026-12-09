@@ -290,6 +290,8 @@ final class EvaluationSession {
     }
 
     private static Object copy(Object value) {
+        // A variable read with no value is kept as itself, so the memo tells it from null.
+        if (value == ConditionReader.ABSENT) return value;
         try {
             return copy(value, new Traversal(), 0);
         } catch (RuntimeException error) {

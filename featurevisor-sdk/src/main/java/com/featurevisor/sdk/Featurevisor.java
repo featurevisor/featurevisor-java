@@ -370,6 +370,7 @@ public class Featurevisor {
                         Object parsed = conditions instanceof String && Normalize.stringified((String) conditions)
                             ? dependencies.getInstanceEvaluationDataProvider().parseConditionsIfStringified(conditions)
                             : conditions;
+                        if (packageConditionsUnsupported(parsed, dependencies, type, key)) return false;
                         boolean matched = Evaluate.conditionsAreMatched(parsed, dependencies);
                         session.throwIfFatal();
                         return matched;
@@ -383,6 +384,37 @@ public class Featurevisor {
         } finally {
             if (ownsRoot) session.endRoot();
         }
+    }
+
+    /**
+     * Whether a package's conditions hold a construct neither this SDK nor the package's readers
+     * know, so they do not match. Each conditions object is checked once per datafile and set of
+     * reader names, since a leaf only a reader answers is unknown without it. Each entry, by the
+     * package's type and key, reports a construct once per datafile and set of reader names, so
+     * two entries with the same conditions both say they are affected.
+     */
+    private boolean packageConditionsUnsupported(Object conditions, EvaluateOptions dependencies, String type, String key) {
+        if (!(conditions instanceof Map) && !(conditions instanceof List)) return false;
+        InstanceEvaluationDataProvider data = dependencies.getInstanceEvaluationDataProvider();
+        Map<String, ConditionReader> readers = dependencies.getReaders();
+        String names = InstanceEvaluationDataProvider.readerNames(readers);
+        InstanceEvaluationDataProvider.PackageCheck check = new InstanceEvaluationDataProvider.PackageCheck(conditions, names);
+        String construct = data.checkedPackageConditions(check);
+        if (construct == null) {
+            construct = Supported.find(conditions, readers);
+            data.keepPackageCheck(check, construct);
+            if (construct == null) return false;
+        } else if (construct.isEmpty()) {
+            return false;
+        }
+        if (data.firstPackageReport(type, key, names, construct)) {
+            reportDiagnostic(new FeaturevisorDiagnostic()
+                .level(FeaturevisorLogLevel.WARN)
+                .code(Supported.CODE)
+                .message(Supported.message(construct))
+                .details(Supported.details(type, key, construct, data.getFeaturevisorVersion())), null);
+        }
+        return true;
     }
 
     private void reportPackageError(String message, String type, String key, Throwable error, FeaturevisorModule module) {
@@ -414,6 +446,7 @@ public class Featurevisor {
             Object parsed = conditions instanceof String && Normalize.stringified((String) conditions)
                 ? evaluateOptions.getInstanceEvaluationDataProvider().parseConditionsIfStringified(conditions)
                 : conditions;
+            if (packageConditionsUnsupported(parsed, evaluateOptions, type, options.getKey())) return false;
             boolean matched = Evaluate.conditionsAreMatched(parsed, evaluateOptions);
             session.throwIfFatal();
             return matched;

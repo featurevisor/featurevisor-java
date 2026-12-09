@@ -91,7 +91,7 @@ The SDK is published to GitHub Packages. Add the repository and the dependency t
     <dependency>
         <groupId>com.featurevisor</groupId>
         <artifactId>featurevisor-java</artifactId>
-        <version>5.1.0</version>
+        <version>5.2.0</version>
     </dependency>
 </dependencies>
 ```
@@ -163,7 +163,7 @@ Create one instance and reuse it. On a server that handles many users, give each
 
 ### Concurrency
 
-Evaluations are safe from many threads once an instance is set up. Apply changes, such as `setDatafile`, `setContext`, `setStickyFeatures`, `setStickyVariables`, `addModule`, `removeModule` and `close`, from one thread at a time, never during evaluations. Module, event and diagnostic callbacks synchronize any state of their own.
+Evaluations are safe from many threads once an instance is set up. A package evaluation's scope is the exception: its conditions answer in one dependency session, so use it only on the thread that runs its callback. Apply changes, such as `setDatafile`, `setContext`, `setStickyFeatures`, `setStickyVariables`, `addModule`, `removeModule` and `close`, from one thread at a time, never during evaluations. Module, event and diagnostic callbacks synchronize any state of their own.
 
 ## Context
 
@@ -556,6 +556,8 @@ Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOp
 f.setLogLevel(FeaturevisorLogLevel.WARN);
 ```
 
+The Java SDK does not report `condition_read_missing`, the optional `DEBUG` diagnostic for a comparison that [reads its other side](https://featurevisor.com/docs/conditions/#compare-with-another-value) and finds nothing on one side.
+
 To send diagnostics somewhere other than the console, pass a handler:
 
 ```java
@@ -572,6 +574,10 @@ Every diagnostic has a level, a code, a message and a details map. Values about 
 `conditions_parse_error` is an `ERROR` diagnostic for malformed stringified conditions. It fires once per selector per datafile load, on first read for v4 datafiles and during `setDatafile` for v3 datafiles. Its details contain `conditions` with the raw string, `entityType` and `entityKey`.
 
 The whole malformed selector evaluates to `false`, even under `not`, while other entities keep working and `setDatafile` returns `true` for an otherwise valid datafile. A malformed root gate is unmet and reports `conditions_unmet`.
+
+`condition_unsupported` is a `WARN` diagnostic for conditions written for a newer release than the SDK, such as an operator or a `valueFrom` source it does not know. Its details contain `entityType`, `entityKey`, `construct`, naming what the SDK did not know, and the datafile's `featurevisorVersion`. It fires once per definition and datafile, and a package's conditions, such as a schema's, report it too. The whole conditions block that holds the construct evaluates to `false`, even under `not`, as a parse failure does. Upgrade the SDK, or keep the construct out of the datafile with [`engines`](https://featurevisor.com/docs/targets/#applications-on-older-sdks) on its target.
+
+Replacing an entity, either in a full replacement or a partial merge, allows its diagnostic to fire again. Retained entities do not repeat it.
 
 Dependency cycles fail the whole evaluation with reason `error`. SDK evaluation errors return the ordinary false or `null` result, and other entities keep working.
 
@@ -701,7 +707,7 @@ f.removeModule("audit");
 A package, such as [schemas](#schemas), reads the datafile through the API `setup` receives:
 
 - `getEntry(section, key)` returns an entry of a section, a top level key besides Featurevisor's own whose value is an object, such as `schemas`. Treat it as read only. `getEntryKeys(section)` lists a section's keys.
-- `matchConditions(conditions, context, options)` answers the package's own conditions with the instance's engine, segments and feature leaves included. `MatchConditionsOptions` readers answer leaves only the package knows, such as `input`.
+- `matchConditions(conditions, context, options)` answers the package's own conditions with the instance's engine, segments and feature leaves included. `MatchConditionsOptions` readers answer leaves only the package knows, such as `input`. [`valueFrom`](https://featurevisor.com/docs/conditions/#compare-with-another-value) reads either side from them, `{ "input": "email" }`, or from the context and variables as any comparison does, so an attribute compares with a field, and a field with a global variable. A condition that cannot be answered does not match and reports `condition_match_error` or `evaluation_error`, and one the SDK does not know reports `condition_unsupported`.
 - `evaluate(new PackageEvaluationRequest(type, key).context(context), scope -> ...)` evaluates the package's own entry as a getter evaluates a flag. Every module's `beforeEvaluation` runs first, with `getType()` and `getKey()` naming the entry, and the conditions the callback answers with `scope.matchConditions(conditions, readers)` read the context the modules leave, in one dependency session.
 
 Feature and variable leaves reach modules as dependencies, naming the package's entry as their requester. A module with no evaluation callbacks, such as a package's, costs evaluations nothing.
@@ -720,7 +726,7 @@ They are a separate artifact, released with the same version as the SDK:
 <dependency>
   <groupId>com.featurevisor</groupId>
   <artifactId>featurevisor-schemas</artifactId>
-  <version>5.1.0</version>
+  <version>5.2.0</version>
 </dependency>
 ```
 
@@ -996,7 +1002,7 @@ Add the provider with the same version as the Featurevisor Java SDK:
 <dependency>
   <groupId>com.featurevisor</groupId>
   <artifactId>featurevisor-openfeature</artifactId>
-  <version>5.1.0</version>
+  <version>5.2.0</version>
 </dependency>
 ```
 
@@ -1157,7 +1163,7 @@ mvn -pl featurevisor-sdk test-compile dependency:build-classpath -Dmdep.outputFi
 node scripts/test-runtime-commands.mjs ../featurevisor java \
   -cp "featurevisor-sdk/target/classes:$(cat featurevisor-sdk/target/runtime-classpath.txt)" \
   com.featurevisor.cli.CLI
-bash scripts/test-release.sh 5.1.0
+bash scripts/test-release.sh 5.2.0
 ```
 
 These checks create temporary flat, environment and sets projects without changing the monorepo or downloading packages. The classpath command above uses the POSIX `:` separator.
@@ -1178,12 +1184,21 @@ $ make verify-artifacts
 
 ### Releasing
 
-The SDK, schemas, provider and parent POM share version `5.1.0`. Before tagging, run `bash scripts/verify-release.sh v5.1.0` to check the Maven revision, CLI and every README installation example.
+The SDK, schemas, provider and parent POM share version `5.2.0`. Before tagging, run `bash scripts/verify-release.sh v5.2.0` to check the Maven revision, CLI and every README installation example.
 
 1. Merge the release changes into `main`.
 2. Tag the release with a `v` prefix, such as `vX.Y.Z`, and push the tag.
 3. GitHub Actions verifies and publishes the parent POM, Java SDK, schemas and OpenFeature provider to [GitHub Packages](https://github.com/orgs/featurevisor/packages?repo_name=featurevisor-java).
 4. Create the corresponding [GitHub release](https://github.com/featurevisor/featurevisor-java/releases).
+
+### Release notes for 5.2.0
+
+Changes in 5.2.0 that an application may notice:
+
+- Conditions written for a newer release than the SDK, such as an operator, a key or a `valueFrom` source it does not know, fail closed and report `condition_unsupported`, in definitions and in a package's conditions alike.
+- A comparison can read its other side through `valueFrom`, from the context, a global variable or a feature's variable, and in a package's conditions from its readers.
+- An attribute comparison whose operator is not text, such as `5`, reported `condition_match_error`. It now does not match without a warning, like a comparison with no operator. Its answers are unchanged.
+- A comparison lint refuses, which Core never writes, does not match and never fails the evaluation: the next rule is tried, and `not` around it matches.
 
 ## License
 

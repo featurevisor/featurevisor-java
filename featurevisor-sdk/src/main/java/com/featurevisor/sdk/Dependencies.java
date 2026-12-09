@@ -69,14 +69,28 @@ final class Dependencies {
             for (Object child : (List<?>) value) visit(index, child, dependent);
         } else if (value instanceof Map) {
             Map<?, ?> map = (Map<?, ?>) value;
-            if (map.get("variable") instanceof String) {
-                if (map.get("feature") instanceof String) add(index, 0, (String) map.get("feature"), dependent);
-                else add(index, 1, (String) map.get("variable"), dependent);
-            } else if (map.get("feature") instanceof String) add(index, 0, (String) map.get("feature"), dependent);
-            else if (!map.containsKey("attribute")) {
+            if (!read(index, map, dependent) && !map.containsKey("attribute")) {
                 for (String group : List.of("and", "or", "not")) if (map.containsKey(group)) visit(index, map.get(group), dependent);
             }
+            // The other side of a comparison can read a variable or a feature's variable too, so
+            // a change to it can change the dependent's answer.
+            Object from = map.get("valueFrom");
+            if (from instanceof Map && !(((Map<?, ?>) from).get("attribute") instanceof String)) read(index, (Map<?, ?>) from, dependent);
         }
+    }
+
+    /** Adds the feature or global variable one side of a comparison reads, and says whether it read one. */
+    private static boolean read(Index index, Map<?, ?> side, String dependent) {
+        if (side.get("variable") instanceof String) {
+            if (side.get("feature") instanceof String) add(index, 0, (String) side.get("feature"), dependent);
+            else add(index, 1, (String) side.get("variable"), dependent);
+            return true;
+        }
+        if (side.get("feature") instanceof String) {
+            add(index, 0, (String) side.get("feature"), dependent);
+            return true;
+        }
+        return false;
     }
     private static void selectors(Index index, Object conditions, Object segments, List<Object> required, String dependent) {
         visit(index, conditions, dependent);

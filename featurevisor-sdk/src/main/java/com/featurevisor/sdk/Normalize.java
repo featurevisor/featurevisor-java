@@ -2,6 +2,7 @@ package com.featurevisor.sdk;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
@@ -24,22 +25,58 @@ final class Normalize {
     private final String kind;
     private final String key;
     private final boolean legacy;
+    private final String featurevisorVersion;
     private final List<Map<String, Object>> errors = new ArrayList<>();
+    /** The first construct this SDK does not know in the definition's conditions, if any. */
+    private String unsupported;
 
-    private Normalize(String kind, String key, boolean legacy) {
-        this.kind = kind; this.key = key; this.legacy = legacy;
+    private Normalize(String kind, String key, boolean legacy, String featurevisorVersion) {
+        this.kind = kind; this.key = key; this.legacy = legacy; this.featurevisorVersion = featurevisorVersion;
     }
+
+    /** The definition's diagnostics, with one for conditions this SDK does not know after any parse errors. */
+    private List<Map<String, Object>> errors() {
+        if (unsupported != null) {
+            Map<String, Object> details = Supported.details(kind, key, unsupported, featurevisorVersion);
+            details.put("code", Supported.CODE);
+            errors.add(details);
+        }
+        return errors;
+    }
+
+    /** A class's constructor and its own instance fields, as {@link #copy} reads and writes them. */
+    private static final class Shape {
+        final Constructor<?> constructor;
+        final Field[] fields;
+        Shape(Constructor<?> constructor, Field[] fields) { this.constructor = constructor; this.fields = fields; }
+    }
+
+    /**
+     * Each class's shape, looked up once. Looking up and opening its fields on every copy took a
+     * fifth of a definition's first read, since each lookup copies every field.
+     */
+    private static final ClassValue<Shape> SHAPES = new ClassValue<>() {
+        @Override
+        protected Shape computeValue(Class<?> type) {
+            List<Field> fields = new ArrayList<>();
+            for (Field field : type.getDeclaredFields()) {
+                if (Modifier.isStatic(field.getModifiers())) continue;
+                field.setAccessible(true);
+                fields.add(field);
+            }
+            // A class that cannot be copied is not kept, so each copy fails as it always has.
+            try { return new Shape(type.getDeclaredConstructor(), fields.toArray(new Field[0])); }
+            catch (NoSuchMethodException error) { throw new IllegalArgumentException(error); }
+        }
+    };
 
     @SuppressWarnings("unchecked")
     static <T> T copy(T source) {
         if (source == null) return null;
+        Shape shape = SHAPES.get(source.getClass());
         try {
-            T result = (T) source.getClass().getDeclaredConstructor().newInstance();
-            for (Field field : source.getClass().getDeclaredFields()) {
-                if (Modifier.isStatic(field.getModifiers())) continue;
-                field.setAccessible(true);
-                field.set(result, field.get(source));
-            }
+            T result = (T) shape.constructor.newInstance();
+            for (Field field : shape.fields) field.set(result, field.get(source));
             return result;
         } catch (ReflectiveOperationException error) { throw new IllegalArgumentException(error); }
     }
@@ -49,18 +86,30 @@ final class Normalize {
         return text.startsWith("{") || text.startsWith("[") || text.startsWith("\"");
     }
 
+    /**
+     * Conditions as the evaluator reads them: parsed when given as JSON text, and
+     * {@link #INVALID} when they fail to parse or hold a construct this SDK does not know, so
+     * they never match, even under {@code not}.
+     */
     private Object parse(Object value) {
-        if (!(value instanceof String) || !stringified((String) value)) return value;
-        try { return JSON.readValue((String) value, Object.class); }
-        catch (Exception error) {
-            Map<String, Object> details = new LinkedHashMap<>();
-            details.put("conditions", value);
-            details.put("entityType", kind);
-            details.put("entityKey", key);
-            details.put("originalError", error);
-            errors.add(details);
-            return INVALID;
+        Object parsed = value;
+        if (value instanceof String && stringified((String) value)) {
+            try { parsed = JSON.readValue((String) value, Object.class); }
+            catch (Exception error) {
+                Map<String, Object> details = new LinkedHashMap<>();
+                details.put("code", "conditions_parse_error");
+                details.put("conditions", value);
+                details.put("entityType", kind);
+                details.put("entityKey", key);
+                details.put("originalError", error);
+                errors.add(details);
+                return INVALID;
+            }
         }
+        String found = Supported.find(parsed, null);
+        if (found == null) return parsed;
+        if (unsupported == null) unsupported = found;
+        return INVALID;
     }
 
     private static Object old(Object value, boolean features) {
@@ -131,8 +180,8 @@ final class Normalize {
         return result;
     }
 
-    static Result<Feature> feature(String key, Feature source, boolean legacy) {
-        Normalize n = new Normalize("feature", key, legacy);
+    static Result<Feature> feature(String key, Feature source, boolean legacy, String featurevisorVersion) {
+        Normalize n = new Normalize("feature", key, legacy, featurevisorVersion);
         Feature value = copy(source);
         Object conditions = n.select(source.getConditions(), null, source.getRequiredFeatures(), false, source.hasConditions());
         if (conditions != null) value.setConditions(conditions);
@@ -167,26 +216,27 @@ final class Normalize {
             }
             value.setVariations(variations);
         }
-        return new Result<>(value, n.errors);
+        return new Result<>(value, n.errors());
     }
 
-    static Result<Segment> segment(String key, Segment source, boolean legacy) {
-        Normalize n = new Normalize("segment", key, legacy);
+    static Result<Segment> segment(String key, Segment source, boolean legacy, String featurevisorVersion) {
+        Normalize n = new Normalize("segment", key, legacy, featurevisorVersion);
         Segment value = copy(source);
         Object conditions = n.parse(source.getConditions());
         value.setConditions(legacy ? old(conditions, false) : conditions);
-        return new Result<>(value, n.errors);
+        value.setAttributeOnly(Evaluate.attributeOnly(value.getConditions()));
+        return new Result<>(value, n.errors());
     }
 
-    static Result<GlobalVariable> variable(String key, GlobalVariable source, boolean legacy) {
-        Normalize n = new Normalize("variable", key, legacy);
+    static Result<GlobalVariable> variable(String key, GlobalVariable source, boolean legacy, String featurevisorVersion) {
+        Normalize n = new Normalize("variable", key, legacy, featurevisorVersion);
         GlobalVariable value = copy(source);
         Object conditions = n.select(source.getConditions(), null, source.getRequiredFeatures(), false, source.hasConditions());
         if (conditions != null) value.setConditions(conditions);
         value.setRequiredFeatures(null); value.setRequiredVariables(null);
         value.setOverrides(n.overrides(source.getOverrides(), legacy));
         value.setOverrideProgram(n.overrides(source.getOverrideProgram(), false));
-        return new Result<>(value, n.errors);
+        return new Result<>(value, n.errors());
     }
 
     static DatafileContent incoming(DatafileContent source, List<Map<String, Object>> errors) {
@@ -194,17 +244,17 @@ final class Normalize {
         if (!"2".equals(source.getSchemaVersion())) return result;
         Map<String, Feature> features = new LinkedHashMap<>();
         source.getFeatures().forEach((key, value) -> {
-            Result<Feature> normalized = feature(key, value, true);
+            Result<Feature> normalized = feature(key, value, true, source.getFeaturevisorVersion());
             features.put(key, normalized.value); errors.addAll(normalized.errors);
         });
         Map<String, Segment> segments = new LinkedHashMap<>();
         source.getSegments().forEach((key, value) -> {
-            Result<Segment> normalized = segment(key, value, true);
+            Result<Segment> normalized = segment(key, value, true, source.getFeaturevisorVersion());
             segments.put(key, normalized.value); errors.addAll(normalized.errors);
         });
         Map<String, GlobalVariable> variables = new LinkedHashMap<>();
         if (source.getVariables() != null) source.getVariables().forEach((key, value) -> {
-            Result<GlobalVariable> normalized = variable(key, value, true);
+            Result<GlobalVariable> normalized = variable(key, value, true, source.getFeaturevisorVersion());
             variables.put(key, normalized.value); errors.addAll(normalized.errors);
         });
         result.setFeatures(features); result.setSegments(segments); result.setVariables(variables);

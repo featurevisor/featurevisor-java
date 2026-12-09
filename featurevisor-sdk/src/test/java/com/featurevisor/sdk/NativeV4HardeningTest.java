@@ -88,7 +88,7 @@ final class NativeV4HardeningTest {
         Feature subject = flag(List.of(attribute)); subject.setRequiredFeatures(List.of("missing"));
         Force force = new Force(); force.setConditions(List.of(attribute)); force.setSegments(List.of("audience"));
         force.setRequiredFeatures(List.of("missing")); subject.setForce(List.of(force));
-        Normalize.Result<Feature> normalized = Normalize.feature("subject", subject, false);
+        Normalize.Result<Feature> normalized = Normalize.feature("subject", subject, false, null);
         assertEquals(List.of(attribute, Map.of("feature", "missing")), normalized.value.getConditions());
         assertEquals(List.of(attribute, "audience", Map.of("feature", "missing")), normalized.value.getForce().get(0).getConditions());
         subject.setConditions(List.of());
