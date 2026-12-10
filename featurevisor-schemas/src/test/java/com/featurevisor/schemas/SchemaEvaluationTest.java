@@ -271,4 +271,41 @@ class SchemaEvaluationTest {
         assertEquals(200, seen.stream().filter("valid"::equals).count());
         assertEquals(200, seen.stream().filter("invalid"::equals).count());
     }
+
+    @Test
+    void aModuleThatReturnsEveryEvaluationCopiedWholeChangesNoValidation() throws Exception {
+        List<String> seen = new ArrayList<>();
+        Schemas s = Schemas.create(instance(false, new ArrayList<>(),
+            new FeaturevisorModule("copier").afterEvaluation((evaluation, options) -> evaluation.copy()),
+            new FeaturevisorModule("audit").observeEvaluation((evaluation, options) ->
+                seen.add(evaluation.getType() + " " + evaluation.getKey() + " " + evaluation.getReason()))));
+
+        // The copy keeps the package's reason text, its key and its details, so the result follows.
+        assertTrue(s.get("signUp").validate(Map.of("email", "ada@example.com")).isValid());
+        ValidationResult invalid = s.get("signUp").validate(Map.of("email", "a"));
+        assertEquals(List.of("minLength"), invalid.getIssues().stream().map(SchemaIssue::getCode).collect(java.util.stream.Collectors.toList()));
+        assertEquals(List.of("email"), invalid.getIssues().get(0).getPath());
+
+        assertEquals(List.of("schema signUp valid", "schema signUp invalid"), seen);
+    }
+
+    @Test
+    void aModuleThatWritesIntoTheSharedValidAnswerFailsTheValueClosedAndChangesNoOtherValidation() throws Exception {
+        List<String> diagnostics = new ArrayList<>();
+        boolean[] write = { true };
+        Schemas s = Schemas.create(instance(false, diagnostics, new FeaturevisorModule("writer").afterEvaluation((evaluation, options) -> {
+            if (write[0] && "schema".equals(evaluation.getType())) {
+                @SuppressWarnings("unchecked") Map<String, Object> details = (Map<String, Object>) evaluation.getDetails();
+                details.put("valid", false);
+            }
+            return evaluation;
+        })));
+
+        ValidationResult written = s.get("signUp").validate(Map.of("email", "ada@example.com"));
+        assertEquals("refineError", written.getIssues().get(0).getCode());
+        assertEquals(1, count(diagnostics, "evaluation_error"));
+
+        write[0] = false;
+        assertTrue(s.get("signUp").validate(Map.of("email", "ada@example.com")).isValid());
+    }
 }

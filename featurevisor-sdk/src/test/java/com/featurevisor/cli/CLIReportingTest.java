@@ -224,6 +224,24 @@ public class CLIReportingTest {
     }
 
     @Test
+    void expectedEvaluationsReadTheKeyOfEveryEvaluation(@TempDir Path project) throws Exception {
+        CLI cli = new CLI((directory, command) -> {
+            if (command.contains(" config ")) return "{\"environments\":false}";
+            if (command.contains("--targets")) return "[]";
+            if (command.contains("--segments")) return "[]";
+            if (command.contains(" build ")) return "{\"schemaVersion\":\"2\",\"revision\":\"keys\",\"segments\":{},"
+                + "\"features\":{\"flag\":{\"bucketBy\":\"userId\",\"traffic\":[{\"key\":\"all\",\"segments\":\"*\",\"percentage\":100000,\"allocation\":[]}],"
+                + "\"variablesSchema\":{\"text\":{\"type\":\"string\",\"defaultValue\":\"actual\"}}}},"
+                + "\"variables\":{\"text\":{\"type\":\"string\",\"defaultValue\":\"actual\"}}}";
+            return executionProtocol("[{\"feature\":\"flag\",\"assertions\":[{\"expectedEvaluations\":{"
+                + "\"flag\":{\"key\":\"flag\"},\"variables\":{\"text\":{\"key\":\"flag\"}}}}]},"
+                + "{\"variable\":\"text\",\"assertions\":[{\"expectedEvaluation\":{\"key\":\"text\"}}]}]");
+        });
+        Execution execution = execute(cli, "test", "--json", "--projectDirectoryPath=" + project);
+        assertEquals(0, execution.code, execution.stdout + execution.stderr);
+    }
+
+    @Test
     void cacheIsolatesFlatAndConfiguredSelections(@TempDir Path project) throws Exception {
         var targets = List.of("web", "web-target-mobile", "mobile", "Café 東京 🧪\"\\", "[null,\"web\"]");
         for (boolean flat : new boolean[] {false, true}) {

@@ -109,6 +109,8 @@ public class Evaluation {
     public String getBucketKey() { return bucketKey; }
     public Integer getBucketValue() { return bucketValue; }
     public String getRuleKey() { return ruleKey; }
+    /** The failure when the reason is {@code error}, written as JSON by its message. */
+    @com.fasterxml.jackson.databind.annotation.JsonSerialize(using = EvaluationJson.ErrorWriter.class)
     public Exception getError() { return error; }
     public Boolean getEnabled() { return enabled; }
     public Map<String, Object> getTraffic() { return traffic; }
@@ -140,6 +142,7 @@ public class Evaluation {
     public void setBucketKey(String bucketKey) { this.bucketKey = bucketKey; }
     public void setBucketValue(Integer bucketValue) { this.bucketValue = bucketValue; }
     public void setRuleKey(String ruleKey) { this.ruleKey = ruleKey; }
+    @com.fasterxml.jackson.databind.annotation.JsonDeserialize(using = EvaluationJson.ErrorReader.class)
     public void setError(Exception error) { this.error = error; }
     public void setEnabled(Boolean enabled) { this.enabled = enabled; }
     public void setTraffic(Map<String, Object> traffic) { this.traffic = traffic; }

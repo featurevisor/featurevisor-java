@@ -1285,6 +1285,7 @@ public class CLI implements java.util.concurrent.Callable<Integer> {
     private Object getEvaluationValue(com.featurevisor.sdk.Evaluation evaluation, String key) {
         switch (key) {
             case "type": return evaluation.getType();
+            case "key": return evaluation.getKey();
             case "featureKey": return evaluation.getFeatureKey();
             case "reason": return evaluation.getReason();
             case "enabled": return evaluation.getEnabled();

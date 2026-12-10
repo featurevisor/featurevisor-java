@@ -695,7 +695,7 @@ If `setup` throws, the module is not registered. The SDK removes the diagnostic 
 
 [Conditions](https://featurevisor.com/docs/conditions/) and [composition members](https://featurevisor.com/docs/variables/#compose-values) are evaluated through modules too. Their options answer `getDependencyOf()`, naming the requesting evaluation by type, feature key and variable key. `getDependencyPurpose()` is `condition` for an eligibility check and `composition` for a consumed member value. Direct calls have neither.
 
-When tracking consumed evaluations, skip eligibility checks, not every read with a requester, since a variation read through a composition can be an experiment exposure. Within one call, repeated reads with the same inputs and purpose are memoized, so callbacks can run fewer times than there are reads. Return the same result for the same input during one evaluation, and pass values that change through the context.
+When tracking consumed evaluations, skip eligibility checks, not every read with a requester, since a variation read through a composition can be an experiment exposure. Within one call, an evaluation that reads the same dependency again with the same inputs and purpose reads it once, so callbacks can run fewer times than there are reads. Two evaluations that read the same dependency each have it evaluated and observed, since a module may answer each of them differently. Return the same result for the same input during one evaluation, and pass values that change through the context.
 
 ### Register a module
 
@@ -1213,6 +1213,14 @@ The SDK, schemas, provider and parent POM share version `5.2.0`. Before tagging,
 - A module's `afterEvaluation` that returns `null` fails the evaluation as throwing does, with an error naming the module, and a schema validation fails the value closed rather than throwing. A `beforeEvaluation` that returns `null` fails it the same way, where before it failed with a `NullPointerException` naming nothing.
 - An evaluation that fails while evaluating, such as when a module's `bucketKey` hook throws, keeps the call's default variation or variable value, which before it lost. It still never reaches `afterEvaluation`, and a variation or a variable whose flag failed reports one `evaluation_error`.
 - A failed evaluation is named as a successful one would be: its `getFeatureKey()`, `getKey()` and the `evaluation_error` diagnostic's `featureKey` name the feature a module's `beforeEvaluation` redirected to.
+- A package's failures, in `evaluate`, in a `read`'s conditions and in the module API's `matchConditions`, are reported by the instance, so every diagnostic subscriber gets them, the calling module's own included, and they no longer carry that module's name.
+- A variable whose composition cannot be read, such as one composing a reserved key, fails whoever reads it, with one `evaluation_error` from the call that read it. Before, a variable composing it answered with a null member.
+- An event listener that throws an `Error`, such as an `AssertionError`, never escapes a getter or a change, as one that throws an exception never did.
+- Modules added under one name from several threads at once add one, and the rest are closed and reported as `duplicate_module`. A module's membership, its observers included, changes as one value, so another thread sees all of one or all of the next.
+- A child's `setContext`, `setStickyFeatures` and `setStickyVariables` replace its maps rather than writing into them, so its getters on other threads never fail reading them, and setters from several threads keep every update.
+- A dependency read twice in one evaluation is evaluated once when the context holds an enum constant or a `Character` too.
+- An evaluation written as JSON gives its error as its message, rather than every property of the exception, its stack included, and reads either back.
+- The CLI's `expectedEvaluations` and `expectedEvaluation` can check `key`.
 
 ### Release notes for 5.2.0
 

@@ -1051,4 +1051,226 @@ class EvaluationContractTest {
         assertSame(variable, kept.get(1));
         assertSame(answered, kept.get(2));
     }
+
+    // Lessons from the later ports and their reviews
+
+    @Test
+    void aPackagesFailuresReachEveryDiagnosticSubscriberTheCallingModulesOwnIncluded() {
+        List<String> own = Collections.synchronizedList(new ArrayList<>());
+        AtomicReference<FeaturevisorModuleApi> api = new AtomicReference<>();
+        Setup setup = setup(new FeaturevisorModule("package").setup(moduleApi -> {
+            api.set(moduleApi);
+            moduleApi.onDiagnostic(diagnostic -> own.add(diagnostic.getCode() + " " + diagnostic.getMessage()),
+                new FeaturevisorModuleDiagnosticOptions().logLevel(FeaturevisorLogLevel.ERROR));
+        }));
+        Object cycle = List.of(Map.of("feature", "loop"));
+
+        assertEquals(Evaluation.REASON_ERROR, api.get().evaluate(new PackageEvaluationRequest("test", "first"),
+            scope -> new PackageAnswer(scope.matchConditions(cycle) ? "matched" : "unmatched")).getReason());
+        assertEquals(false, api.get().read(new PackageEvaluationRequest("test", "first"), scope -> scope.matchConditions(cycle)));
+        assertFalse(api.get().matchConditions(cycle, Map.of(), new MatchConditionsOptions()));
+
+        assertEquals(List.of(
+            "evaluation_error Package evaluation failed",
+            "evaluation_error matchConditions failed",
+            "evaluation_error matchConditions failed"), own);
+        assertEquals(3, setup.count("evaluation_error"));
+    }
+
+    private static Featurevisor nested(String datafile, List<String> codes, List<String> seen) {
+        return Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
+            .datafileString(datafile)
+            .logLevel(FeaturevisorLogLevel.ERROR)
+            .context(Map.of("userId", "user-1"))
+            .onDiagnostic(diagnostic -> codes.add(diagnostic.getCode() + " "
+                + (diagnostic.getDetails() == null ? null : diagnostic.getDetails().get("variableKey"))))
+            .modules(List.of(observer(seen))));
+    }
+
+    @Test
+    void aNestedDependencyThatCannotBeEvaluatedFailsTheCallOnceAndIsSeenThroughIt() {
+        List<String> codes = new ArrayList<>();
+        List<String> seen = new ArrayList<>();
+        Featurevisor f = nested("""
+            {"schemaVersion":"4","revision":"1","segments":{},
+             "features":{
+               "unsafe":{"hash":"f1","bucketBy":"userId","traffic":[{"key":"x","conditions":[{"variable":"obj","path":["__proto__"],"operator":"equals","value":1}],"percentage":100000}]},
+               "top":{"hash":"f2","bucketBy":"userId","traffic":[{"key":"x","conditions":[{"feature":"unsafe"}],"percentage":100000}]}
+             },
+             "variables":{"obj":{"hash":"v1","type":"object","defaultValue":{"a":1}}}}
+            """, codes, seen);
+
+        assertFalse(f.isEnabled("top"));
+        assertEquals(List.of("evaluation_error null"), codes);
+        assertEquals(List.of("variable obj variable_default dependency", "flag top error application"), seen);
+    }
+
+    @Test
+    void aNestedCompositionThatCannotBeReadFailsTheOuterCallOnce() {
+        List<String> codes = new ArrayList<>();
+        List<String> seen = new ArrayList<>();
+        Featurevisor f = nested("""
+            {"schemaVersion":"4","revision":"1","segments":{},"features":{},
+             "variables":{
+               "base":{"hash":"b","type":"string","defaultValue":"x"},
+               "inner":{"hash":"i","type":"object","compose":[{"key":"__proto__","variable":"base"}]},
+               "outer":{"hash":"o","type":"object","compose":[{"key":"a","variable":"inner"}]}}}
+            """, codes, seen);
+
+        Evaluation outer = f.evaluateVariable("outer");
+        assertEquals(Evaluation.REASON_ERROR, outer.getReason());
+        assertEquals("Invalid composition property", outer.getError().getMessage());
+        assertEquals(List.of("evaluation_error outer"), codes);
+        // The variable whose composition cannot be read is seen through what read it.
+        assertEquals(List.of("variable outer error application"), seen);
+        // Read on its own, it fails once too.
+        assertEquals(Evaluation.REASON_ERROR, f.evaluateVariable("inner").getReason());
+        assertEquals(List.of("evaluation_error outer", "evaluation_error inner"), codes);
+    }
+
+    @Test
+    void aModulesOwnFailureInANestedEvaluationIsObservedAsAFailedDependencyAndTheAskerGoesOn() {
+        List<String> seen = new ArrayList<>();
+        Setup setup = setup(new FeaturevisorModule("picky").beforeEvaluation(options -> {
+            if ("paid".equals(options.getFeatureKey()) && options.getDependencyOf() != null) throw new IllegalStateException("picky");
+            return options;
+        }), observer(seen));
+
+        assertFalse(setup.f.isEnabled("checkout"));
+        assertEquals(List.of("flag paid error dependency", "flag checkout no_match application"), seen);
+        assertEquals(1, setup.count("evaluation_error"));
+    }
+
+    @Test
+    void aDiagnosticOrEventHandlerThatFailsNeverEscapesAGetterOrStopsTheObserversAfterIt() {
+        List<String> seen = new ArrayList<>();
+        AtomicReference<String> handled = new AtomicReference<>();
+        Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
+            .datafileString(datafile("1"))
+            .logLevel(FeaturevisorLogLevel.ERROR)
+            .context(Map.of("userId", "user-1"))
+            .onDiagnostic(diagnostic -> {
+                handled.set(diagnostic.getCode());
+                throw new AssertionError("handler failed");
+            }));
+        f.on(FeaturevisorEventName.ERROR, details -> {
+            throw new AssertionError("listener failed");
+        });
+        f.addModule(new FeaturevisorModule("failing").observeEvaluation((evaluation, options) -> {
+            throw new IllegalStateException("observer failed");
+        }));
+        f.addModule(observer(seen));
+
+        assertTrue(f.isEnabled("paid"));
+        assertFalse(f.isEnabled("loop"));
+
+        assertEquals(List.of("flag paid rule application", "flag loop error application"), seen);
+        assertEquals("evaluation_error", handled.get());
+    }
+
+    @Test
+    void addsOneModuleOfANameWhenManyThreadsAddItAtOnceAndClosesTheRest() throws Exception {
+        Featurevisor f = setup().f;
+        int threads = 8;
+        java.util.concurrent.atomic.AtomicInteger setUp = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicInteger closed = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.CyclicBarrier barrier = new java.util.concurrent.CyclicBarrier(threads);
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        List<Future<Runnable>> added = new ArrayList<>();
+        try {
+            for (int round = 0; round < 50; round++) {
+                added.clear();
+                for (int index = 0; index < threads; index++) {
+                    added.add(pool.submit(() -> {
+                        barrier.await(10, TimeUnit.SECONDS);
+                        return f.addModule(new FeaturevisorModule("same")
+                            .setup(ignored -> setUp.incrementAndGet())
+                            .close(closed::incrementAndGet));
+                    }));
+                }
+                List<Runnable> removers = new ArrayList<>();
+                for (Future<Runnable> future : added) {
+                    Runnable remove = future.get(10, TimeUnit.SECONDS);
+                    if (remove != null) removers.add(remove);
+                }
+                assertEquals(1, removers.size(), "round " + round);
+                removers.get(0).run();
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        // Every module whose setup ran was closed: the one added, when removed, and the rest at once.
+        assertEquals(setUp.get(), closed.get());
+    }
+
+    @Test
+    void aChildsSettersKeepEveryUpdateFromManyThreadsWhileItsGettersRead() throws Exception {
+        Featurevisor f = setup().f;
+        ChildInstance child = f.spawn(Map.of("country", "nl"));
+        int writers = 4;
+        int rounds = 500;
+        ExecutorService pool = Executors.newFixedThreadPool(writers + 2);
+        AtomicBoolean done = new AtomicBoolean();
+        List<Future<?>> work = new ArrayList<>();
+        try {
+            for (int reader = 0; reader < 2; reader++) {
+                work.add(pool.submit(() -> {
+                    int reads = 0;
+                    while (!done.get() || reads == 0) {
+                        child.isEnabled("twice");
+                        child.getVariation("plain");
+                        child.getContext();
+                        reads++;
+                    }
+                    return reads;
+                }));
+            }
+            List<Future<?>> writing = new ArrayList<>();
+            for (int writer = 0; writer < writers; writer++) {
+                String name = "writer-" + writer;
+                writing.add(pool.submit(() -> {
+                    for (int round = 0; round < rounds; round++) {
+                        child.setContext(Map.of(name + "-" + round, round));
+                        child.setStickyFeatures(Map.of(name + "-" + round, Map.of("enabled", true)));
+                        child.setStickyVariables(Map.of(name + "-" + round, round));
+                    }
+                    return null;
+                }));
+            }
+            for (Future<?> future : writing) future.get(60, TimeUnit.SECONDS);
+            done.set(true);
+            for (Future<?> future : work) future.get(60, TimeUnit.SECONDS);
+        } finally {
+            pool.shutdownNow();
+        }
+        // Context the child was spawned with, the instance's userId, and every key written.
+        assertEquals(2 + writers * rounds, child.getContext().size());
+    }
+
+    private enum Plan { FREE, PAID }
+
+    @Test
+    void observesADependencyReadTwiceOnceWhenTheContextHoldsEnumsAndCharacters() {
+        List<String> seen = new ArrayList<>();
+        Featurevisor f = setup(observer(seen)).f;
+
+        assertTrue(f.isEnabled("twice", Map.of("country", "de", "plan", Plan.PAID, "grade", 'A')));
+        assertEquals(List.of("flag paid rule dependency", "flag twice rule application"), seen);
+    }
+
+    @Test
+    void writesAFailedEvaluationsErrorAsItsMessageAndReadsItBack() throws Exception {
+        Evaluation failed = setup().f.evaluateFlag("loop");
+
+        JsonNode written = JSON.valueToTree(failed);
+        assertEquals("error", written.get("reason").asText());
+        assertEquals("Circular dependency", written.get("error").asText());
+        Evaluation read = JSON.treeToValue(written, Evaluation.class);
+        assertEquals("Circular dependency", read.getError().getMessage());
+        assertEquals("loop", read.getKey());
+        // An error written whole, as an earlier release wrote it, reads back by its message.
+        Evaluation earlier = JSON.readValue("{\"type\":\"flag\",\"reason\":\"error\",\"error\":{\"message\":\"old\",\"stackTrace\":[]}}",
+            Evaluation.class);
+        assertEquals("old", earlier.getError().getMessage());
+    }
 }

@@ -717,6 +717,14 @@ final class Evaluate {
         return result;
     }
 
+    /**
+     * A composition that cannot be read fails whoever reads the variable, as a dependency failure
+     * does, reported once by the call that started the session, as in JavaScript.
+     */
+    private static EvaluationSession.RequirementFailure invalidComposition(String message) {
+        return new EvaluationSession.RequirementFailure(new IllegalArgumentException(message));
+    }
+
     private static Object compose(Object expression, EvaluateOptions options) {
         EvaluateOptions clean = options.copy().featureKey(null).variableKey(null)
             .defaultVariableValue(null, false).defaultVariationValue(null);
@@ -724,16 +732,16 @@ final class Evaluate {
             return readDependency(clean.type(Evaluation.TYPE_VARIABLE).variableKey((String) expression).globalVariable(true), "composition");
         }
         if (!(expression instanceof List) || ((List<?>) expression).isEmpty()) {
-            throw new IllegalArgumentException("Invalid composition");
+            throw invalidComposition("Invalid composition");
         }
         Map<String, Object> result = new java.util.LinkedHashMap<>();
         for (Object member : (List<?>) expression) {
-            if (!(member instanceof Map)) throw new IllegalArgumentException("Invalid composition reference");
+            if (!(member instanceof Map)) throw invalidComposition("Invalid composition reference");
             Map<?, ?> entry = (Map<?, ?>) member;
             Object key = entry.get("key");
             if (!(key instanceof String) || ((String) key).isEmpty()
                     || List.of("__proto__", "constructor", "prototype").contains(key)) {
-                throw new IllegalArgumentException("Invalid composition property");
+                throw invalidComposition("Invalid composition property");
             }
             EvaluateOptions source = clean.copy();
             if (entry.get("variable") instanceof String) {
@@ -743,7 +751,7 @@ final class Evaluate {
             } else if (entry.get("feature") instanceof String) {
                 source.featureKey((String) entry.get("feature")).globalVariable(false)
                     .type(Boolean.TRUE.equals(entry.get("variation")) ? Evaluation.TYPE_VARIATION : Evaluation.TYPE_FLAG);
-            } else throw new IllegalArgumentException("Invalid composition reference");
+            } else throw invalidComposition("Invalid composition reference");
             result.put((String) key, readDependency(source, "composition"));
         }
         return result;

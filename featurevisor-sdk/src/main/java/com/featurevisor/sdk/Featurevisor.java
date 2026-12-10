@@ -349,13 +349,13 @@ public class Featurevisor {
             @Override
             public Evaluation evaluate(PackageEvaluationRequest request,
                     java.util.function.Function<PackageEvaluationScope, PackageAnswer> callback) {
-                return (Evaluation) Featurevisor.this.evaluatePackage(request, callback, module, true);
+                return (Evaluation) Featurevisor.this.evaluatePackage(request, callback, true);
             }
 
             @Override
             @SuppressWarnings("unchecked")
             public <T> T read(PackageEvaluationRequest request, java.util.function.Function<PackageEvaluationScope, T> callback) {
-                return (T) Featurevisor.this.evaluatePackage(request, callback, module, false);
+                return (T) Featurevisor.this.evaluatePackage(request, callback, false);
             }
         };
     }
@@ -370,7 +370,7 @@ public class Featurevisor {
      * after any failure.
      */
     private Object evaluatePackage(PackageEvaluationRequest request,
-            java.util.function.Function<PackageEvaluationScope, ?> callback, FeaturevisorModule module, boolean strict) {
+            java.util.function.Function<PackageEvaluationScope, ?> callback, boolean strict) {
         String type = request.getType();
         String key = request.getKey();
         EvaluateOptions options = getEvaluationDependencies(request.getContext(), null).type(type).key(key);
@@ -390,9 +390,9 @@ public class Featurevisor {
             } catch (Throwable error) {
                 RuntimeException thrown = Evaluate.uncheckedFailureOf(error);
                 if (strict) failure = thrown;
-                else reportPackageError("beforeEvaluation failed", type, key, thrown, null);
+                else reportPackageError("beforeEvaluation failed", type, key, thrown);
             }
-            scope = new PackageScope(evaluated, session, module, strict, failure);
+            scope = new PackageScope(evaluated, session, strict, failure);
             if (!strict) return callback.apply(scope);
             try {
                 Object answer = failure == null ? callback.apply(scope) : null;
@@ -404,7 +404,7 @@ public class Featurevisor {
             } catch (Throwable thrown) {
                 Exception cause = scope.failure != null ? scope.failure : Evaluate.failureOf(thrown);
                 evaluation = new Evaluation().type(type).key(key).reason(Evaluation.REASON_ERROR).error(cause);
-                reportPackageError("Package evaluation failed", type, key, cause, module);
+                reportPackageError("Package evaluation failed", type, key, cause);
             }
         } finally {
             if (ownsRoot) session.endRoot();
@@ -441,16 +441,13 @@ public class Featurevisor {
         private final EvaluateOptions options;
         private final Map<String, Object> context;
         private final EvaluationSession session;
-        private final FeaturevisorModule module;
         private final boolean strict;
         private RuntimeException failure;
 
-        PackageScope(EvaluateOptions options, EvaluationSession session, FeaturevisorModule module, boolean strict,
-                RuntimeException failure) {
+        PackageScope(EvaluateOptions options, EvaluationSession session, boolean strict, RuntimeException failure) {
             this.options = options;
             this.context = Collections.unmodifiableMap(options.getContext() != null ? options.getContext() : new HashMap<>());
             this.session = session;
-            this.module = module;
             this.strict = strict;
             this.failure = failure;
         }
@@ -482,7 +479,7 @@ public class Featurevisor {
                 }
                 // A read answers each condition alone, so the next one answers after this failure.
                 session.clearFatal();
-                reportPackageError("matchConditions failed", type, key, thrown, module);
+                reportPackageError("matchConditions failed", type, key, thrown);
                 return false;
             }
         }
@@ -519,7 +516,11 @@ public class Featurevisor {
         return true;
     }
 
-    private void reportPackageError(String message, String type, String key, Throwable error, FeaturevisorModule module) {
+    /**
+     * A package evaluation's failure, reported by the instance rather than the module that asked,
+     * so every diagnostic subscriber gets it, that module's own included, as in JavaScript.
+     */
+    private void reportPackageError(String message, String type, String key, Throwable error) {
         Map<String, Object> details = new HashMap<>();
         details.put("type", type);
         details.put("key", key);
@@ -529,7 +530,7 @@ public class Featurevisor {
             .message(message)
             .details(details)
             .originalError(error),
-            module);
+            null);
     }
 
     /** A package's conditions, answered in one dependency session of their own. */
@@ -554,16 +555,7 @@ public class Featurevisor {
             return matched;
         } catch (Throwable error) {
             Evaluate.throwIfJvmFailure(error);
-            Map<String, Object> details = new HashMap<>();
-            details.put("type", type);
-            details.put("key", options.getKey());
-            reportDiagnostic(new FeaturevisorDiagnostic()
-                .level(FeaturevisorLogLevel.ERROR)
-                .code("evaluation_error")
-                .message("matchConditions failed")
-                .details(details)
-                .originalError(error),
-                module);
+            reportPackageError("matchConditions failed", type, options.getKey(), error);
             return false;
         } finally {
             if (ownsRoot) session.endRoot();

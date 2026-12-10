@@ -200,12 +200,9 @@ final class EvaluationSession {
                 options.getSourceGeneration()
             };
             for (Object part : parts) if (!append(out, part, traversal, 0)) return null;
-            List<String> moduleIds = new ArrayList<>();
-            if (options.getModulesManager() != null) {
-                for (FeaturevisorModule module : options.getModulesManager().phaseModules()) moduleIds.add(module.getId());
-            }
-            if (!append(out, moduleIds, traversal, 0)
-                || !append(out, options.getModulesManager() == null ? 0 : options.getModulesManager().getRevision(), traversal, 0)) return null;
+            // The modules by the revision of their membership, which every module added or
+            // removed changes, read as one value with the modules themselves.
+            if (!append(out, options.getModulesManager() == null ? 0L : options.getModulesManager().getRevision(), traversal, 0)) return null;
             // Sticky maps and nested values are read only inputs. Identity plus
             // the owner's generation detects replacements without walking them.
             return new MemoKey(options.getInstanceEvaluationDataProvider(), out.toString(),
@@ -250,6 +247,11 @@ final class EvaluationSession {
             out.append('D').append(value.getClass().getName()).append(':').append(((Date) value).getTime());
             Integer nanos = nanosOf((Date) value);
             if (nanos != null) out.append('.').append(nanos);
+            return true;
+        }
+        if (value instanceof Enum) {
+            // An enum constant by its type and name, whatever its toString says.
+            out.append('E').append(((Enum<?>) value).getDeclaringClass().getName()).append(':').append(((Enum<?>) value).name());
             return true;
         }
         if (immutableValue(value)) {
@@ -322,13 +324,14 @@ final class EvaluationSession {
     }
 
     /**
-     * Values a context can hold that never change once made, the {@code java.time} types and
-     * UUIDs, which the memo keys by what they hold, so a context with a date, such as an
-     * {@code Instant}, keeps dependencies memoised.
+     * Values a context can hold that never change once made, the {@code java.time} types,
+     * UUIDs, characters and enum constants, which the memo keys by what they hold, so a context
+     * with a date, such as an {@code Instant}, or an ordinary user ID or plan, keeps dependencies
+     * memoised.
      */
     private static boolean immutableValue(Object value) {
         return value instanceof java.time.temporal.TemporalAccessor && value.getClass().getName().startsWith("java.time.")
-            || value instanceof java.util.UUID;
+            || value instanceof java.util.UUID || value instanceof Character || value instanceof Enum;
     }
 
     private static Object copy(Object value, Traversal traversal, int depth) {

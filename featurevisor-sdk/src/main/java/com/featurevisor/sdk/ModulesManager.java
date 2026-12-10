@@ -6,13 +6,38 @@ import java.util.List;
 final class ModulesManager {
     private static final FeaturevisorModule[] NONE = new FeaturevisorModule[0];
 
-    private final List<FeaturevisorModule> modules = new java.util.concurrent.CopyOnWriteArrayList<>();
     /**
-     * The modules that observe, in registration order, rebuilt whenever the modules or their
-     * observers change, so an evaluation with no observer checks one length.
+     * The modules, the ones among them that observe, and the revision of the modules, published
+     * together as one value, so another thread sees all of one membership or all of the next.
+     * The observers are rebuilt whenever the modules or their observers change, so an evaluation
+     * with no observer checks one length.
      */
-    private volatile FeaturevisorModule[] observers = NONE;
-    private volatile long revision;
+    private static final class Membership {
+        static final Membership EMPTY = new Membership(List.of(), NONE, 0);
+
+        final List<FeaturevisorModule> modules;
+        final FeaturevisorModule[] observers;
+        /** Changes whenever a module is added or removed, and not when an observer is set. */
+        final long revision;
+
+        Membership(List<FeaturevisorModule> modules, FeaturevisorModule[] observers, long revision) {
+            this.modules = modules;
+            this.observers = observers;
+            this.revision = revision;
+        }
+
+        static Membership of(List<FeaturevisorModule> modules, long revision) {
+            List<FeaturevisorModule> observing = new ArrayList<>();
+            for (FeaturevisorModule module : modules) {
+                if (module.getObserveEvaluation() != null) observing.add(module);
+            }
+            return new Membership(List.copyOf(modules), observing.isEmpty() ? NONE : observing.toArray(NONE), revision);
+        }
+    }
+
+    private volatile Membership membership = Membership.EMPTY;
+    /** Serializes every change to the membership, so names are checked with the change they allow. */
+    private final Object lock = new Object();
     private final FeaturevisorDiagnosticReporter diagnosticReporter;
     private final FeaturevisorModuleApiFactory moduleApiFactory;
     private final java.util.function.Consumer<FeaturevisorModule> clearModuleDiagnosticSubscriptions;
@@ -76,12 +101,8 @@ final class ModulesManager {
         }
 
         String name = module.getName();
-        if (name != null && !name.isBlank() && modules.stream().anyMatch(existingModule -> name.equals(existingModule.getName()))) {
-            report(new FeaturevisorDiagnostic()
-                .level(FeaturevisorLogLevel.ERROR)
-                .code("duplicate_module")
-                .message("Duplicate module name")
-                .moduleName(name), null);
+        if (nameTaken(membership, name)) {
+            reportDuplicate(name);
             return null;
         }
 
@@ -103,25 +124,54 @@ final class ModulesManager {
             }
         }
 
-        modules.add(module);
-        module.joined(this);
-        refreshObservers();
-        revision++;
+        boolean added = false;
+        synchronized (lock) {
+            // Checked again with the change, since another thread may have added the name meanwhile.
+            Membership current = membership;
+            if (!nameTaken(current, name)) {
+                List<FeaturevisorModule> modules = new ArrayList<>(current.modules);
+                modules.add(module);
+                module.joined(this);
+                membership = Membership.of(modules, current.revision + 1);
+                added = true;
+            }
+        }
+        if (!added) {
+            // Its setup ran, so what it set up is undone, as when setup fails.
+            if (clearModuleDiagnosticSubscriptions != null) {
+                clearModuleDiagnosticSubscriptions.accept(module);
+            }
+            closeModule(module);
+            reportDuplicate(name);
+            return null;
+        }
         return () -> remove(module);
+    }
+
+    private static boolean nameTaken(Membership current, String name) {
+        if (name == null || name.isBlank()) return false;
+        for (FeaturevisorModule existing : current.modules) {
+            if (name.equals(existing.getName())) return true;
+        }
+        return false;
+    }
+
+    private void reportDuplicate(String name) {
+        report(new FeaturevisorDiagnostic()
+            .level(FeaturevisorLogLevel.ERROR)
+            .code("duplicate_module")
+            .message("Duplicate module name")
+            .moduleName(name), null);
     }
 
     public void remove(String name) {
         if (name == null) {
             return;
         }
-        List<FeaturevisorModule> toRemove = new ArrayList<>();
-        for (FeaturevisorModule module : modules) {
+        for (FeaturevisorModule module : membership.modules) {
             if (name.equals(module.getName())) {
-                toRemove.add(module);
+                remove(module);
             }
-        }
-        for (FeaturevisorModule module : toRemove) {
-            remove(module);
         }
     }
 
@@ -129,10 +179,18 @@ final class ModulesManager {
         if (module == null) {
             return;
         }
-        if (modules.remove(module)) {
-            module.left(this);
-            refreshObservers();
-            revision++;
+        boolean removed = false;
+        synchronized (lock) {
+            Membership current = membership;
+            if (current.modules.contains(module)) {
+                List<FeaturevisorModule> modules = new ArrayList<>(current.modules);
+                modules.remove(module);
+                module.left(this);
+                membership = Membership.of(modules, current.revision + 1);
+                removed = true;
+            }
+        }
+        if (removed) {
             if (clearModuleDiagnosticSubscriptions != null) {
                 clearModuleDiagnosticSubscriptions.accept(module);
             }
@@ -141,28 +199,27 @@ final class ModulesManager {
     }
 
     public List<FeaturevisorModule> getAll() {
-        return new ArrayList<>(modules);
+        return new ArrayList<>(membership.modules);
     }
 
-    // CopyOnWriteArrayList captures membership when the phase obtains its iterator.
-    Iterable<FeaturevisorModule> phaseModules() { return modules; }
+    /** The modules as they are now, which a phase iterates whatever changes meanwhile. */
+    List<FeaturevisorModule> phaseModules() { return membership.modules; }
 
-    long getRevision() { return revision; }
+    long getRevision() { return membership.revision; }
 
     /**
-     * Rebuilds the observers from the modules as they are now. Serialized, so the last rebuild
-     * reads every change made before it.
+     * Rebuilds the observers from the modules as they are now, when a module's observer changes.
+     * Serialized with every other change, so the last rebuild reads every change made before it.
      */
-    synchronized void refreshObservers() {
-        List<FeaturevisorModule> observing = new ArrayList<>();
-        for (FeaturevisorModule module : modules) {
-            if (module.getObserveEvaluation() != null) observing.add(module);
+    void refreshObservers() {
+        synchronized (lock) {
+            Membership current = membership;
+            membership = Membership.of(current.modules, current.revision);
         }
-        observers = observing.isEmpty() ? NONE : observing.toArray(NONE);
     }
 
     /** Whether any module observes, the one check an evaluation makes when none does. */
-    boolean observes() { return observers.length != 0; }
+    boolean observes() { return membership.observers.length != 0; }
 
     /**
      * Hands an evaluation the caller gets to every observing module, in registration order, as
@@ -170,7 +227,7 @@ final class ModulesManager {
      * reported once per module and datafile revision.
      */
     void observe(Evaluation evaluation, java.util.Map<String, Object> context, String source) {
-        FeaturevisorModule[] observing = observers;
+        FeaturevisorModule[] observing = membership.observers;
         if (observing.length == 0) return;
         ObserveEvaluationOptions options = new ObserveEvaluationOptions(source, context);
         for (FeaturevisorModule module : observing) {
@@ -181,7 +238,12 @@ final class ModulesManager {
             } catch (Throwable error) {
                 // The JVM's own failures, such as running out of memory, are thrown on.
                 Evaluate.throwIfJvmFailure(error);
-                observerFailed(module, evaluation, error);
+                try {
+                    observerFailed(module, evaluation, error);
+                } catch (Throwable reporting) {
+                    // Reporting it must not escape the getter or stop the observers after it.
+                    Evaluate.throwIfJvmFailure(reporting);
+                }
             }
         }
     }
@@ -239,7 +301,7 @@ final class ModulesManager {
 
     public String executeBucketKeyModules(ConfigureBucketKeyOptions options) {
         String currentBucketKey = options.getBucketKey();
-        for (FeaturevisorModule module : modules) {
+        for (FeaturevisorModule module : membership.modules) {
             if (module.getBucketKey() != null) {
                 currentBucketKey = module.getBucketKey().configure(new ConfigureBucketKeyOptions(
                     options.getFeatureKey(),
@@ -254,7 +316,7 @@ final class ModulesManager {
 
     public int executeBucketValueModules(ConfigureBucketValueOptions options) {
         int currentBucketValue = options.getBucketValue();
-        for (FeaturevisorModule module : modules) {
+        for (FeaturevisorModule module : membership.modules) {
             if (module.getBucketValue() != null) {
                 currentBucketValue = module.getBucketValue().configure(new ConfigureBucketValueOptions(
                     options.getFeatureKey(),
@@ -268,16 +330,19 @@ final class ModulesManager {
     }
 
     public void closeAll() {
-        if (!modules.isEmpty()) revision++;
-        for (FeaturevisorModule module : new ArrayList<>(modules)) {
+        Membership closing;
+        synchronized (lock) {
+            closing = membership;
+            if (closing.modules.isEmpty()) return;
+            membership = new Membership(List.of(), NONE, closing.revision + 1);
+        }
+        for (FeaturevisorModule module : closing.modules) {
             module.left(this);
             if (clearModuleDiagnosticSubscriptions != null) {
                 clearModuleDiagnosticSubscriptions.accept(module);
             }
             closeModule(module);
         }
-        modules.clear();
-        refreshObservers();
     }
 
     private void closeModule(FeaturevisorModule module) {
