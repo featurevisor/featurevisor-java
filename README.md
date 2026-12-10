@@ -666,7 +666,7 @@ FeaturevisorModule auditModule = new FeaturevisorModule("audit")
         return options.copy().context(context);
     })
     .afterEvaluation((evaluation, options) -> {
-        // check evaluation.getType() before changing it
+        // check evaluation.getType(), and return evaluation.copy() with a change
         return evaluation;
     })
     .observeEvaluation((evaluation, options) -> {
@@ -681,7 +681,7 @@ FeaturevisorModule auditModule = new FeaturevisorModule("audit")
     });
 ```
 
-`beforeEvaluation` and `afterEvaluation` run for flags, variations and both kinds of variable, every module in registration order, and must return the options and the evaluation, changed or not. An `afterEvaluation` that returns `null` fails the evaluation, as one that throws does. A variable evaluation without a feature key is a global one. `afterEvaluation` runs only for an evaluation that completes, so one that failed skips it.
+`beforeEvaluation` and `afterEvaluation` run for flags, variations and both kinds of variable, every module in registration order, and must return the options and the evaluation, changed or not. To change them, return new ones: options from `options.copy()` with a new context map, never writing into the options or the context given, which other evaluations of the same call share, and an evaluation from `evaluation.copy()`, never changing the one given, since a package's details may be shared and read only. A `beforeEvaluation` or an `afterEvaluation` that returns `null` fails the evaluation, naming the module, as one that throws does. A variable evaluation without a feature key is a global one. `afterEvaluation` runs only for an evaluation that completes, so one that failed skips it, one that failed while evaluating included, such as when a `bucketKey` hook throws, which still gets the call's default variation or variable value.
 
 They run for a package's evaluations too, such as a [schema](#schemas) validation, with `getType()` `schema` and the schema's key in `getKey()` instead of a feature key, so context `beforeEvaluation` adds reaches the schema's conditions too. A module that changes every evaluation in `afterEvaluation` changes the validation's answer too, so check the type before changing one.
 
@@ -1205,12 +1205,13 @@ The SDK, schemas, provider and parent POM share version `5.2.0`. Before tagging,
 ### Release notes for the next release
 
 - Every evaluation runs four phases once each: `beforeEvaluation`, the evaluation, `afterEvaluation` and the new `observeEvaluation` on `FeaturevisorModule`, which sees what the caller gets with where it came from, `application`, `dependency` or `bulk`, in `ObserveEvaluationOptions`, which an application can build to test its observer. An exception in it reports `module_observer_error` once per module and datafile revision.
-- `Evaluation` gained `getKey()`, the entry it read, and `getDetails()`, a package's answer, with their setters. A package's evaluation writes its own type as JSON, such as `schema`.
+- `Evaluation` gained `getKey()`, the entry it read, and `getDetails()`, a package's answer, with their setters. A new evaluation an `afterEvaluation` returns that names no entry keeps the key, before anything observes it. A package's evaluation writes its own type as JSON, such as `schema`.
 - The module API's `evaluate` was renamed `read`, unchanged, and a new `evaluate` answers for a package's entry with a `PackageAnswer`, through `afterEvaluation` and `observeEvaluation`, returning an `Evaluation`. A package compiled for the old `evaluate` no longer links, as `featurevisor-schemas` 5.2 would not with this release, which is why the artifacts release together with one version. `afterEvaluation` now sees package evaluations, so a module that changes every evaluation without checking its type changes those too.
 - A schema validation answers through the new `evaluate`, so modules observe it, and its result follows what `afterEvaluation` returns. A mutation whose condition fails, such as one reading a dependency cycle, fails the value closed with one `refineError`, where before it failed only itself. Checks in code run after the evaluation.
 - Whatever a module throws in a getter's phases fails that evaluation with reason `error`, an `Error` such as an `AssertionError` included, wrapped in an exception. The JVM's own failures, such as `OutOfMemoryError`, are thrown on. Before, only exceptions and a stack overflow failed the evaluation.
 - A dependency read twice in one evaluation is evaluated once when the context holds a `java.time` value, such as an `Instant`, any `java.util.Date`, a `java.sql.Timestamp` included, or a double that is NaN or infinite, as it was for a plain `java.util.Date` and a finite number. Before, such a context evaluated it, and ran its modules, each time.
-- A module's `afterEvaluation` that returns `null` fails the evaluation as throwing does, with an error naming the module, and a schema validation fails the value closed rather than throwing.
+- A module's `afterEvaluation` that returns `null` fails the evaluation as throwing does, with an error naming the module, and a schema validation fails the value closed rather than throwing. A `beforeEvaluation` that returns `null` fails it the same way, where before it failed with a `NullPointerException` naming nothing.
+- An evaluation that fails while evaluating, such as when a module's `bucketKey` hook throws, keeps the call's default variation or variable value, which before it lost. It still never reaches `afterEvaluation`, and a variation or a variable whose flag failed reports one `evaluation_error`.
 - A failed evaluation is named as a successful one would be: its `getFeatureKey()`, `getKey()` and the `evaluation_error` diagnostic's `featureKey` name the feature a module's `beforeEvaluation` redirected to.
 
 ### Release notes for 5.2.0

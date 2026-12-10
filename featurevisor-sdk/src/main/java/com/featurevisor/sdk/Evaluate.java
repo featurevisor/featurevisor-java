@@ -35,7 +35,13 @@ final class Evaluate {
                     EvaluateOptions.StickySource source = options.getStickySource();
                     boolean inheritedFeatures = options.inheritsStickyFeatures();
                     boolean inheritedVariables = options.inheritsStickyVariables();
-                    options = module.getBeforeEvaluation().apply(options);
+                    EvaluateOptions next = module.getBeforeEvaluation().apply(options);
+                    // An evaluation fails in any phase rather than going on with no options.
+                    if (next == null) {
+                        throw new IllegalStateException("beforeEvaluation of "
+                            + (module.getName() != null ? module.getName() : "a module") + " returned no options");
+                    }
+                    options = next;
                     session.retainCallbackOptions(options);
                     options.setSession(session);
                     options.setDependencyOf(opts.getDependencyOf());
@@ -70,9 +76,20 @@ final class Evaluate {
             session.updateCurrent(DependencyOf.from(options));
 
             // evaluate
-            evaluation = evaluate(options);
-            session.throwIfFatal();
-            if (options.isGlobalVariable() && evaluation.getVariable() != null
+            boolean completed = true;
+            try {
+                evaluation = evaluate(options);
+                session.throwIfFatal();
+            } catch (Throwable thrown) {
+                // A failure while evaluating, such as a module's bucketKey hook that threw, is
+                // reported as any failure is and never reaches afterEvaluation, while the call's
+                // defaults still apply to it. A dependency failure fails the whole call instead.
+                Exception e = failureOf(thrown);
+                if (isDependencyFailure(e)) throw e;
+                evaluation = failed(opts, options, e, true);
+                completed = false;
+            }
+            if (completed && options.isGlobalVariable() && evaluation.getVariable() != null
                     && Boolean.TRUE.equals(evaluation.getVariable().getDeprecated())
                     && !Evaluation.REASON_STICKY.equals(evaluation.getReason())) {
                 Map<String, Object> details = new HashMap<>();
@@ -82,22 +99,26 @@ final class Evaluate {
                 options.getDiagnostics().warn("Variable is deprecated", details);
             }
 
-            // default: variation
-            if (options.getDefaultVariationValue() != null &&
-                Evaluation.TYPE_VARIATION.equals(evaluation.getType()) &&
-                evaluation.getVariationValue() == null && evaluation.getVariation() == null) {
-                evaluation.variationValue(options.getDefaultVariationValue());
+            // Defaults apply to a feature's evaluation that failed while evaluating too, as in
+            // JavaScript, whose global variables keep none on a failure.
+            if (completed || !options.isGlobalVariable()) {
+                // default: variation
+                if (options.getDefaultVariationValue() != null &&
+                    Evaluation.TYPE_VARIATION.equals(evaluation.getType()) &&
+                    evaluation.getVariationValue() == null && evaluation.getVariation() == null) {
+                    evaluation.variationValue(options.getDefaultVariationValue());
+                }
+
+                // default: variable
+                if (options.hasDefaultVariableValue() &&
+                    Evaluation.TYPE_VARIABLE.equals(evaluation.getType()) &&
+                    !evaluation.hasVariableValue()) {
+                    evaluation.variableValue(options.getDefaultVariableValue());
+                }
             }
 
-            // default: variable
-            if (options.hasDefaultVariableValue() &&
-                Evaluation.TYPE_VARIABLE.equals(evaluation.getType()) &&
-                !evaluation.hasVariableValue()) {
-                evaluation.variableValue(options.getDefaultVariableValue());
-            }
-
-            // run after modules
-            if (modulesManager != null) {
+            // run after modules, only for an evaluation that completes
+            if (completed && modulesManager != null) {
                 evaluation = modulesManager.executeAfterModules(evaluation, options);
             }
             session.throwIfFatal();
@@ -108,31 +129,10 @@ final class Evaluate {
             if (e instanceof EvaluationSession.RequirementFailure) {
                 session.recordRequirementFailure((EvaluationSession.RequirementFailure) e);
             }
-            // Named as a successful evaluation would be, by the options after every
-            // beforeEvaluation that ran, so a feature a module redirected to is the one named,
-            // in the evaluation and in its diagnostic. A global variable has no feature key.
-            String type = options.getType();
-            String featureKey = options.isGlobalVariable() ? null : options.getFeatureKey();
-            String variableKey = options.getVariableKey();
-            DiagnosticReporter diagnostics = opts.getDiagnostics();
-
-            evaluation = new Evaluation(type, featureKey, null)
-                .reason(Evaluation.REASON_ERROR)
-                .variableKey(variableKey)
-                .error(e);
-
-            Map<String, Object> details = new HashMap<>();
-            details.put("code", "evaluation_error");
-            details.put("originalError", e);
-            details.put("featureKey", featureKey);
-            details.put("variableKey", variableKey);
-            details.put("reason", Evaluation.REASON_ERROR);
-            details.put("evaluation", evaluation);
             // A dependency failure fails the complete public call. Nested getters rethrow
             // it, so only the call that started the session reports it.
-            dependencyFailure = e instanceof EvaluationSession.Cycle
-                || e instanceof EvaluationSession.RequirementFailure;
-            if (ownsRoot || !dependencyFailure) diagnostics.error("Error during evaluation", details);
+            dependencyFailure = isDependencyFailure(e);
+            evaluation = failed(opts, options, e, ownsRoot || !dependencyFailure);
         } finally {
             if (ownsRoot) session.endRoot();
         }
@@ -142,6 +142,37 @@ final class Evaluate {
         if (modulesManager != null && modulesManager.observes()
                 && !(dependencyFailure && opts.getDependencyOf() != null)) {
             modulesManager.observe(evaluation, options.getContext(), sourceOf(opts));
+        }
+        return evaluation;
+    }
+
+    /** A cycle, a chain too deep, or a dependency that could not be evaluated, which fail the whole call. */
+    private static boolean isDependencyFailure(Exception e) {
+        return e instanceof EvaluationSession.Cycle || e instanceof EvaluationSession.RequirementFailure;
+    }
+
+    /**
+     * A failed evaluation, named as a successful one would be, by the options after every
+     * beforeEvaluation that ran, so a feature a module redirected to is the one named, in the
+     * evaluation and in its diagnostic. A global variable has no feature key.
+     */
+    private static Evaluation failed(EvaluateOptions opts, EvaluateOptions options, Exception e, boolean report) {
+        String type = options.getType();
+        String featureKey = options.isGlobalVariable() ? null : options.getFeatureKey();
+        String variableKey = options.getVariableKey();
+        Evaluation evaluation = new Evaluation(type, featureKey, null)
+            .reason(Evaluation.REASON_ERROR)
+            .variableKey(variableKey)
+            .error(e);
+        if (report) {
+            Map<String, Object> details = new HashMap<>();
+            details.put("code", "evaluation_error");
+            details.put("originalError", e);
+            details.put("featureKey", featureKey);
+            details.put("variableKey", variableKey);
+            details.put("reason", Evaluation.REASON_ERROR);
+            details.put("evaluation", evaluation);
+            opts.getDiagnostics().error("Error during evaluation", details);
         }
         return evaluation;
     }

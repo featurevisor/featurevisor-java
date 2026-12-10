@@ -954,4 +954,101 @@ class EvaluationContractTest {
         assertEquals("eu", region);
         assertEquals(1, setup.count("evaluation_error"));
     }
+
+    // Since the catch-up: 634f35df, 447301bf, db08073c, 3ca2d333
+
+    @Test
+    void anEvaluationThatFailsWhileEvaluatingNeverReachesAfterEvaluationKeepsTheDefaultsAndReportsOnce() {
+        List<String> seen = new ArrayList<>();
+        List<Object> values = new ArrayList<>();
+        List<String> after = new ArrayList<>();
+        Setup setup = setup(new FeaturevisorModule("bucketing")
+            .bucketKey(options -> {
+                throw new IllegalStateException("bucketKey failed");
+            })
+            .afterEvaluation((evaluation, options) -> {
+                after.add(evaluation.getType() + " " + evaluation.getKey());
+                return evaluation;
+            })
+            .observeEvaluation((evaluation, options) -> {
+                seen.add(seen(evaluation, options));
+                values.add(Evaluation.TYPE_VARIATION.equals(evaluation.getType()) ? evaluation.getVariationValue()
+                    : evaluation.getVariableValue());
+            }));
+        Featurevisor.OverrideOptions defaults = new Featurevisor.OverrideOptions()
+            .defaultVariationValue("fallback")
+            .defaultVariableValue(9);
+
+        assertFalse(setup.f.isEnabled("paid"));
+        assertEquals("fallback", setup.f.getVariation("plain", null, defaults));
+        assertEquals(9, setup.f.getVariable("plain", "limit", null, defaults));
+        Evaluation variation = setup.f.evaluateVariation("plain", null, defaults);
+        assertEquals(Evaluation.REASON_ERROR, variation.getReason());
+        assertEquals("bucketKey failed", variation.getError().getMessage());
+        assertEquals("fallback", variation.getVariationValue());
+        // Without a default, nothing.
+        assertNull(setup.f.getVariation("plain"));
+
+        assertEquals(List.of(), after);
+        assertEquals(List.of(
+            "flag paid error application",
+            "variation plain error application",
+            "variable plain error application",
+            "variation plain error application",
+            "variation plain error application"), seen);
+        assertEquals(java.util.Arrays.asList(null, "fallback", 9, "fallback", null), values);
+        // A variation's or a variable's flag failed, and each read reports once.
+        assertEquals(5, setup.count("evaluation_error"));
+    }
+
+    @Test
+    void aBeforeEvaluationThatReturnsNullFailsTheEvaluationNamingTheModule() {
+        List<String> seen = new ArrayList<>();
+        Setup setup = setup(new FeaturevisorModule("forgetful").beforeEvaluation(options -> null), observer(seen));
+
+        Evaluation flag = setup.f.evaluateFlag("paid");
+        assertEquals(Evaluation.REASON_ERROR, flag.getReason());
+        assertEquals("paid", flag.getKey());
+        assertEquals("beforeEvaluation of forgetful returned no options", flag.getError().getMessage());
+        assertNull(setup.f.getVariable("theme"));
+        Evaluation evaluation = setup.api.evaluate(new PackageEvaluationRequest("test", "first"), scope -> new PackageAnswer("answered"));
+        assertEquals(Evaluation.REASON_ERROR, evaluation.getReason());
+        assertEquals("beforeEvaluation of forgetful returned no options", evaluation.getError().getMessage());
+        // A read goes on with the options from before, as after a module that throws.
+        assertEquals(true, setup.api.read(new PackageEvaluationRequest("test", "first"), scope -> scope.matchConditions("*")));
+
+        assertEquals(4, setup.count("evaluation_error"));
+        assertEquals(List.of("flag paid error application", "variable theme error application", "test first error application"), seen);
+    }
+
+    @Test
+    void anEvaluationAModuleReturnsNewWithoutAKeyKeepsTheKeyBeforeAnythingObservesIt() {
+        List<String> keys = new ArrayList<>();
+        List<Evaluation> kept = new ArrayList<>();
+        Setup setup = setup(new FeaturevisorModule("rebuilder")
+            .afterEvaluation((evaluation, options) -> {
+                // A new evaluation naming no entry: no key, no feature key, no variable key.
+                Evaluation rebuilt = new Evaluation().type(evaluation.getType()).reason(evaluation.getReason())
+                    .enabled(evaluation.getEnabled()).details(evaluation.getDetails());
+                if (evaluation.hasVariableValue()) rebuilt.variableValue(evaluation.getVariableValue());
+                return rebuilt;
+            })
+            .observeEvaluation((evaluation, options) -> {
+                keys.add(evaluation.getKey());
+                kept.add(evaluation);
+            }));
+
+        Evaluation flag = setup.f.evaluateFlag("paid");
+        Evaluation variable = setup.f.evaluateVariable("theme");
+        Evaluation answered = setup.api.evaluate(new PackageEvaluationRequest("test", "first"), scope -> new PackageAnswer("answered"));
+
+        assertEquals("paid", flag.getKey());
+        assertEquals("theme", variable.getKey());
+        assertEquals("first", answered.getKey());
+        assertEquals(List.of("paid", "theme", "first"), keys);
+        // What the observers were handed is what the caller got, unchanged since.
+        assertSame(flag, kept.get(0));
+        assertSame(variable, kept.get(1));
+        assertSame(answered, kept.get(2));
+    }
 }

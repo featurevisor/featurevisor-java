@@ -206,6 +206,11 @@ final class ModulesManager {
         for (FeaturevisorModule module : phaseModules()) {
             if (module.getBeforeEvaluation() != null) {
                 currentOptions = module.getBeforeEvaluation().apply(currentOptions);
+                // An evaluation fails in any phase rather than going on with no options.
+                if (currentOptions == null) {
+                    throw new IllegalStateException("beforeEvaluation of "
+                        + (module.getName() != null ? module.getName() : "a module") + " returned no options");
+                }
             }
         }
         return currentOptions;
@@ -213,14 +218,20 @@ final class ModulesManager {
 
     public Evaluation executeAfterModules(Evaluation evaluation, EvaluateOptions options) {
         Evaluation currentEvaluation = evaluation;
+        String key = null;
         for (FeaturevisorModule module : phaseModules()) {
             if (module.getAfterEvaluation() != null) {
-                currentEvaluation = module.getAfterEvaluation().apply(currentEvaluation, options);
+                if (key == null) key = evaluation.getKey();
+                Evaluation next = module.getAfterEvaluation().apply(currentEvaluation, options);
                 // An evaluation fails in any phase rather than reaching the caller as nothing.
-                if (currentEvaluation == null) {
+                if (next == null) {
                     throw new IllegalStateException("afterEvaluation of "
                         + (module.getName() != null ? module.getName() : "a module") + " returned no evaluation");
                 }
+                // A new evaluation that names no entry keeps the key the phase began with, before
+                // anything observes it. Nothing writes into an evaluation after this phase.
+                if (next != currentEvaluation && next.getKey() == null) next.setKey(key);
+                currentEvaluation = next;
             }
         }
         return currentEvaluation;
