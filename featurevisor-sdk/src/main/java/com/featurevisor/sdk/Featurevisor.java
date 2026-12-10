@@ -229,6 +229,7 @@ public class Featurevisor {
 
         this.diagnostics = DiagnosticReporter.createDiagnosticReporter(new DiagnosticReporter.DiagnosticReporterOptions()
             .level(options.getLogLevel() != null ? options.getLogLevel() : FeaturevisorLogLevel.INFO)
+            .interest(this::hasDiagnosticInterest)
             .handler((level, message, details) -> {
                 if (!hasDiagnosticInterest(level)) {
                     return;

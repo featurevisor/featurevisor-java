@@ -307,11 +307,13 @@ final class Evaluate {
                 .bucketValue(bucketValue)
                 .enabled(false);
 
-            Map<String, Object> details = new HashMap<>();
-            details.put("featureKey", featureKey);
-            details.put("bucketKey", bucketKey);
-            details.put("bucketValue", bucketValue);
-            diagnostics.debug("nothing matched", details);
+            if (diagnostics.receives(FeaturevisorLogLevel.DEBUG)) {
+                Map<String, Object> details = new HashMap<>();
+                details.put("featureKey", featureKey);
+                details.put("bucketKey", bucketKey);
+                details.put("bucketValue", bucketValue);
+                diagnostics.debug("nothing matched", details);
+            }
         return evaluation;
     }
 

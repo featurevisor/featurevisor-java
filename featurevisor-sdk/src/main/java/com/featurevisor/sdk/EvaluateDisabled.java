@@ -75,7 +75,7 @@ final class EvaluateDisabled {
                         .enabled(false);
                 }
 
-                diagnostics.debug("feature is disabled", null);
+                if (diagnostics.receives(FeaturevisorLogLevel.DEBUG)) diagnostics.debug("feature is disabled", null);
 
                 return evaluation;
             }

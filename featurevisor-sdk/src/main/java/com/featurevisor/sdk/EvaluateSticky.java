@@ -38,7 +38,7 @@ final class EvaluateSticky {
                         .stickyFeature(stickyMap)
                         .enabled((Boolean) stickyMap.get("enabled"));
 
-                    diagnostics.debug("using sticky enabled", null);
+                    if (diagnostics.receives(FeaturevisorLogLevel.DEBUG)) diagnostics.debug("using sticky enabled", null);
 
                     return evaluation;
                 }
@@ -54,7 +54,7 @@ final class EvaluateSticky {
                             .reason(Evaluation.REASON_STICKY)
                             .variationValue(variationValue.toString());
 
-                        diagnostics.debug("using sticky variation", null);
+                        if (diagnostics.receives(FeaturevisorLogLevel.DEBUG)) diagnostics.debug("using sticky variation", null);
 
                         return evaluation;
                     }
@@ -77,7 +77,7 @@ final class EvaluateSticky {
                                 .variableKey(variableKey)
                                 .variableValue(result);
 
-                            diagnostics.debug("using sticky variable", null);
+                            if (diagnostics.receives(FeaturevisorLogLevel.DEBUG)) diagnostics.debug("using sticky variable", null);
 
                             return evaluation;
                         }

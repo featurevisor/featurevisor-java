@@ -79,7 +79,7 @@ final class EvaluateForced {
 
                 result.setEvaluation(evaluation);
 
-                diagnostics.debug("forced enabled found", evaluationToMap(evaluation));
+                if (diagnostics.receives(FeaturevisorLogLevel.DEBUG)) diagnostics.debug("forced enabled found", evaluationToMap(evaluation));
 
                 return result;
             }
@@ -105,7 +105,7 @@ final class EvaluateForced {
 
                     result.setEvaluation(evaluation);
 
-                    diagnostics.debug("forced variation found", evaluationToMap(evaluation));
+                    if (diagnostics.receives(FeaturevisorLogLevel.DEBUG)) diagnostics.debug("forced variation found", evaluationToMap(evaluation));
 
                     return result;
                 }
@@ -174,7 +174,7 @@ final class EvaluateForced {
 
                     result.setEvaluation(evaluation);
 
-                    diagnostics.debug("forced variable", evaluationToMap(evaluation));
+                    if (diagnostics.receives(FeaturevisorLogLevel.DEBUG)) diagnostics.debug("forced variable", evaluationToMap(evaluation));
 
                     return result;
                 }

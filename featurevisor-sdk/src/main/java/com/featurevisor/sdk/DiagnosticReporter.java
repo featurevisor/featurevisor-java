@@ -17,6 +17,8 @@ final class DiagnosticReporter {
     private FeaturevisorLogLevel level;
     private DiagnosticOutputHandler handler;
     private boolean filter;
+    /** Whether anyone a custom handler hands diagnostics to receives a level, when it says. */
+    private java.util.function.Predicate<FeaturevisorLogLevel> interest;
 
     interface DiagnosticOutputHandler {
         void handle(FeaturevisorLogLevel level, String message, Map<String, Object> details);
@@ -25,6 +27,13 @@ final class DiagnosticReporter {
     static class DiagnosticReporterOptions {
         private FeaturevisorLogLevel level;
         private DiagnosticOutputHandler handler;
+        private java.util.function.Predicate<FeaturevisorLogLevel> interest;
+
+        /** Whether anyone the handler hands a level to receives it, so callers build details only then. */
+        public DiagnosticReporterOptions interest(java.util.function.Predicate<FeaturevisorLogLevel> interest) {
+            this.interest = interest;
+            return this;
+        }
 
         public DiagnosticReporterOptions level(FeaturevisorLogLevel level) {
             this.level = level;
@@ -73,6 +82,17 @@ final class DiagnosticReporter {
         this.level = options.getLevel() != null ? options.getLevel() : DEFAULT_LEVEL;
         this.handler = options.getHandler() != null ? options.getHandler() : this::defaultDiagnosticOutputHandler;
         this.filter = options.getHandler() == null;
+        this.interest = options.interest;
+    }
+
+    /**
+     * Whether a diagnostic at this level reaches anyone, so a caller builds its details only
+     * then. Debug diagnostics are reported on every matched rule, and nothing receives them
+     * unless the log level or a module's subscription asks for them.
+     */
+    boolean receives(FeaturevisorLogLevel logLevel) {
+        if (filter) return shouldLog(logLevel);
+        return interest == null || interest.test(logLevel);
     }
 
     public void debug(String message) {

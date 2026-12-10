@@ -1406,4 +1406,32 @@ class EvaluationContractTest {
             assertTrue(diagnostics.stream().allMatch("module_observer_error"::equals), diagnostics.toString());
         }
     }
+
+    @Test
+    void buildsDebugDiagnosticsOnlyForWhoeverReceivesThem() {
+        List<String> received = new ArrayList<>();
+        Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
+            .datafileString(datafile("1"))
+            .logLevel(FeaturevisorLogLevel.ERROR)
+            .context(Map.of("userId", "user-1"))
+            .onDiagnostic(diagnostic -> received.add("instance " + diagnostic.getCode())));
+        assertTrue(f.isEnabled("paid"));
+        assertEquals(List.of(), received);
+
+        // A module's own subscription at debug receives them, with their details, while the
+        // instance's level stays at error.
+        Runnable remove = f.addModule(new FeaturevisorModule("debugging").setup(api -> api.onDiagnostic(diagnostic -> {
+            if (diagnostic.getLevel() == FeaturevisorLogLevel.DEBUG && diagnostic.getDetails() != null) {
+                received.add("module " + diagnostic.getMessage() + " " + diagnostic.getDetails().get("featureKey"));
+            }
+        }, new FeaturevisorModuleDiagnosticOptions().logLevel(FeaturevisorLogLevel.DEBUG))));
+        assertTrue(f.isEnabled("paid"));
+        assertEquals(List.of("module matched traffic paid"), received);
+
+        remove.run();
+        received.clear();
+        f.setLogLevel(FeaturevisorLogLevel.DEBUG);
+        assertTrue(f.isEnabled("paid"));
+        assertTrue(received.contains("instance matched traffic"), received.toString());
+    }
 }
