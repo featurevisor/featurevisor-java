@@ -91,7 +91,7 @@ The SDK is published to GitHub Packages. Add the repository and the dependency t
     <dependency>
         <groupId>com.featurevisor</groupId>
         <artifactId>featurevisor-java</artifactId>
-        <version>5.2.0</version>
+        <version>5.3.0</version>
     </dependency>
 </dependencies>
 ```
@@ -739,7 +739,7 @@ They are a separate artifact, released with the same version as the SDK:
 <dependency>
   <groupId>com.featurevisor</groupId>
   <artifactId>featurevisor-schemas</artifactId>
-  <version>5.2.0</version>
+  <version>5.3.0</version>
 </dependency>
 ```
 
@@ -1015,7 +1015,7 @@ Add the provider with the same version as the Featurevisor Java SDK:
 <dependency>
   <groupId>com.featurevisor</groupId>
   <artifactId>featurevisor-openfeature</artifactId>
-  <version>5.2.0</version>
+  <version>5.3.0</version>
 </dependency>
 ```
 
@@ -1176,7 +1176,7 @@ mvn -pl featurevisor-sdk test-compile dependency:build-classpath -Dmdep.outputFi
 node scripts/test-runtime-commands.mjs ../featurevisor java \
   -cp "featurevisor-sdk/target/classes:$(cat featurevisor-sdk/target/runtime-classpath.txt)" \
   com.featurevisor.cli.CLI
-bash scripts/test-release.sh 5.2.0
+bash scripts/test-release.sh 5.3.0
 ```
 
 These checks create temporary flat, environment and sets projects without changing the monorepo or downloading packages. The classpath command above uses the POSIX `:` separator.
@@ -1197,14 +1197,14 @@ $ make verify-artifacts
 
 ### Releasing
 
-The SDK, schemas, provider and parent POM share version `5.2.0`. Before tagging, run `bash scripts/verify-release.sh v5.2.0` to check the Maven revision, CLI and every README installation example.
+The SDK, schemas, provider and parent POM share version `5.3.0`. Before tagging, run `bash scripts/verify-release.sh v5.3.0` to check the Maven revision, CLI and every README installation example.
 
 1. Merge the release changes into `main`.
 2. Tag the release with a `v` prefix, such as `vX.Y.Z`, and push the tag.
 3. GitHub Actions verifies and publishes the parent POM, Java SDK, schemas and OpenFeature provider to [GitHub Packages](https://github.com/orgs/featurevisor/packages?repo_name=featurevisor-java).
 4. Create the corresponding [GitHub release](https://github.com/featurevisor/featurevisor-java/releases).
 
-### Release notes for the next release
+### Release notes for 5.3.0
 
 - Every evaluation runs four phases once each: `beforeEvaluation`, the evaluation, `afterEvaluation` and the new `observeEvaluation` on `FeaturevisorModule`, which sees what the caller gets with where it came from, `application`, `dependency` or `bulk`, in `ObserveEvaluationOptions`, which an application can build to test its observer. An exception in it reports `module_observer_error` once per module and datafile revision.
 - `Evaluation` gained `getKey()`, the entry it read, and `getDetails()`, a package's answer, with their setters. A new evaluation an `afterEvaluation` returns that names no entry keeps the key, before anything observes it. A package's evaluation writes its own type as JSON, such as `schema`.
