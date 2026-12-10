@@ -99,23 +99,8 @@ final class Evaluate {
                 options.getDiagnostics().warn("Variable is deprecated", details);
             }
 
-            // Defaults apply to a feature's evaluation that failed while evaluating too, as in
-            // JavaScript, whose global variables keep none on a failure.
-            if (completed || !options.isGlobalVariable()) {
-                // default: variation
-                if (options.getDefaultVariationValue() != null &&
-                    Evaluation.TYPE_VARIATION.equals(evaluation.getType()) &&
-                    evaluation.getVariationValue() == null && evaluation.getVariation() == null) {
-                    evaluation.variationValue(options.getDefaultVariationValue());
-                }
-
-                // default: variable
-                if (options.hasDefaultVariableValue() &&
-                    Evaluation.TYPE_VARIABLE.equals(evaluation.getType()) &&
-                    !evaluation.hasVariableValue()) {
-                    evaluation.variableValue(options.getDefaultVariableValue());
-                }
-            }
+            // The call's defaults apply to every evaluation, a failed one included.
+            withDefault(evaluation, options);
 
             // run after modules, only for an evaluation that completes
             if (completed && modulesManager != null) {
@@ -132,7 +117,8 @@ final class Evaluate {
             // A dependency failure fails the complete public call. Nested getters rethrow
             // it, so only the call that started the session reports it.
             dependencyFailure = isDependencyFailure(e);
-            evaluation = failed(opts, options, e, ownsRoot || !dependencyFailure);
+            // The call's defaults apply whatever failed.
+            evaluation = withDefault(failed(opts, options, e, ownsRoot || !dependencyFailure), options);
         } finally {
             if (ownsRoot) session.endRoot();
         }
@@ -142,6 +128,23 @@ final class Evaluate {
         if (modulesManager != null && modulesManager.observes()
                 && !(dependencyFailure && opts.getDependencyOf() != null)) {
             modulesManager.observe(evaluation, options.getContext(), sourceOf(opts));
+        }
+        return evaluation;
+    }
+
+    /**
+     * Gives a variation or a variable the call's default when it has no value of its own: one
+     * that failed, wherever it failed, or one with nothing to serve.
+     */
+    private static Evaluation withDefault(Evaluation evaluation, EvaluateOptions options) {
+        if (Evaluation.TYPE_VARIATION.equals(evaluation.getType())) {
+            if (options.getDefaultVariationValue() != null
+                    && evaluation.getVariationValue() == null && evaluation.getVariation() == null) {
+                evaluation.variationValue(options.getDefaultVariationValue());
+            }
+        } else if (Evaluation.TYPE_VARIABLE.equals(evaluation.getType())
+                && options.hasDefaultVariableValue() && !evaluation.hasVariableValue()) {
+            evaluation.variableValue(options.getDefaultVariableValue());
         }
         return evaluation;
     }

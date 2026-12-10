@@ -1105,8 +1105,8 @@ public class Featurevisor {
 
             return null;
         } catch (Exception e) {
-            this.diagnostics.error("getVariation", Map.of("featureKey", featureKey, "error", e.getMessage()));
-            return null;
+            this.diagnostics.error("getVariation", Map.of("featureKey", featureKey, "error", String.valueOf(e.getMessage())));
+            return options != null ? options.getDefaultVariationValue() : null;
         }
     }
 
@@ -1148,7 +1148,6 @@ public class Featurevisor {
     public Object getVariable(String variableKey, Map<String, Object> context, OverrideOptions options) {
         Evaluation evaluation = evaluateVariable(variableKey, context, options);
         Object value = Evaluate.normalizeGetterValue(evaluation, this.diagnostics);
-        if (!evaluation.hasVariableValue() && options != null && options.hasDefaultVariableValue()) value = options.getDefaultVariableValue();
         return value;
     }
     public Object getVariable(String variableKey, Map<String, Object> context) { return getVariable(variableKey, context, null); }
@@ -1176,8 +1175,8 @@ public class Featurevisor {
 
             return null;
         } catch (Exception e) {
-            this.diagnostics.error("getVariable", Map.of("featureKey", featureKey, "variableKey", variableKey, "error", e.getMessage()));
-            return null;
+            this.diagnostics.error("getVariable", Map.of("featureKey", featureKey, "variableKey", variableKey, "error", String.valueOf(e.getMessage())));
+            return options != null && options.hasDefaultVariableValue() ? options.getDefaultVariableValue() : null;
         }
     }
 

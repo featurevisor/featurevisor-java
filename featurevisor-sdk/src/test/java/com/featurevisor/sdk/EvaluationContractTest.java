@@ -1516,4 +1516,53 @@ class EvaluationContractTest {
         assertTrue(f.isEnabled("paid"));
         assertEquals(List.of("flag paid rule application"), seen);
     }
+
+    // defaults on failure
+
+    @Test
+    void aFailedVariationOrVariableAnswersTheCallsDefaultWhateverFailedInTheDetailedGettersToo() {
+        Setup setup = setup(new FeaturevisorModule("failing")
+            .beforeEvaluation(options -> {
+                if (options.isGlobalVariable()) throw new IllegalStateException("before failed");
+                return options;
+            })
+            .afterEvaluation((evaluation, options) -> {
+                if (Evaluation.TYPE_VARIATION.equals(evaluation.getType()) || "plain".equals(evaluation.getKey())) {
+                    throw new IllegalStateException("after failed");
+                }
+                return evaluation;
+            }));
+        Featurevisor f = setup.f;
+        Featurevisor.OverrideOptions variation = new Featurevisor.OverrideOptions().defaultVariationValue("fallback");
+        Featurevisor.OverrideOptions theme = new Featurevisor.OverrideOptions().defaultVariableValue("dark");
+        Featurevisor.OverrideOptions limit = new Featurevisor.OverrideOptions().defaultVariableValue(3);
+
+        // afterEvaluation fails a feature's variation and variable, beforeEvaluation a global variable.
+        Evaluation failedVariation = f.evaluateVariation("plain", null, variation);
+        assertEquals(Evaluation.REASON_ERROR, failedVariation.getReason());
+        assertEquals("fallback", failedVariation.getVariationValue());
+        assertEquals("fallback", f.getVariation("plain", null, variation));
+        assertNull(f.getVariation("plain"));
+
+        Evaluation failedTheme = f.evaluateVariable("theme", null, theme);
+        assertEquals(Evaluation.REASON_ERROR, failedTheme.getReason());
+        assertEquals("dark", failedTheme.getVariableValue());
+        assertEquals("dark", f.getVariable("theme", null, theme));
+        assertNull(f.getVariable("theme"));
+
+        Evaluation failedLimit = f.evaluateVariable("plain", "limit", null, limit);
+        assertEquals(Evaluation.REASON_ERROR, failedLimit.getReason());
+        assertEquals(3, failedLimit.getVariableValue());
+        assertEquals(3, f.getVariable("plain", "limit", null, limit));
+        assertNull(f.getVariable("plain", "limit"));
+
+        // A dependency cycle fails the call, and the default answers it.
+        assertEquals("fallback", f.getVariation("loop", null, variation));
+
+        ChildInstance child = f.spawn(Map.of("userId", "user-2"));
+        assertEquals("fallback", child.getVariation("plain", null, variation));
+        assertEquals("dark", child.getVariable("theme", null, theme));
+        assertEquals(3, child.getVariable("plain", "limit", null, limit));
+        child.close();
+    }
 }

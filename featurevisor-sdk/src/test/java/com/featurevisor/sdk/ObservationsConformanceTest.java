@@ -138,6 +138,31 @@ class ObservationsConformanceTest {
             default:
                 break;
         }
+        // A call's options come after its keys and its context, an empty context when args give none.
+        Featurevisor.OverrideOptions options = call.has("options") ? optionsOf(call.get("options")) : null;
+        List<Object> keys = new ArrayList<>();
+        Map<String, Object> context = new HashMap<>();
+        for (Object arg : args) {
+            if (arg instanceof String) keys.add(arg);
+            else if (arg instanceof Map) context = (Map<String, Object>) arg;
+        }
+        if (options != null && (method.equals("getVariation") || method.equals("getVariable"))) {
+            Object target = call.has("child") ? f.spawn(JSON.convertValue(call.get("child"), Map.class)) : f;
+            try {
+                if (target instanceof ChildInstance) {
+                    ChildInstance child = (ChildInstance) target;
+                    if (method.equals("getVariation")) return child.getVariation((String) keys.get(0), context, options);
+                    return keys.size() > 1 ? child.getVariable((String) keys.get(0), (String) keys.get(1), context, options)
+                        : child.getVariable((String) keys.get(0), context, options);
+                }
+                if (method.equals("getVariation")) return f.getVariation((String) keys.get(0), context, options);
+                return keys.size() > 1 ? f.getVariable((String) keys.get(0), (String) keys.get(1), context, options)
+                    : f.getVariable((String) keys.get(0), context, options);
+            } finally {
+                if (target instanceof ChildInstance) ((ChildInstance) target).close();
+            }
+        }
+        if (options != null) throw new IllegalArgumentException("Options for " + method);
         if (call.has("child")) {
             ChildInstance child = f.spawn(JSON.convertValue(call.get("child"), Map.class));
             try {
@@ -168,6 +193,15 @@ class ObservationsConformanceTest {
                 return f.getVariableEvaluations((Map<String, Object>) args.get(0), (List<String>) args.get(1), null);
             default: throw new IllegalArgumentException("Unknown call " + method);
         }
+    }
+
+    /** The getter's options: only the two defaults the fixture may pass. */
+    private static Featurevisor.OverrideOptions optionsOf(JsonNode options) {
+        knownKeys(options, Set.of("defaultVariationValue", "defaultVariableValue"), "options key");
+        Featurevisor.OverrideOptions result = new Featurevisor.OverrideOptions();
+        if (options.has("defaultVariationValue")) result.defaultVariationValue(options.get("defaultVariationValue").asText());
+        if (options.has("defaultVariableValue")) result.defaultVariableValue(JSON.convertValue(options.get("defaultVariableValue"), Object.class));
+        return result;
     }
 
     /**
@@ -246,7 +280,7 @@ class ObservationsConformanceTest {
     /** What each module part of the fixture may hold, so a part or a key this runner does not know fails the case. */
     private static final Map<String, Set<String>> MODULE_PARTS = Map.of(
         "beforeEvaluation", Set.of("context", "throwFor", "featureKey"),
-        "afterEvaluation", Set.of("type", "set"),
+        "afterEvaluation", Set.of("type", "set", "throwFor"),
         "bucketKey", Set.of("throws"),
         "observeEvaluation", Set.of("throws"));
 
@@ -277,7 +311,7 @@ class ObservationsConformanceTest {
             module.beforeEvaluation(options -> {
                 String featureKey = options.getFeatureKey();
                 if (throwFor != null) {
-                    String key = featureKey != null ? featureKey : options.getKey();
+                    String key = featureKey != null ? featureKey : options.isGlobalVariable() ? options.getVariableKey() : options.getKey();
                     if (throwFor.get("type").asText().equals(options.getType()) && throwFor.get("key").asText().equals(key)) {
                         throw new IllegalStateException("module failed");
                     }
@@ -295,16 +329,24 @@ class ObservationsConformanceTest {
         }
         JsonNode after = spec.get("afterEvaluation");
         if (after != null) {
-            String type = after.get("type").asText();
+            String type = after.has("type") ? after.get("type").asText() : null;
+            JsonNode throwFor = after.get("throwFor");
+            if (throwFor != null) knownKeys(throwFor, Set.of("type", "key"), "throwFor key");
             List<BiConsumer<Evaluation, JsonNode>> sets = new ArrayList<>();
             List<JsonNode> values = new ArrayList<>();
-            for (Iterator<Map.Entry<String, JsonNode>> fields = after.get("set").fields(); fields.hasNext();) {
-                Map.Entry<String, JsonNode> field = fields.next();
-                sets.add(setter(field.getKey()));
-                values.add(field.getValue());
+            if (after.has("set")) {
+                for (Iterator<Map.Entry<String, JsonNode>> fields = after.get("set").fields(); fields.hasNext();) {
+                    Map.Entry<String, JsonNode> field = fields.next();
+                    sets.add(setter(field.getKey()));
+                    values.add(field.getValue());
+                }
             }
             module.afterEvaluation((evaluation, options) -> {
-                if (!type.equals(evaluation.getType())) return evaluation;
+                if (throwFor != null && throwFor.get("type").asText().equals(evaluation.getType())
+                        && throwFor.get("key").asText().equals(evaluation.getKey())) {
+                    throw new IllegalStateException("module failed");
+                }
+                if (type == null || !type.equals(evaluation.getType())) return evaluation;
                 Evaluation changed = evaluation.copy();
                 for (int at = 0; at < sets.size(); at++) sets.get(at).accept(changed, values.get(at));
                 return changed;
