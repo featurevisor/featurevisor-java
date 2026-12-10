@@ -255,19 +255,32 @@ final class Store implements Resolver {
      * modules have seen the evaluation fail, unless a condition had failed first.
      */
     Evaluation evaluate(String key, Map<String, Object> context, Function<Scope, PackageAnswer> callback) {
-        Throwable[] thrown = new Throwable[1];
-        Evaluation evaluation = api.evaluate(new PackageEvaluationRequest("schema", key).context(context), scope -> {
+        Answering answering = new Answering(callback);
+        Evaluation evaluation = api.evaluate(new PackageEvaluationRequest("schema", key).context(context), answering);
+        if (answering.thrown instanceof RuntimeException) throw (RuntimeException) answering.thrown;
+        if (answering.thrown instanceof Error) throw (Error) answering.thrown;
+        return evaluation;
+    }
+
+    /** A schema evaluation's callback, which keeps an error of the application's own to throw again. */
+    private static final class Answering implements Function<PackageEvaluationScope, PackageAnswer> {
+        private final Function<Scope, PackageAnswer> callback;
+        Throwable thrown;
+
+        Answering(Function<Scope, PackageAnswer> callback) {
+            this.callback = callback;
+        }
+
+        @Override
+        public PackageAnswer apply(PackageEvaluationScope scope) {
             Scope schema = new Scope(scope.getContext(), scope);
             try {
                 return callback.apply(schema);
             } catch (RuntimeException | Error error) {
-                if (!schema.failed) thrown[0] = error;
+                if (!schema.failed) thrown = error;
                 throw error;
             }
-        });
-        if (thrown[0] instanceof RuntimeException) throw (RuntimeException) thrown[0];
-        if (thrown[0] instanceof Error) throw (Error) thrown[0];
-        return evaluation;
+        }
     }
 
     @Override

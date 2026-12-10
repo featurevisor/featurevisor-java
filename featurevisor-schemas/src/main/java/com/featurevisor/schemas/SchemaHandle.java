@@ -236,11 +236,40 @@ public final class SchemaHandle {
             context.options.getMessages(), info), context.options.getTranslator(), scope);
     }
 
-    /** What validating the schema's rules leaves: the run with its issues, and where the field sits. */
-    private static final class Answered {
+    /**
+     * Validates a value against the schema's rules in the schema's evaluation, and leaves the run
+     * with its issues and where the field sits.
+     */
+    private final class Answered implements Function<Store.Scope, PackageAnswer> {
+        private final Object value;
         Run run;
         Located located;
+
+        Answered(Object value) {
+            this.value = value;
+        }
+
+        @Override
+        public PackageAnswer apply(Store.Scope scope) {
+            Resolver.Resolved root = context.store.resolve(key);
+            run = run(scope);
+            located = applyRules(value, run, root);
+            return answerOf(run, root);
+        }
     }
+
+    /** The answer of a valid validation of the schema's entry, made once per entry. */
+    private static final class ValidAnswer {
+        final Object node;
+        final PackageAnswer answer;
+
+        ValidAnswer(Object node, PackageAnswer answer) {
+            this.node = node;
+            this.answer = answer;
+        }
+    }
+
+    private volatile ValidAnswer valid;
 
     /** Shared by every valid answer, which has no issues to list. */
     private static final List<Object> NO_ISSUES = List.of();
@@ -253,16 +282,9 @@ public final class SchemaHandle {
      * to meet rules that could not be read. The schema is resolved once.
      */
     private Answered answered(Map<String, Object> given, Object value) {
-        Store store = context.store;
         Map<String, Object> merged = contextFor(given);
-        Answered answered = new Answered();
-        Evaluation evaluation = store.evaluate(key, merged, scope -> {
-            Resolver.Resolved root = store.resolve(key);
-            Run run = run(scope);
-            answered.run = run;
-            answered.located = applyRules(value, run, root);
-            return validationAnswer(run, root);
-        });
+        Answered answered = new Answered(value);
+        Evaluation evaluation = context.store.evaluate(key, merged, answered);
         // A module that failed before the callback leaves no run.
         if (answered.run == null) answered.run = run(new Store.Scope(merged != null ? merged : Map.of(), null));
         Run run = answered.run;
@@ -281,11 +303,19 @@ public final class SchemaHandle {
     /**
      * What a validation of the schema's rules answers for modules: its reason, and each issue by
      * its path, its code and the mutation that set its rule, never a value or a message, since
-     * either can carry what people typed. A missing schema has no hash.
+     * either can carry what people typed. A missing schema has no hash. Every valid validation
+     * of an entry shares one answer.
      */
-    private static PackageAnswer validationAnswer(Run run, Resolver.Resolved root) {
+    private PackageAnswer answerOf(Run run, Resolver.Resolved root) {
+        if (!run.failed && root != null) {
+            ValidAnswer cached = valid;
+            if (cached != null && cached.node == root.node) return cached.answer;
+            PackageAnswer answer = new PackageAnswer("valid", details(true, root.node.get("hash"), NO_ISSUES));
+            valid = new ValidAnswer(root.node, answer);
+            return answer;
+        }
         Object hash = root == null ? null : root.node.get("hash");
-        if (!run.failed) return new PackageAnswer(root != null ? "valid" : "schema_not_found", details(true, hash, NO_ISSUES));
+        if (!run.failed) return new PackageAnswer("schema_not_found", details(true, null, NO_ISSUES));
         List<Object> issues = new ArrayList<>(run.issues.size());
         for (SchemaIssue issue : run.issues) {
             issues.add(issue.getMutation() == null

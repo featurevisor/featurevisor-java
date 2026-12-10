@@ -588,7 +588,11 @@ final class Engine {
 
     /** Which of a node's mutations match the value at it, as an id such as {@code 0,2,}. */
     static String matchingMutations(Map<String, Object> node, Object value, Matcher match) {
-        List<Map<String, Object>> mutations = mutationsOf(node);
+        return matchingMutations(mutationsOf(node), value, match);
+    }
+
+    /** Which of the mutations, a node's read once when it compiles, match the value at it. */
+    private static String matchingMutations(List<Map<String, Object>> mutations, Object value, Matcher match) {
         ConditionReader input = inputReader(value);
         StringBuilder id = new StringBuilder();
         for (int index = 0; index < mutations.size(); index++) {
@@ -651,7 +655,7 @@ final class Engine {
         List<Map<String, Object>> mutations = mutationsOf(node);
         Map<String, Variant> variants = new ConcurrentHashMap<>();
         return (value, run, at) -> {
-            String id = matchingMutations(node, value, run.match);
+            String id = matchingMutations(mutations, value, run.match);
             Variant variant = variants.get(id);
             if (variant == null) {
                 try {

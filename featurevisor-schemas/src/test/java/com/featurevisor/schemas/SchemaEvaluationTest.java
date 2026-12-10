@@ -98,6 +98,23 @@ class SchemaEvaluationTest {
     }
 
     @Test
+    void sharesOneValidAnswerPerSchemaEntryAndANewEntryAnswersWithItsOwnHash() throws Exception {
+        List<Evaluation> seen = new ArrayList<>();
+        Featurevisor f = instance(false, new ArrayList<>(), new FeaturevisorModule("audit")
+            .observeEvaluation((evaluation, options) -> seen.add(evaluation)));
+        Schemas s = Schemas.create(f);
+
+        s.validate("signUp", Map.of("email", "ada@example.com"));
+        s.validate("signUp", Map.of("email", "grace@example.com"));
+        assertTrue(f.setDatafile(datafile(false).replace("\"hash\":\"s1\"", "\"hash\":\"s2\""), true));
+        s.validate("signUp", Map.of("email", "ada@example.com"));
+
+        assertTrue(seen.get(0).getDetails() == seen.get(1).getDetails());
+        assertFalse(seen.get(0) == seen.get(1));
+        assertEquals("s2", ((Map<?, ?>) seen.get(2).getDetails()).get("hash"));
+    }
+
+    @Test
     void describingAFieldIsAReadNotAnAnswerSoNothingIsObserved() throws Exception {
         List<Evaluation> seen = new ArrayList<>();
         Schemas s = Schemas.create(instance(false, new ArrayList<>(), new FeaturevisorModule("audit")

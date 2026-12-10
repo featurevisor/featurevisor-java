@@ -420,13 +420,12 @@ public class Featurevisor {
      * {@code error} evaluation has its error.
      */
     private static PackageAnswer answerOf(Object answer, String type, String key) {
-        String entry = type + " \"" + key + "\"";
         if (!(answer instanceof PackageAnswer) || ((PackageAnswer) answer).getReason() == null) {
-            throw new IllegalStateException("The callback of evaluate for " + entry + " answered no reason. "
+            throw new IllegalStateException("The callback of evaluate for " + type + " \"" + key + "\" answered no reason. "
                 + "Answer a PackageAnswer with a reason, or use read for a result that is not an answer.");
         }
         if (Evaluation.REASON_ERROR.equals(((PackageAnswer) answer).getReason())) {
-            throw new IllegalStateException("The callback of evaluate for " + entry + " answered error. "
+            throw new IllegalStateException("The callback of evaluate for " + type + " \"" + key + "\" answered error. "
                 + "Throw the error instead.");
         }
         return (PackageAnswer) answer;

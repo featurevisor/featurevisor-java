@@ -519,6 +519,12 @@ class EvaluationContractTest {
         assertEquals("valid", written.get("reason").asText());
         assertTrue(written.get("details").get("valid").asBoolean());
         assertTrue(written.get("featureKey").isNull());
+        // And reads back as the package's.
+        Evaluation read = JSON.treeToValue(written, Evaluation.class);
+        assertEquals("schema", read.getType());
+        assertEquals("signUp", read.getKey());
+        assertEquals("valid", read.getReason());
+        assertEquals(evaluation.getDetails(), read.getDetails());
         // A copy keeps the package's key and answer.
         assertEquals("signUp", evaluation.copy().getKey());
         assertSame(evaluation.getDetails(), evaluation.copy().getDetails());

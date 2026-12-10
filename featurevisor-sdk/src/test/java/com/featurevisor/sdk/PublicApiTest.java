@@ -18,6 +18,8 @@ final class PublicApiTest {
         assertTrue(Modifier.isPublic(FeaturevisorUnsubscribe.class.getModifiers()));
         assertTrue(Modifier.isPublic(ConfigureBucketKeyOptions.class.getModifiers()));
         assertTrue(Modifier.isPublic(ConfigureBucketValueOptions.class.getModifiers()));
+        assertTrue(Modifier.isPublic(ObserveEvaluationOptions.class.getModifiers()));
+        assertTrue(Modifier.isPublic(PackageAnswer.class.getModifiers()));
 
         assertFalse(Modifier.isPublic(Emitter.class.getModifiers()));
         assertFalse(Modifier.isPublic(ModulesManager.class.getModifiers()));
