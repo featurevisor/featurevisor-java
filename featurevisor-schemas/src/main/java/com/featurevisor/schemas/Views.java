@@ -17,14 +17,16 @@ final class Views {
     /**
      * Applies a node's mutations whose conditions match the value at it, in the schema's package evaluation.
      * A node whose mutations cannot be applied stays as it is, since a view describes a form and validating
-     * reports the failure.
+     * reports the failure. A condition that fails a schema's evaluation stops the walk, since nothing after
+     * it counts.
      */
     static BiFunction<Object, Object, Object> adjuster(Resolver resolve, Matcher match) {
         return (node, value) -> {
             Map<String, Object> map = Json.map(node);
             if (map == null || !Engine.hasMutations(map)) return node;
+            String matched = Engine.matchingMutations(map, value, match);
             try {
-                return Engine.mutatedRules(map, Engine.matchingMutations(map, value, match), resolve);
+                return Engine.mutatedRules(map, matched, resolve);
             } catch (RuntimeException failure) {
                 return node;
             }

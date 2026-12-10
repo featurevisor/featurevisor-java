@@ -1,6 +1,7 @@
 package com.featurevisor.schemas;
 
 import com.featurevisor.sdk.ConditionReader;
+import com.featurevisor.sdk.Evaluation;
 import com.featurevisor.sdk.Featurevisor;
 import com.featurevisor.sdk.FeaturevisorDiagnostic;
 import com.featurevisor.sdk.FeaturevisorEventName;
@@ -8,7 +9,9 @@ import com.featurevisor.sdk.FeaturevisorLogLevel;
 import com.featurevisor.sdk.FeaturevisorModule;
 import com.featurevisor.sdk.FeaturevisorModuleApi;
 import com.featurevisor.sdk.FeaturevisorUnsubscribe;
+import com.featurevisor.sdk.PackageAnswer;
 import com.featurevisor.sdk.PackageEvaluationRequest;
+import com.featurevisor.sdk.PackageEvaluationScope;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -112,12 +115,30 @@ final class Store implements Resolver {
                 "featurevisor-schemas needs a featurevisor-java whose modules can read datafile sections, "
                     + Schemas.FIRST_RELEASE + " or later.");
         }
+        // Validations answer through every module phase since the evaluation contract, which
+        // renamed the earlier evaluate to read, so an SDK from before has no read.
+        if (!answers()) {
+            close(false);
+            throw new IllegalStateException(
+                "featurevisor-schemas needs a featurevisor-java whose modules answer package evaluations, "
+                    + "the release published with it or later.");
+        }
         this.api = moduleApi;
         // Caches keyed by the datafile's nodes keep what a datafile leaves alone, for two datafiles at most.
         this.stopListening = f.on(FeaturevisorEventName.DATAFILE_SET, details -> {
             mutated.next();
             nodes.next();
         });
+    }
+
+    /** Whether the SDK has the module API's {@code read} beside the answering {@code evaluate}. */
+    private static boolean answers() {
+        try {
+            FeaturevisorModuleApi.class.getMethod("read", PackageEvaluationRequest.class, Function.class);
+            return true;
+        } catch (NoSuchMethodException old) {
+            return false;
+        }
     }
 
     private static boolean readsSections(FeaturevisorModuleApi api) {
@@ -186,26 +207,67 @@ final class Store implements Resolver {
         return validate != null ? validate : nodes.putIfAbsent(key, Engine.compileNode(node, this));
     }
 
-    /** What a schema's package evaluation gives: its context and a matcher for its conditions. */
-    static final class Scope {
+    /**
+     * What a schema's package evaluation gives: its context, and a matcher for its conditions,
+     * with {@code input} leaves reading the value at the node.
+     */
+    static final class Scope implements Matcher {
         final Map<String, Object> context;
-        final Matcher match;
+        private final PackageEvaluationScope evaluation;
+        /** Set once a condition failed the schema's evaluation, after which nothing it answers counts. */
+        boolean failed;
 
-        Scope(Map<String, Object> context, Matcher match) {
+        Scope(Map<String, Object> context, PackageEvaluationScope evaluation) {
             this.context = context;
-            this.match = match;
+            this.evaluation = evaluation;
+        }
+
+        @Override
+        public boolean match(Object conditions, ConditionReader input) {
+            if (evaluation == null) return false;
+            try {
+                return evaluation.matchConditions(conditions, Map.of("input", input));
+            } catch (RuntimeException failure) {
+                // Only an answering evaluation throws, and then every condition after it does too.
+                failed = true;
+                throw failure;
+            }
         }
     }
 
     /**
-     * Runs the callback in the schema's package evaluation, so modules see it as they see a
-     * getter, and its conditions read the context they leave. Conditions read through the
-     * SDK, so a segment means in a schema what it means in a flag.
+     * Runs the callback in a read of the schema, so modules' {@code beforeEvaluation} sees it as
+     * it sees a getter, and its conditions read the context they leave. Conditions read through
+     * the SDK, so a segment means in a schema what it means in a flag. Nothing is observed, for
+     * what answers nothing on its own, such as a field's description.
      */
-    <T> T evaluate(String key, Map<String, Object> context, Function<Scope, T> callback) {
-        return api.evaluate(new PackageEvaluationRequest("schema", key).context(context), scope ->
-            callback.apply(new Scope(scope.getContext(),
-                (conditions, input) -> scope.matchConditions(conditions, Map.of("input", input)))));
+    <T> T read(String key, Map<String, Object> context, Function<Scope, T> callback) {
+        return api.read(new PackageEvaluationRequest("schema", key).context(context), scope ->
+            callback.apply(new Scope(scope.getContext(), scope)));
+    }
+
+    /**
+     * Runs the callback in the schema's evaluation, through every module phase, as {@link #read}
+     * does and then {@code afterEvaluation} and {@code observeEvaluation}, so modules see the
+     * validation. The callback answers the reason and details. A condition that fails, such as
+     * one reading a dependency cycle, makes the answer {@code error}, while an error of the
+     * application's own that the callback throws, such as a translator's, is thrown again once
+     * modules have seen the evaluation fail, unless a condition had failed first.
+     */
+    Evaluation evaluate(String key, Map<String, Object> context, Function<Scope, PackageAnswer> callback) {
+        Throwable[] thrown = new Throwable[1];
+        Evaluation evaluation = api.evaluate(new PackageEvaluationRequest("schema", key).context(context), scope -> {
+            Scope schema = new Scope(scope.getContext(), scope);
+            try {
+                return callback.apply(schema);
+            } catch (RuntimeException | Error error) {
+                if (!schema.failed) thrown[0] = error;
+                throw error;
+            }
+        });
+        if (thrown[0] instanceof RuntimeException) throw (RuntimeException) thrown[0];
+        if (thrown[0] instanceof Error) throw (Error) thrown[0];
+        return evaluation;
     }
 
     @Override
