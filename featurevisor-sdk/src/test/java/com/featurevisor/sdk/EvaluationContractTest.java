@@ -1273,4 +1273,137 @@ class EvaluationContractTest {
             Evaluation.class);
         assertEquals("old", earlier.getError().getMessage());
     }
+
+    /**
+     * Everything at once, as the Go review asked: getters, bulk reads, children, a package's
+     * evaluate, while other threads set the datafile, merging and replacing, set the context and
+     * sticky features, and add and remove modules whose observers throw. Each writer must make a
+     * number of rounds while the readers run, and each reader checks its own observations every
+     * round, so a writer starved or an observation lost or misattributed fails it.
+     */
+    @Test
+    void staysRightWithEveryReadAndEveryChangeAtOnceFromManyThreads() throws Exception {
+        Map<Thread, List<String>> observed = new java.util.concurrent.ConcurrentHashMap<>();
+        List<String> diagnostics = Collections.synchronizedList(new ArrayList<>());
+        Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
+            .datafileString(datafile("1"))
+            .logLevel(FeaturevisorLogLevel.ERROR)
+            .context(Map.of("userId", "user-1"))
+            .onDiagnostic(diagnostic -> diagnostics.add(diagnostic.getCode())));
+        f.addModule(new FeaturevisorModule("audit").observeEvaluation((evaluation, options) ->
+            observed.computeIfAbsent(Thread.currentThread(), thread -> new ArrayList<>()).add(seen(evaluation, options))));
+        AtomicReference<FeaturevisorModuleApi> api = new AtomicReference<>();
+        f.addModule(new FeaturevisorModule("package").setup(api::set));
+        Object paid = List.of(Map.of("feature", "paid"));
+        // A child every reader reads while a writer sets its context.
+        ChildInstance shared = f.spawn(Map.of("country", "nl"));
+
+        List<String> expected = List.of(
+            "flag paid rule application",
+            "variation plain allocated application",
+            "variable theme variable_default application",
+            "flag paid rule bulk", "flag plain rule bulk", "variation plain allocated bulk", "variable plain variable_default bulk",
+            "variable theme variable_default bulk",
+            "flag paid rule dependency", "flag twice rule application",
+            "flag paid rule dependency", "flag twice rule application",
+            "flag paid rule dependency", "test first matched application");
+
+        int readers = 4;
+        int minimum = 150;
+        String[] writerNames = { "datafile", "context", "sticky", "modules" };
+        java.util.concurrent.atomic.AtomicIntegerArray writes = new java.util.concurrent.atomic.AtomicIntegerArray(writerNames.length);
+        java.util.concurrent.atomic.AtomicIntegerArray reads = new java.util.concurrent.atomic.AtomicIntegerArray(readers);
+        AtomicBoolean done = new AtomicBoolean();
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(readers + writerNames.length);
+        List<Future<?>> work = new ArrayList<>();
+        try {
+            for (int index = 0; index < readers; index++) {
+                int reader = index;
+                work.add(pool.submit(() -> {
+                    start.await();
+                    List<String> own = observed.computeIfAbsent(Thread.currentThread(), thread -> new ArrayList<>());
+                    while (!done.get() || reads.get(reader) < minimum) {
+                        own.clear();
+                        assertTrue(f.isEnabled("paid"));
+                        assertEquals("treatment", f.getVariation("plain"));
+                        assertEquals("light", f.getVariable("theme"));
+                        EvaluatedFeatures bulk = f.getFeatureEvaluations(Map.of(), List.of("paid", "plain"));
+                        assertEquals("treatment", bulk.getValue().get("plain").getVariation());
+                        assertEquals(Map.of("theme", "light"), f.getVariableEvaluations(Map.of(), List.of("theme"), null));
+                        ChildInstance child = f.spawn(Map.of("country", "nl"));
+                        child.setContext(Map.of("reader", reader));
+                        assertTrue(child.isEnabled("twice"));
+                        child.close();
+                        assertTrue(shared.isEnabled("twice"));
+                        Evaluation answered = api.get().evaluate(new PackageEvaluationRequest("test", "first"),
+                            scope -> new PackageAnswer(scope.matchConditions(paid) ? "matched" : "unmatched"));
+                        assertEquals("matched", answered.getReason());
+                        assertEquals(expected, own, "reader " + reader + ", round " + reads.get(reader));
+                        reads.incrementAndGet(reader);
+                    }
+                    return null;
+                }));
+            }
+            for (int index = 0; index < writerNames.length; index++) {
+                int writer = index;
+                work.add(pool.submit(() -> {
+                    start.await();
+                    for (int round = 0; !done.get(); round++) {
+                        switch (writerNames[writer]) {
+                            case "datafile":
+                                // The same features at a new revision, replacing and merging in turn.
+                                assertTrue(f.setDatafile(datafile(String.valueOf(round + 2)), round % 2 == 0));
+                                break;
+                            case "context":
+                                f.setContext(Map.of("round", round));
+                                shared.setContext(Map.of("round", round));
+                                break;
+                            case "sticky":
+                                f.setStickyFeatures(Map.of("unrelated", Map.of("enabled", round % 2 == 0)));
+                                break;
+                            default:
+                                Runnable remove = f.addModule(new FeaturevisorModule("churn-" + round)
+                                    .beforeEvaluation(options -> options)
+                                    .afterEvaluation((evaluation, options) -> evaluation)
+                                    .observeEvaluation((evaluation, options) -> {
+                                        throw new IllegalStateException("churning observer failed");
+                                    }));
+                                assertTrue(remove != null);
+                                remove.run();
+                        }
+                        writes.incrementAndGet(writer);
+                    }
+                    return null;
+                }));
+            }
+            start.countDown();
+            // The readers keep reading until every writer has made its rounds while they ran.
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+            while (System.nanoTime() < deadline) {
+                boolean all = true;
+                for (int index = 0; index < writerNames.length; index++) all &= writes.get(index) >= minimum;
+                for (int index = 0; index < readers; index++) all &= reads.get(index) >= minimum;
+                if (all) break;
+                for (Future<?> future : work) if (future.isDone()) future.get();
+                Thread.sleep(5);
+            }
+            done.set(true);
+            for (Future<?> future : work) future.get(60, TimeUnit.SECONDS);
+        } finally {
+            done.set(true);
+            pool.shutdownNow();
+        }
+
+        for (int index = 0; index < writerNames.length; index++) {
+            assertTrue(writes.get(index) >= minimum, writerNames[index] + " wrote " + writes.get(index) + " times");
+        }
+        for (int index = 0; index < readers; index++) {
+            assertTrue(reads.get(index) >= minimum, "reader " + index + " read " + reads.get(index) + " rounds");
+        }
+        // Only the churning observers failed, each reported at most once per revision.
+        synchronized (diagnostics) {
+            assertTrue(diagnostics.stream().allMatch("module_observer_error"::equals), diagnostics.toString());
+        }
+    }
 }

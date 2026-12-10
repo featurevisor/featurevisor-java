@@ -163,7 +163,7 @@ Create one instance and reuse it. On a server that handles many users, give each
 
 ### Concurrency
 
-Evaluations are safe from many threads once an instance is set up. A package evaluation's scope is the exception: its conditions answer in one dependency session, so use it only on the thread that runs its callback. Apply changes, such as `setDatafile`, `setContext`, `setStickyFeatures`, `setStickyVariables`, `addModule`, `removeModule` and `close`, from one thread at a time, never during evaluations. Module, event and diagnostic callbacks synchronize any state of their own.
+Evaluations are safe from many threads once an instance is set up, and so are changes made meanwhile, such as `setDatafile`, `setContext`, `setStickyFeatures`, `setStickyVariables`, `addModule` and `removeModule`, on the instance or a child, from any thread. An evaluation already under way may read a change for the dependencies it reads afterwards. A package evaluation's scope is the exception: its conditions answer in one dependency session, so use it only on the thread that runs its callback. Call `close` once nothing evaluates with the instance any more. Module, event and diagnostic callbacks synchronize any state of their own.
 
 ## Context
 
@@ -1217,7 +1217,7 @@ The SDK, schemas, provider and parent POM share version `5.2.0`. Before tagging,
 - A variable whose composition cannot be read, such as one composing a reserved key, fails whoever reads it, with one `evaluation_error` from the call that read it. Before, a variable composing it answered with a null member.
 - An event listener that throws an `Error`, such as an `AssertionError`, never escapes a getter or a change, as one that throws an exception never did.
 - Modules added under one name from several threads at once add one, and the rest are closed and reported as `duplicate_module`. A module's membership, its observers included, changes as one value, so another thread sees all of one or all of the next.
-- A child's `setContext`, `setStickyFeatures` and `setStickyVariables` replace its maps rather than writing into them, so its getters on other threads never fail reading them, and setters from several threads keep every update.
+- A child's `setContext`, `setStickyFeatures` and `setStickyVariables` replace its maps rather than writing into them, so its getters on other threads never fail reading them, and setters from several threads keep every update. Changes are safe from any thread during evaluations, which the README now says, where it asked for changes from one thread, never during evaluations.
 - A dependency read twice in one evaluation is evaluated once when the context holds an enum constant or a `Character` too.
 - An evaluation written as JSON gives its error as its message, rather than every property of the exception, its stack included, and reads either back.
 - The CLI's `expectedEvaluations` and `expectedEvaluation` can check `key`.
