@@ -1458,4 +1458,20 @@ class EvaluationContractTest {
         assertEquals(0, touched.get());
         assertEquals(List.of("flag paid rule dependency", "flag paid rule dependency", "flag twice rule application"), seen);
     }
+
+    @Test
+    void anObserverAddedDuringBeforeEvaluationObservesThatEvaluation() {
+        List<String> seen = new ArrayList<>();
+        AtomicReference<Featurevisor> owner = new AtomicReference<>();
+        AtomicBoolean added = new AtomicBoolean();
+        Featurevisor f = setup(new FeaturevisorModule("adder").beforeEvaluation(options -> {
+            if (added.compareAndSet(false, true)) owner.get().addModule(observer(seen));
+            return options;
+        })).f;
+        owner.set(f);
+
+        // Whether to observe is read when observing begins, not when the evaluation does.
+        assertTrue(f.isEnabled("paid"));
+        assertEquals(List.of("flag paid rule application"), seen);
+    }
 }
