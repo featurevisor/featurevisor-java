@@ -1,17 +1,14 @@
 package com.featurevisor.sdk;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import java.lang.reflect.Array;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.HashMap;
-import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.TreeMap;
 import java.util.function.Supplier;
 
 /** Request local active chain and completed prerequisite getter values. */
@@ -24,19 +21,21 @@ final class EvaluationSession {
         RequirementFailure(RuntimeException cause) { super(cause.getMessage(), cause); }
     }
 
-    private static final ObjectMapper JSON = new ObjectMapper();
     private static final Object UNSUPPORTED = new Object();
+    /** No memo entry, told apart from an entry whose value is null. */
+    private static final Object MISSING = new Object();
     private static final int MAX_SNAPSHOT_DEPTH = 64;
     private static final int MAX_SNAPSHOT_NODES = 4096;
 
-    /** Memoisation is optional; host graphs must not cause unbounded traversal. */
+    /**
+     * Memoisation is optional; host graphs must not cause unbounded traversal. Every value counts
+     * against the bound before it is walked, and a cycle ends at the depth bound, so no record of
+     * the values on the way down is needed.
+     */
     private static final class Traversal {
-        private final IdentityHashMap<Object, Boolean> ancestors = new IdentityHashMap<>();
         private int remaining = MAX_SNAPSHOT_NODES;
 
         boolean visit(int depth) { return depth <= MAX_SNAPSHOT_DEPTH && remaining-- > 0; }
-        boolean enter(Object value) { return ancestors.put(value, Boolean.TRUE) == null; }
-        void leave(Object value) { ancestors.remove(value); }
     }
 
     private static final class Frame {
@@ -167,8 +166,9 @@ final class EvaluationSession {
         }
         DependencyOf parent = current();
         MemoKey key = key(requested, parent);
-        if (key != null && memo.containsKey(key)) {
-            Object cached = borrowed ? memo.get(key) : copy(memo.get(key));
+        Object kept = key == null ? MISSING : memo.getOrDefault(key, MISSING);
+        if (kept != MISSING) {
+            Object cached = borrowed ? kept : copy(kept);
             if (cached != UNSUPPORTED) return cached;
             memo.remove(key);
         }
@@ -186,23 +186,29 @@ final class EvaluationSession {
         }
     }
 
+    /**
+     * The memo's key for a dependency read: what is read and for whom, the context, the sticky
+     * source's generation and the modules' revision, written as one text in which every value
+     * ends itself, a string by its length, so nothing is escaped or written twice. Null when the
+     * context holds what the memo does not key, or more than its bound of values.
+     */
     private static MemoKey key(EvaluateOptions options, DependencyOf parent) {
         try {
-            StringBuilder out = new StringBuilder();
+            StringBuilder out = new StringBuilder(128);
             Traversal traversal = new Traversal();
             DependencyOf identity = DependencyOf.from(options);
-            Object[] parts = {
-                identity.getType(), identity.getFeatureKey(), identity.getVariableKey(), options.getDependencyPurpose(),
-                parent == null ? null : parent.getType(),
-                parent == null ? null : parent.getFeatureKey(),
-                parent == null ? null : parent.getVariableKey(),
-                options.getContext(),
-                options.getSourceGeneration()
-            };
-            for (Object part : parts) if (!append(out, part, traversal, 0)) return null;
+            text(out, identity.getType());
+            text(out, identity.getFeatureKey());
+            text(out, identity.getVariableKey());
+            text(out, options.getDependencyPurpose());
+            text(out, parent == null ? null : parent.getType());
+            text(out, parent == null ? null : parent.getFeatureKey());
+            text(out, parent == null ? null : parent.getVariableKey());
+            if (!encode(out, options.getContext(), traversal, 0)) return null;
+            text(out, options.getSourceGeneration());
             // The modules by the revision of their membership, which every module added or
             // removed changes, read as one value with the modules themselves.
-            if (!append(out, options.getModulesManager() == null ? 0L : options.getModulesManager().getRevision(), traversal, 0)) return null;
+            out.append('r').append(options.getModulesManager() == null ? 0L : options.getModulesManager().getRevision()).append(';');
             // Sticky maps and nested values are read only inputs. Identity plus
             // the owner's generation detects replacements without walking them.
             return new MemoKey(options.getInstanceEvaluationDataProvider(), out.toString(),
@@ -213,11 +219,10 @@ final class EvaluationSession {
         }
     }
 
-    private static boolean append(StringBuilder out, Object value, Traversal traversal, int depth) {
-        StringBuilder part = new StringBuilder();
-        if (!encode(part, value, traversal, depth)) return false;
-        out.append(part.length()).append(':').append(part);
-        return true;
+    /** Text, or null, by its length, so it needs no escaping. */
+    private static void text(StringBuilder out, String value) {
+        if (value == null) out.append('n');
+        else out.append('s').append(value.length()).append(':').append(value);
     }
 
     private static boolean immutableNumber(Object value) {
@@ -228,75 +233,106 @@ final class EvaluationSession {
             || type == Integer.class || type == Long.class || type == BigInteger.class || type == BigDecimal.class;
     }
 
+    /**
+     * Writes a value so it ends itself: a tag, then text by its length or a number ended by a
+     * semicolon, or a list's or a map's values between brackets, a map's by its sorted keys.
+     */
     private static boolean encode(StringBuilder out, Object value, Traversal traversal, int depth) {
         if (!traversal.visit(depth)) return false;
         if (value == null) { out.append('n'); return true; }
-        if (value instanceof String) {
-            try { out.append('s').append(JSON.writeValueAsString(value)); return true; }
-            catch (JsonProcessingException error) { return false; }
-        }
+        if (value instanceof String) { text(out, (String) value); return true; }
         if (value instanceof Boolean) { out.append((Boolean) value ? 't' : 'f'); return true; }
-        if (value instanceof Number) {
-            if (!immutableNumber(value)) return false;
-            // Preserve class, floating signed zero, and BigDecimal scale for hooks.
-            out.append('d').append(value.getClass().getName()).append(':').append(value.toString());
-            return true;
-        }
+        if (value instanceof Number) return number(out, value);
         if (value instanceof Date) {
             // Any Date, by its class and what it holds, a Timestamp's nanoseconds included.
             out.append('D').append(value.getClass().getName()).append(':').append(((Date) value).getTime());
             Integer nanos = nanosOf((Date) value);
             if (nanos != null) out.append('.').append(nanos);
+            out.append(';');
             return true;
         }
         if (value instanceof Enum) {
             // An enum constant by its type and name, whatever its toString says.
-            out.append('E').append(((Enum<?>) value).getDeclaringClass().getName()).append(':').append(((Enum<?>) value).name());
+            out.append('E').append(((Enum<?>) value).getDeclaringClass().getName()).append(':');
+            text(out, ((Enum<?>) value).name());
             return true;
         }
         if (immutableValue(value)) {
             // The dates conditions compare, and other values that cannot change, by what they hold.
-            out.append('V').append(value.getClass().getName()).append(':').append(value);
+            out.append('V').append(value.getClass().getName()).append(':');
+            text(out, value.toString());
             return true;
         }
-        if (!(value instanceof List) && !(value instanceof Map) && !value.getClass().isArray()) return false;
-        if (!traversal.enter(value)) return false;
-        try {
-            out.append(value.getClass().getName()).append(':');
-            if (value instanceof List) {
-                List<?> values = (List<?>) value;
-                if (values.size() > traversal.remaining) return false;
-                out.append('[');
-                for (Object item : values) if (!append(out, item, traversal, depth + 1)) return false;
-                out.append(']');
-                return true;
-            }
-            if (value.getClass().isArray()) {
-                int length = Array.getLength(value);
-                if (length > traversal.remaining) return false;
-                out.append('a');
-                for (int index = 0; index < length; index++) {
-                    if (!append(out, Array.get(value, index), traversal, depth + 1)) return false;
-                }
-                return true;
-            }
-            Map<?, ?> values = (Map<?, ?>) value;
-            if (values.size() > traversal.remaining / 2) return false;
-            TreeMap<String, Object> sorted = new TreeMap<>();
-            for (Map.Entry<?, ?> entry : values.entrySet()) {
-                if (!(entry.getKey() instanceof String)) return false;
-                sorted.put((String) entry.getKey(), entry.getValue());
-            }
-            out.append('{');
-            for (Map.Entry<String, Object> entry : sorted.entrySet()) {
-                if (!append(out, entry.getKey(), traversal, depth + 1)
-                    || !append(out, entry.getValue(), traversal, depth + 1)) return false;
-            }
-            out.append('}');
+        if (value instanceof List) {
+            List<?> values = (List<?>) value;
+            // Counted against the bound before any is walked.
+            if (values.size() > traversal.remaining) return false;
+            out.append('[');
+            for (Object item : values) if (!encode(out, item, traversal, depth + 1)) return false;
+            out.append(']');
             return true;
-        } finally {
-            traversal.leave(value);
         }
+        if (value instanceof Map) return map(out, (Map<?, ?>) value, traversal, depth);
+        if (value.getClass().isArray()) {
+            int length = Array.getLength(value);
+            if (length > traversal.remaining) return false;
+            // By its class too, since an int[] and an Integer[] are not alike to a module.
+            out.append('<').append(value.getClass().getName()).append(':');
+            for (int index = 0; index < length; index++) {
+                if (!encode(out, Array.get(value, index), traversal, depth + 1)) return false;
+            }
+            out.append('>');
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * A number by its type and its value, which a double's and a float's text tells apart for
+     * NaN, the infinities and -0, and a BigDecimal's for its scale. Null for a number that can
+     * change, such as an AtomicLong, which the memo does not key.
+     */
+    private static boolean number(StringBuilder out, Object value) {
+        Class<?> type = value.getClass();
+        if (type == Integer.class) out.append("di").append(((Integer) value).intValue());
+        else if (type == Long.class) out.append("dl").append(((Long) value).longValue());
+        else if (type == Double.class) out.append("dd").append(((Double) value).doubleValue());
+        else if (type == Float.class) out.append("df").append(((Float) value).floatValue());
+        else if (type == Short.class) out.append("ds").append(((Short) value).intValue());
+        else if (type == Byte.class) out.append("db").append(((Byte) value).intValue());
+        else if (type == BigInteger.class) out.append("dI").append(value);
+        else if (type == BigDecimal.class) out.append("dM").append(value);
+        else return false;
+        out.append(';');
+        return true;
+    }
+
+    /** A map by its keys in order, each with its value, so two maps alike give one text. */
+    private static boolean map(StringBuilder out, Map<?, ?> values, Traversal traversal, int depth) {
+        int size = values.size();
+        // A key and a value for each entry, counted against the bound before any is walked.
+        if (size > traversal.remaining / 2) return false;
+        out.append('{');
+        if (size == 1) {
+            Map.Entry<?, ?> entry = values.entrySet().iterator().next();
+            if (!entry(out, entry, traversal, depth)) return false;
+        } else if (size > 1) {
+            Object[] entries = values.entrySet().toArray();
+            for (Object entry : entries) if (!(((Map.Entry<?, ?>) entry).getKey() instanceof String)) return false;
+            Arrays.sort(entries, BY_KEY);
+            for (Object entry : entries) if (!entry(out, (Map.Entry<?, ?>) entry, traversal, depth)) return false;
+        }
+        out.append('}');
+        return true;
+    }
+
+    private static final java.util.Comparator<Object> BY_KEY = (left, right) ->
+        ((String) ((Map.Entry<?, ?>) left).getKey()).compareTo((String) ((Map.Entry<?, ?>) right).getKey());
+
+    private static boolean entry(StringBuilder out, Map.Entry<?, ?> entry, Traversal traversal, int depth) {
+        if (!(entry.getKey() instanceof String) || !traversal.visit(depth + 1)) return false;
+        text(out, (String) entry.getKey());
+        return encode(out, entry.getValue(), traversal, depth + 1);
     }
 
     private static Object copy(Object value) {
@@ -340,33 +376,28 @@ final class EvaluationSession {
         if (value instanceof Number) return immutableNumber(value) ? value : UNSUPPORTED;
         // A copy of its own class with what it holds, a Timestamp's nanoseconds included.
         if (value instanceof Date) return ((Date) value).clone();
-        if (!(value instanceof List) && !(value instanceof Map)) return UNSUPPORTED;
-        if (!traversal.enter(value)) return UNSUPPORTED;
-        try {
-            if (value instanceof List) {
-                List<?> values = (List<?>) value;
-                if (values.size() > traversal.remaining) return UNSUPPORTED;
-                List<Object> result = new ArrayList<>();
-                for (Object item : values) {
-                    Object copied = copy(item, traversal, depth + 1);
-                    if (copied == UNSUPPORTED) return UNSUPPORTED;
-                    result.add(copied);
-                }
-                return result;
-            }
-            Map<?, ?> values = (Map<?, ?>) value;
-            if (values.size() > traversal.remaining / 2) return UNSUPPORTED;
-            Map<String, Object> result = new HashMap<>();
-            for (Map.Entry<?, ?> entry : values.entrySet()) {
-                if (!(entry.getKey() instanceof String)) return UNSUPPORTED;
-                if (!traversal.visit(depth + 1)) return UNSUPPORTED;
-                Object copied = copy(entry.getValue(), traversal, depth + 1);
+        if (value instanceof List) {
+            List<?> values = (List<?>) value;
+            if (values.size() > traversal.remaining) return UNSUPPORTED;
+            List<Object> result = new ArrayList<>(values.size());
+            for (Object item : values) {
+                Object copied = copy(item, traversal, depth + 1);
                 if (copied == UNSUPPORTED) return UNSUPPORTED;
-                result.put((String) entry.getKey(), copied);
+                result.add(copied);
             }
             return result;
-        } finally {
-            traversal.leave(value);
         }
+        if (!(value instanceof Map)) return UNSUPPORTED;
+        Map<?, ?> values = (Map<?, ?>) value;
+        if (values.size() > traversal.remaining / 2) return UNSUPPORTED;
+        Map<String, Object> result = new HashMap<>();
+        for (Map.Entry<?, ?> entry : values.entrySet()) {
+            if (!(entry.getKey() instanceof String)) return UNSUPPORTED;
+            if (!traversal.visit(depth + 1)) return UNSUPPORTED;
+            Object copied = copy(entry.getValue(), traversal, depth + 1);
+            if (copied == UNSUPPORTED) return UNSUPPORTED;
+            result.put((String) entry.getKey(), copied);
+        }
+        return result;
     }
 }

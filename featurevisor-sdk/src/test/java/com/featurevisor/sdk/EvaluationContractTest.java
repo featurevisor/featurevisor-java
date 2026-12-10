@@ -1434,4 +1434,28 @@ class EvaluationContractTest {
         assertTrue(f.isEnabled("paid"));
         assertTrue(received.contains("instance matched traffic"), received.toString());
     }
+
+    @Test
+    void keepsTheMemoForALargeContextUnderItsBoundAndChecksTheBoundBeforeWalkingOne() {
+        List<String> seen = new ArrayList<>();
+        Featurevisor f = setup(observer(seen)).f;
+        List<String> items = new ArrayList<>();
+        for (int index = 0; index < 3000; index++) items.add("item-" + index);
+
+        // Under the bound of 4,096 values, a dependency read twice is evaluated and observed once.
+        assertTrue(f.isEnabled("twice", Map.of("country", "de", "items", items,
+            "nested", Map.of("plan", "paid", "tags", List.of("a", "b")))));
+        assertEquals(List.of("flag paid rule dependency", "flag twice rule application"), seen);
+
+        // Over it, the memo is off, found from the list's size before any of it is read.
+        java.util.concurrent.atomic.AtomicInteger touched = new java.util.concurrent.atomic.AtomicInteger();
+        List<Object> huge = new java.util.AbstractList<Object>() {
+            @Override public Object get(int index) { touched.incrementAndGet(); return index; }
+            @Override public int size() { return 400000; }
+        };
+        seen.clear();
+        assertTrue(f.isEnabled("twice", Map.of("country", "de", "items", huge)));
+        assertEquals(0, touched.get());
+        assertEquals(List.of("flag paid rule dependency", "flag paid rule dependency", "flag twice rule application"), seen);
+    }
 }
