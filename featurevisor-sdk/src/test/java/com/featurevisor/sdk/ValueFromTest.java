@@ -155,7 +155,7 @@ class ValueFromTest {
             Object packageConditions = Map.of("not", List.of(Map.of("input", "guests", "operator", "greaterThan",
                 "valueFrom", Map.of("variable", "threshold"))));
             Map<String, ConditionReader> readers = Map.of("input", path -> 10);
-            java.util.function.Supplier<Boolean> booking = () -> api.get().evaluate(
+            java.util.function.Supplier<Boolean> booking = () -> api.get().read(
                 new PackageEvaluationRequest("schema", "booking"), scope -> scope.matchConditions(packageConditions, readers));
             assertFalse(booking.get());
             assertEquals(List.of("evaluation_error", "evaluation_error"), codes(diagnostics));

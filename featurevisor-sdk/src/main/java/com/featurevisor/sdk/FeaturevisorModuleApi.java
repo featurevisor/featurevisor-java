@@ -48,18 +48,39 @@ public interface FeaturevisorModuleApi {
     }
 
     /**
-     * Evaluates a package's own entry as a getter evaluates a feature: the
-     * request's context is merged over the instance's, and every module's
-     * {@code beforeEvaluation} runs in registration order with options whose
+     * Answers for a package's own entry, such as a schema validation, as a getter evaluates a
+     * flag, through every phase. The request's context is merged over the instance's, and every
+     * module's {@code beforeEvaluation} runs in registration order with options whose
      * {@link EvaluateOptions#getType()} is the request's type and whose
-     * {@link EvaluateOptions#getKey()} is its key. The callback reads with the
-     * context that results, and every condition it matches answers in this one
-     * dependency session, with the entry as the requester of feature and variable
-     * leaves. A module that throws reports {@code evaluation_error}, and the
-     * evaluation goes on with the options before the modules. The callback's
-     * result is returned as it is.
+     * {@link EvaluateOptions#getKey()} is its key. The callback reads with the context that
+     * results, every condition it matches answers in this one dependency session, with the
+     * entry as the requester of feature and variable leaves, and it answers a
+     * {@link PackageAnswer}. The evaluation built from it, with the request's type and key, goes
+     * through {@code afterEvaluation} and is observed, so build the package's result from the
+     * evaluation that comes back.
+     *
+     * <p>A failure answers {@code error}, with the error and one {@code evaluation_error}, and
+     * {@code afterEvaluation} never sees it: an exception of a module in any phase, of the
+     * callback, or of a condition that cannot be answered, such as a dependency cycle. Once a
+     * condition has failed, every later {@code matchConditions} throws the same failure and the
+     * answer is {@code error} whatever the callback returns, so a callback that catches cannot
+     * answer in part. To fail, throw: a callback that answers {@code error}, or no reason, fails
+     * as if it had thrown.
      */
-    default <T> T evaluate(PackageEvaluationRequest request, Function<PackageEvaluationScope, T> callback) {
+    default Evaluation evaluate(PackageEvaluationRequest request, Function<PackageEvaluationScope, PackageAnswer> callback) {
         throw new UnsupportedOperationException("This module API cannot evaluate a package entry");
+    }
+
+    /**
+     * Reads a package's own entry without answering for it, such as a field's description: the
+     * context and {@code beforeEvaluation} as {@link #evaluate} has them, and the callback's
+     * result returned as it is. {@code afterEvaluation} does not run and nothing is observed. A
+     * module that throws in {@code beforeEvaluation} reports {@code evaluation_error}, and the
+     * read goes on with the options before the modules. A condition that cannot be answered
+     * reports {@code evaluation_error} and fails only itself. It was named {@code evaluate}
+     * before the evaluation contract.
+     */
+    default <T> T read(PackageEvaluationRequest request, Function<PackageEvaluationScope, T> callback) {
+        throw new UnsupportedOperationException("This module API cannot read a package entry");
     }
 }

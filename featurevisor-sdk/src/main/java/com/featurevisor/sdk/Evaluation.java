@@ -9,7 +9,9 @@ import java.util.List;
 
 /**
  * Evaluation result for Featurevisor SDK
- * Represents the result of evaluating a feature, variation, or variable
+ * Represents the result of evaluating a feature, variation, or variable, or a package's
+ * evaluation of one of its entries, such as a schema validation, whose type is the
+ * package's own, such as {@code schema}, with its answer in {@link #getDetails()}.
  */
 public class Evaluation {
     // Evaluation types
@@ -38,8 +40,12 @@ public class Evaluation {
 
     // Required fields
     private String type;
+    /** Set for a package's evaluation. A feature's or a global variable's reads its key from the others. */
+    private String key;
     private String featureKey;
     private String reason;
+    /** A package's answer, such as a schema validation's. */
+    private Object details;
 
     // Common fields
     private String bucketKey;
@@ -84,8 +90,22 @@ public class Evaluation {
 
     // Getters
     public String getType() { return type; }
+
+    /**
+     * The datafile entry the evaluation read: the feature's key for flags, variations and a
+     * feature's variables, the one a module's {@code beforeEvaluation} redirected to included,
+     * a global variable's own key, and a package entry's key, such as a schema's.
+     */
+    public String getKey() {
+        if (key != null) return key;
+        return featureKey != null ? featureKey : variableKey;
+    }
+
     public String getFeatureKey() { return featureKey; }
     public String getReason() { return reason; }
+
+    /** A package's answer, such as a schema validation's, or null for a feature's or a variable's evaluation. */
+    public Object getDetails() { return details; }
     public String getBucketKey() { return bucketKey; }
     public Integer getBucketValue() { return bucketValue; }
     public String getRuleKey() { return ruleKey; }
@@ -113,6 +133,8 @@ public class Evaluation {
 
     // Setters
     public void setType(String type) { this.type = type; }
+    public void setKey(String key) { this.key = key; }
+    public void setDetails(Object details) { this.details = details; }
     public void setFeatureKey(String featureKey) { this.featureKey = featureKey; }
     public void setReason(String reason) { this.reason = reason; }
     public void setBucketKey(String bucketKey) { this.bucketKey = bucketKey; }
@@ -141,6 +163,16 @@ public class Evaluation {
     // Builder pattern methods
     public Evaluation type(String type) {
         this.type = type;
+        return this;
+    }
+
+    public Evaluation key(String key) {
+        this.key = key;
+        return this;
+    }
+
+    public Evaluation details(Object details) {
+        this.details = details;
         return this;
     }
 
@@ -249,6 +281,8 @@ public class Evaluation {
      */
     public Evaluation copy() {
         Evaluation copy = new Evaluation(this.type, this.featureKey, this.reason);
+        copy.key = this.key;
+        copy.details = this.details;
         copy.bucketKey = this.bucketKey;
         copy.bucketValue = this.bucketValue;
         copy.ruleKey = this.ruleKey;
@@ -280,6 +314,7 @@ public class Evaluation {
     public String toString() {
         return "Evaluation{" +
                 "type='" + type + '\'' +
+                ", key='" + getKey() + '\'' +
                 ", featureKey='" + featureKey + '\'' +
                 ", reason='" + reason + '\'' +
                 ", bucketKey='" + bucketKey + '\'' +
@@ -296,6 +331,7 @@ public class Evaluation {
                 ", variableKey='" + variableKey + '\'' +
                 ", variableValue=" + variableValue +
                 ", variableSchema=" + variableSchema +
+                (details != null ? ", details=" + details : "") +
                 '}';
     }
 }

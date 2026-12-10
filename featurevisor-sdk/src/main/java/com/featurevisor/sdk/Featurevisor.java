@@ -156,8 +156,23 @@ public class Featurevisor {
         private String defaultVariationValue;
         private Object defaultVariableValue;
         private boolean defaultVariableValueSet;
+        /** Set on the reads a bulk getter makes for its result, which observers see as {@code bulk}. */
+        private boolean bulk;
 
         public OverrideOptions() {}
+
+        /** A copy for a bulk getter's own reads, leaving the caller's options as they are. */
+        OverrideOptions forBulk() {
+            OverrideOptions copy = new OverrideOptions();
+            copy.stickyFeatures = stickyFeatures;
+            copy.stickyVariables = stickyVariables;
+            copy.stickySource = stickySource;
+            copy.defaultVariationValue = defaultVariationValue;
+            copy.defaultVariableValue = defaultVariableValue;
+            copy.defaultVariableValueSet = defaultVariableValueSet;
+            copy.bulk = true;
+            return copy;
+        }
 
         // Getters
         Map<String, Object> getInternalStickyFeatures() { return stickyFeatures; }
@@ -259,7 +274,8 @@ public class Featurevisor {
             .modules(options.getModules() != null ? options.getModules() : new ArrayList<>())
             .diagnosticReporter(this::reportDiagnostic)
             .moduleApiFactory(this::createModuleApi)
-            .clearModuleDiagnosticSubscriptions(this::clearModuleDiagnosticSubscriptions));
+            .clearModuleDiagnosticSubscriptions(this::clearModuleDiagnosticSubscriptions)
+            .datafile(() -> this.evaluationData));
 
         if (options.getDatafile() != null) {
             setDatafile(options.getDatafile(), true);
@@ -331,15 +347,30 @@ public class Featurevisor {
             }
 
             @Override
-            public <T> T evaluate(PackageEvaluationRequest request, java.util.function.Function<PackageEvaluationScope, T> callback) {
-                return Featurevisor.this.evaluatePackage(request, callback, module);
+            public Evaluation evaluate(PackageEvaluationRequest request,
+                    java.util.function.Function<PackageEvaluationScope, PackageAnswer> callback) {
+                return (Evaluation) Featurevisor.this.evaluatePackage(request, callback, module, true);
+            }
+
+            @Override
+            @SuppressWarnings("unchecked")
+            public <T> T read(PackageEvaluationRequest request, java.util.function.Function<PackageEvaluationScope, T> callback) {
+                return (T) Featurevisor.this.evaluatePackage(request, callback, module, false);
             }
         };
     }
 
-    /** A package's own entry, evaluated with the module phases a getter runs before evaluating. */
-    private <T> T evaluatePackage(PackageEvaluationRequest request,
-            java.util.function.Function<PackageEvaluationScope, T> callback, FeaturevisorModule module) {
+    /**
+     * A package's evaluation of one of its own entries, for the module API's {@code read} and,
+     * strict, its {@code evaluate}. The request's context is merged over the instance's and
+     * every module's {@code beforeEvaluation} runs in the evaluation's session, then the callback
+     * runs with the scope. {@code read} returns what the callback returns. {@code evaluate}
+     * keeps the first failure, a module's or a condition's, fails every condition after it, and
+     * answers through {@code afterEvaluation} and {@code observeEvaluation}, with {@code error}
+     * after any failure.
+     */
+    private Object evaluatePackage(PackageEvaluationRequest request,
+            java.util.function.Function<PackageEvaluationScope, ?> callback, FeaturevisorModule module, boolean strict) {
         String type = request.getType();
         String key = request.getKey();
         EvaluateOptions options = getEvaluationDependencies(request.getContext(), null).type(type).key(key);
@@ -347,42 +378,113 @@ public class Featurevisor {
         // One session for every condition the package answers in this evaluation.
         boolean ownsRoot = session.beginRoot(DependencyOf.ofEntry(type, key));
         session.retainCallbackOptions(options);
+        PackageScope scope;
+        Evaluation evaluation;
         try {
             EvaluateOptions evaluated = options;
+            RuntimeException failure = null;
             try {
                 evaluated = Evaluate.beforeModules(options);
-            } catch (RuntimeException error) {
-                reportPackageError("beforeEvaluation failed", type, key, error, null);
+            } catch (Throwable error) {
+                RuntimeException thrown = Evaluate.uncheckedFailureOf(error);
+                if (strict) failure = thrown;
+                else reportPackageError("beforeEvaluation failed", type, key, thrown, null);
             }
-            final EvaluateOptions scoped = evaluated;
-            final Map<String, Object> context = Collections.unmodifiableMap(
-                scoped.getContext() != null ? scoped.getContext() : new HashMap<>());
-            return callback.apply(new PackageEvaluationScope() {
-                @Override
-                public Map<String, Object> getContext() { return context; }
-
-                @Override
-                public boolean matchConditions(Object conditions, Map<String, ConditionReader> readers) {
-                    // A copy with this call's readers, in the same session.
-                    EvaluateOptions dependencies = scoped.copy()
-                        .readers(readers == null || readers.isEmpty() ? null : readers);
-                    try {
-                        Object parsed = conditions instanceof String && Normalize.stringified((String) conditions)
-                            ? dependencies.getInstanceEvaluationDataProvider().parseConditionsIfStringified(conditions)
-                            : conditions;
-                        if (packageConditionsUnsupported(parsed, dependencies, type, key)) return false;
-                        boolean matched = Evaluate.conditionsAreMatched(parsed, dependencies);
-                        session.throwIfFatal();
-                        return matched;
-                    } catch (RuntimeException | StackOverflowError error) {
-                        session.clearFatal();
-                        reportPackageError("matchConditions failed", type, key, error, module);
-                        return false;
-                    }
-                }
-            });
+            scope = new PackageScope(evaluated, session, module, strict, failure);
+            if (!strict) return callback.apply(scope);
+            try {
+                Object answer = failure == null ? callback.apply(scope) : null;
+                // A failure, a module's or a condition's, fails the answer whatever the callback did with it.
+                if (scope.failure != null) throw scope.failure;
+                PackageAnswer answered = answerOf(answer, type, key);
+                evaluation = new Evaluation().type(type).key(key).reason(answered.getReason()).details(answered.getDetails());
+                evaluation = evaluated.getModulesManager().executeAfterModules(evaluation, evaluated);
+            } catch (Throwable thrown) {
+                Exception cause = scope.failure != null ? scope.failure : Evaluate.failureOf(thrown);
+                evaluation = new Evaluation().type(type).key(key).reason(Evaluation.REASON_ERROR).error(cause);
+                reportPackageError("Package evaluation failed", type, key, cause, module);
+            }
         } finally {
             if (ownsRoot) session.endRoot();
+        }
+        ModulesManager modules = scope.options.getModulesManager();
+        if (modules.observes()) {
+            modules.observe(evaluation, scope.options.getContext(), ObserveEvaluationOptions.SOURCE_APPLICATION);
+        }
+        return evaluation;
+    }
+
+    /**
+     * The callback's answer, or an error for one that answered no reason, as one written for
+     * {@code read} would, or answered {@code error}, which a package throws instead, so every
+     * {@code error} evaluation has its error.
+     */
+    private static PackageAnswer answerOf(Object answer, String type, String key) {
+        String entry = type + " \"" + key + "\"";
+        if (!(answer instanceof PackageAnswer) || ((PackageAnswer) answer).getReason() == null) {
+            throw new IllegalStateException("The callback of evaluate for " + entry + " answered no reason. "
+                + "Answer a PackageAnswer with a reason, or use read for a result that is not an answer.");
+        }
+        if (Evaluation.REASON_ERROR.equals(((PackageAnswer) answer).getReason())) {
+            throw new IllegalStateException("The callback of evaluate for " + entry + " answered error. "
+                + "Throw the error instead.");
+        }
+        return (PackageAnswer) answer;
+    }
+
+    /**
+     * What a package evaluation's callback reads with: the context its modules left, and its
+     * conditions, answered in its one session. In {@code evaluate} it keeps the first failure
+     * and throws it from every later condition.
+     */
+    private final class PackageScope implements PackageEvaluationScope {
+        private final EvaluateOptions options;
+        private final Map<String, Object> context;
+        private final EvaluationSession session;
+        private final FeaturevisorModule module;
+        private final boolean strict;
+        private RuntimeException failure;
+
+        PackageScope(EvaluateOptions options, EvaluationSession session, FeaturevisorModule module, boolean strict,
+                RuntimeException failure) {
+            this.options = options;
+            this.context = Collections.unmodifiableMap(options.getContext() != null ? options.getContext() : new HashMap<>());
+            this.session = session;
+            this.module = module;
+            this.strict = strict;
+            this.failure = failure;
+        }
+
+        @Override
+        public Map<String, Object> getContext() { return context; }
+
+        @Override
+        public boolean matchConditions(Object conditions, Map<String, ConditionReader> readers) {
+            if (failure != null) throw failure;
+            String type = options.getType();
+            String key = options.getKey();
+            // A copy with this call's readers, in the same session.
+            EvaluateOptions dependencies = options.copy().readers(readers == null || readers.isEmpty() ? null : readers);
+            try {
+                Object parsed = conditions instanceof String && Normalize.stringified((String) conditions)
+                    ? dependencies.getInstanceEvaluationDataProvider().parseConditionsIfStringified(conditions)
+                    : conditions;
+                if (packageConditionsUnsupported(parsed, dependencies, type, key)) return false;
+                boolean matched = Evaluate.conditionsAreMatched(parsed, dependencies);
+                session.throwIfFatal();
+                return matched;
+            } catch (Throwable error) {
+                RuntimeException thrown = Evaluate.uncheckedFailureOf(error);
+                if (strict) {
+                    // The evaluation fails once, reported when it answers.
+                    failure = thrown;
+                    throw failure;
+                }
+                // A read answers each condition alone, so the next one answers after this failure.
+                session.clearFatal();
+                reportPackageError("matchConditions failed", type, key, thrown, module);
+                return false;
+            }
         }
     }
 
@@ -450,7 +552,8 @@ public class Featurevisor {
             boolean matched = Evaluate.conditionsAreMatched(parsed, evaluateOptions);
             session.throwIfFatal();
             return matched;
-        } catch (RuntimeException | StackOverflowError error) {
+        } catch (Throwable error) {
+            Evaluate.throwIfJvmFailure(error);
             Map<String, Object> details = new HashMap<>();
             details.put("type", type);
             details.put("key", options.getKey());
@@ -924,7 +1027,8 @@ public class Featurevisor {
                 .stickyFeatures(mergedStickyFeatures)
                 .stickyVariables(mergedStickyVariables)
                 .defaultVariationValue(options.getDefaultVariationValue())
-                .defaultVariableValue(options.getDefaultVariableValue(), options.hasDefaultVariableValue());
+                .defaultVariableValue(options.getDefaultVariableValue(), options.hasDefaultVariableValue())
+                .bulk(options.bulk);
             result.setDataSource(() -> this.evaluationData);
             result.setStickySource(source,
                 options.getInternalStickySource() != null || options.getInternalStickyFeatures() == null,
@@ -1358,21 +1462,24 @@ public class Featurevisor {
 
         Map<String, EvaluatedFeature> result = new HashMap<>();
 
+        // The reads made for the result are the bulk getter's own, which observers see as bulk.
+        OverrideOptions read = options.forBulk();
+        OverrideOptions opts = new OverrideOptions()
+            .defaultVariationValue(options.getDefaultVariationValue());
+        if (options.hasDefaultVariableValue()) {
+            opts.defaultVariableValue(options.getDefaultVariableValue());
+        }
+        opts.setInternalStickyFeatures(options.getInternalStickyFeatures());
+        opts.setInternalStickyVariables(options.getInternalStickyVariables());
+        opts.bulk = true;
+
         List<String> keys = featureKeys.isEmpty() ? this.evaluationData.getFeatureKeys() : featureKeys;
         for (String featureKey : keys) {
             // isEnabled
-            Evaluation flagEvaluation = evaluateFlag(featureKey, context, options);
+            Evaluation flagEvaluation = evaluateFlag(featureKey, context, read);
 
             EvaluatedFeature evaluatedFeature = new EvaluatedFeature();
             evaluatedFeature.setEnabled(Boolean.TRUE.equals(flagEvaluation.getEnabled()));
-
-            OverrideOptions opts = new OverrideOptions()
-                .defaultVariationValue(options.getDefaultVariationValue());
-            if (options.hasDefaultVariableValue()) {
-                opts.defaultVariableValue(options.getDefaultVariableValue());
-            }
-            opts.setInternalStickyFeatures(options.getInternalStickyFeatures());
-            opts.setInternalStickyVariables(options.getInternalStickyVariables());
 
             // variation
             if (this.evaluationData.hasVariations(featureKey)) {
@@ -1414,8 +1521,10 @@ public class Featurevisor {
 
     public Map<String, Object> getVariableEvaluations(Map<String, Object> context, List<String> variableKeys, OverrideOptions options) {
         Map<String, Object> result = new HashMap<>();
+        // The reads made for the result are the bulk getter's own, which observers see as bulk.
+        OverrideOptions read = (options != null ? options : new OverrideOptions()).forBulk();
         List<String> keys = variableKeys == null || variableKeys.isEmpty() ? evaluationData.getGlobalVariableKeys() : variableKeys;
-        for (String key : keys) result.put(key, getVariable(key, context, options));
+        for (String key : keys) result.put(key, getVariable(key, context, read));
         return result;
     }
     public Map<String, Object> getVariableEvaluations() { return getVariableEvaluations(null, null, null); }

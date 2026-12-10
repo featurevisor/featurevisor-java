@@ -51,7 +51,9 @@ final class Evaluate {
     }
 
     /**
-     * Evaluate with modules
+     * Evaluates through every phase: {@code beforeEvaluation}, the evaluation,
+     * {@code afterEvaluation} for one that completes, and, once the evaluation's session has
+     * ended, {@code observeEvaluation} on what the caller gets, errors included.
      * @param opts The evaluation options
      * @return The evaluation result
      */
@@ -59,14 +61,16 @@ final class Evaluate {
         EvaluationSession session = opts.getSession();
         boolean ownsRoot = session.beginRoot(DependencyOf.from(opts));
         session.retainCallbackOptions(opts);
+        ModulesManager modulesManager = opts.getModulesManager();
+        EvaluateOptions options = opts;
+        Evaluation evaluation;
+        boolean dependencyFailure = false;
         try {
-            ModulesManager modulesManager = opts.getModulesManager();
-
-            EvaluateOptions options = beforeModules(opts);
+            options = beforeModules(opts);
             session.updateCurrent(DependencyOf.from(options));
 
             // evaluate
-            Evaluation evaluation = evaluate(options);
+            evaluation = evaluate(options);
             session.throwIfFatal();
             if (options.isGlobalVariable() && evaluation.getVariable() != null
                     && Boolean.TRUE.equals(evaluation.getVariable().getDeprecated())
@@ -97,15 +101,10 @@ final class Evaluate {
                 evaluation = modulesManager.executeAfterModules(evaluation, options);
             }
             session.throwIfFatal();
-
-            return evaluation;
-        } catch (Exception | StackOverflowError thrown) {
-            // A small thread stack fails the evaluation like the logical depth bound,
-            // instead of escaping a public getter.
-            Exception e = thrown instanceof StackOverflowError
-                ? new EvaluationSession.RequirementFailure(new IllegalStateException(
-                    "Evaluation dependency depth exceeded the available thread stack"))
-                : (Exception) thrown;
+        } catch (Throwable thrown) {
+            // Whatever a module throws fails the evaluation, and a small thread stack fails it
+            // like the logical depth bound, instead of escaping a public getter.
+            Exception e = failureOf(thrown);
             if (e instanceof EvaluationSession.RequirementFailure) {
                 session.recordRequirementFailure((EvaluationSession.RequirementFailure) e);
             }
@@ -114,8 +113,11 @@ final class Evaluate {
             String variableKey = opts.getVariableKey();
             DiagnosticReporter diagnostics = opts.getDiagnostics();
 
-            Evaluation evaluation = new Evaluation(type, featureKey, variableKey)
+            // The key the evaluation read, a module's redirect included, which the options it
+            // failed with name.
+            evaluation = new Evaluation(type, featureKey, variableKey)
                 .reason(Evaluation.REASON_ERROR)
+                .key(options.isGlobalVariable() ? options.getVariableKey() : options.getFeatureKey())
                 .variableKey(variableKey)
                 .error(e);
 
@@ -128,14 +130,53 @@ final class Evaluate {
             details.put("evaluation", evaluation);
             // A dependency failure fails the complete public call. Nested getters rethrow
             // it, so only the call that started the session reports it.
-            boolean dependencyFailure = e instanceof EvaluationSession.Cycle
+            dependencyFailure = e instanceof EvaluationSession.Cycle
                 || e instanceof EvaluationSession.RequirementFailure;
             if (ownsRoot || !dependencyFailure) diagnostics.error("Error during evaluation", details);
-
-            return evaluation;
         } finally {
             if (ownsRoot) session.endRoot();
         }
+        // A dependency that failed is not observed: its failure reaches the evaluation that
+        // asked for it, which is. How the evaluation was reached is read from the options the
+        // call began with, which a module's beforeEvaluation cannot drop.
+        if (modulesManager != null && modulesManager.observes()
+                && !(dependencyFailure && opts.getDependencyOf() != null)) {
+            modulesManager.observe(evaluation, options.getContext(), sourceOf(opts));
+        }
+        return evaluation;
+    }
+
+    /**
+     * What an evaluation fails with, for whatever a module, a package or a condition throws:
+     * an exception as it is, a stack overflow as the failure a dependency chain too deep gives,
+     * and another error wrapped. The JVM's own failures, such as running out of memory, are
+     * thrown on, since no evaluation can answer for them.
+     */
+    static Exception failureOf(Throwable thrown) {
+        if (thrown instanceof StackOverflowError) {
+            return new EvaluationSession.RequirementFailure(new IllegalStateException(
+                "Evaluation dependency depth exceeded the available thread stack"));
+        }
+        throwIfJvmFailure(thrown);
+        if (thrown instanceof Exception) return (Exception) thrown;
+        return new IllegalStateException(String.valueOf(thrown), thrown);
+    }
+
+    /** Throws the JVM's own failures on, a stack overflow aside, which evaluations answer for. */
+    static void throwIfJvmFailure(Throwable thrown) {
+        if (thrown instanceof VirtualMachineError && !(thrown instanceof StackOverflowError)) throw (VirtualMachineError) thrown;
+    }
+
+    /** {@link #failureOf} as an unchecked exception, which a package's later conditions throw again. */
+    static RuntimeException uncheckedFailureOf(Throwable thrown) {
+        Exception failure = failureOf(thrown);
+        return failure instanceof RuntimeException ? (RuntimeException) failure : new IllegalStateException(failure.getMessage(), failure);
+    }
+
+    /** How an evaluation was reached, from the options its call began with. */
+    static String sourceOf(EvaluateOptions opts) {
+        if (opts.getDependencyOf() != null) return ObserveEvaluationOptions.SOURCE_DEPENDENCY;
+        return opts.isBulk() ? ObserveEvaluationOptions.SOURCE_BULK : ObserveEvaluationOptions.SOURCE_APPLICATION;
     }
 
     /**

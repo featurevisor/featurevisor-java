@@ -105,7 +105,7 @@ class ModuleConditionsTest {
     }
 
     @Test
-    void evaluateRunsTheModulesForTheEntryAsAGetterDoesAndAnswersInOneSession() {
+    void readRunsTheModulesForTheEntryAsAGetterDoesAndAnswersInOneSession() {
         List<String> before = new ArrayList<>();
         List<String> after = new ArrayList<>();
         FeaturevisorModule geo = new FeaturevisorModule("geo")
@@ -125,7 +125,7 @@ class ModuleConditionsTest {
             });
         FeaturevisorModuleApi api = setup(geo);
 
-        Map<String, Object> result = api.evaluate(
+        Map<String, Object> result = api.read(
             new PackageEvaluationRequest("schema", "signUp").context(Map.of("country", "de")),
             scope -> Map.of(
                 "country", scope.getContext().get("country"),

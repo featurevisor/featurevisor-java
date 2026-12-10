@@ -249,6 +249,11 @@ final class EvaluationSession {
             out.append('D').append(((Date) value).getTime());
             return true;
         }
+        if (immutableValue(value)) {
+            // The dates conditions compare, and other values that cannot change, by what they hold.
+            out.append('V').append(value.getClass().getName()).append(':').append(value);
+            return true;
+        }
         if (!(value instanceof List) && !(value instanceof Map) && !value.getClass().isArray()) return false;
         if (!traversal.enter(value)) return false;
         try {
@@ -299,9 +304,19 @@ final class EvaluationSession {
         }
     }
 
+    /**
+     * Values a context can hold that never change once made, the {@code java.time} types and
+     * UUIDs, which the memo keys by what they hold, so a context with a date, such as an
+     * {@code Instant}, keeps dependencies memoised.
+     */
+    private static boolean immutableValue(Object value) {
+        return value instanceof java.time.temporal.TemporalAccessor && value.getClass().getName().startsWith("java.time.")
+            || value instanceof java.util.UUID;
+    }
+
     private static Object copy(Object value, Traversal traversal, int depth) {
         if (!traversal.visit(depth)) return UNSUPPORTED;
-        if (value == null || value instanceof String || value instanceof Boolean) return value;
+        if (value == null || value instanceof String || value instanceof Boolean || immutableValue(value)) return value;
         if (value instanceof Number) return immutableNumber(value) ? value : UNSUPPORTED;
         if (value.getClass() == Date.class) return new Date(((Date) value).getTime());
         if (!(value instanceof List) && !(value instanceof Map)) return UNSUPPORTED;

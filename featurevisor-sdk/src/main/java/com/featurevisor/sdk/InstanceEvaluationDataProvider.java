@@ -246,6 +246,21 @@ class InstanceEvaluationDataProvider {
     int getCachedPackageReportCount() { return packageReports.size(); }
 
     /**
+     * Modules whose {@code observeEvaluation} threw during this datafile's revision, so each is
+     * reported once per revision. A new datafile starts with none. Past
+     * {@link #PACKAGE_REPORTS_KEPT} it starts over, so modules added and removed at run time
+     * cannot grow it.
+     */
+    private final java.util.Set<FeaturevisorModule> failedObservers = ConcurrentHashMap.newKeySet();
+
+    /** Whether a module's observer failed for the first time in this revision, and is to be reported. */
+    boolean firstObserverFailure(FeaturevisorModule module) {
+        if (failedObservers.contains(module)) return false;
+        if (failedObservers.size() >= PACKAGE_REPORTS_KEPT) failedObservers.clear();
+        return failedObservers.add(module);
+    }
+
+    /**
      * Whether a package's entry reports a construct this SDK does not know now: the first time
      * for each entry, set of readers and construct, so two entries with the same conditions both
      * say they are affected, and one entry says each construct once. Past

@@ -1,0 +1,755 @@
+package com.featurevisor.sdk;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Test;
+
+/**
+ * The evaluation contract, as the JavaScript SDK's evaluationContract.spec.ts pins it, with the
+ * cases no fixture holds, and what threads add: a read on another thread during a bulk read is
+ * the application's own, and observers stay safe while modules change.
+ */
+class EvaluationContractTest {
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    private static String datafile(String revision) {
+        return """
+            {"schemaVersion":"4","revision":"%s","segments":{},
+             "features":{
+               "paid":{"hash":"f1","bucketBy":"userId","traffic":[{"key":"everyone","conditions":"*","percentage":100000}]},
+               "plain":{"hash":"f2","bucketBy":"userId","variations":[{"value":"control"},{"value":"treatment"}],
+                 "variablesSchema":{"limit":{"type":"integer","defaultValue":5}},
+                 "traffic":[{"key":"everyone","conditions":"*","percentage":100000,"allocation":[{"variation":"treatment","range":[0,100000]}]}]},
+               "checkout":{"hash":"f3","bucketBy":"userId","traffic":[{"key":"paying","conditions":[{"feature":"paid"}],"percentage":100000}]},
+               "beta":{"hash":"f4","bucketBy":"userId","traffic":[{"key":"light","conditions":[{"variable":"theme","operator":"equals","value":"light"}],"percentage":100000}]},
+               "loop":{"hash":"f5","bucketBy":"userId","traffic":[{"key":"self","conditions":[{"feature":"loop"}],"percentage":100000}]},
+               "twice":{"hash":"f6","bucketBy":"userId","traffic":[
+                 {"key":"dutch","conditions":[{"feature":"paid"},{"attribute":"country","operator":"equals","value":"nl"}],"percentage":100000},
+                 {"key":"paying","conditions":[{"feature":"paid"}],"percentage":100000}]}
+             },
+             "variables":{
+               "theme":{"type":"string","defaultValue":"light"},
+               "legacy":{"type":"string","defaultValue":"old","deprecated":true}
+             }}
+            """.formatted(revision);
+    }
+
+    /** What an observer saw: type, key, reason and source. */
+    private static String seen(Evaluation evaluation, ObserveEvaluationOptions options) {
+        return evaluation.getType() + " " + evaluation.getKey() + " " + evaluation.getReason() + " " + options.getSource();
+    }
+
+    private static FeaturevisorModule observer(List<String> seen) {
+        return new FeaturevisorModule("audit").observeEvaluation((evaluation, options) -> seen.add(seen(evaluation, options)));
+    }
+
+    private static final class Setup {
+        final Featurevisor f;
+        final FeaturevisorModuleApi api;
+        final List<String> diagnostics;
+
+        Setup(Featurevisor f, FeaturevisorModuleApi api, List<String> diagnostics) {
+            this.f = f;
+            this.api = api;
+            this.diagnostics = diagnostics;
+        }
+
+        long count(String code) {
+            synchronized (diagnostics) {
+                return diagnostics.stream().filter(code::equals).count();
+            }
+        }
+    }
+
+    private static Setup setup(FeaturevisorModule... modules) {
+        List<String> diagnostics = Collections.synchronizedList(new ArrayList<>());
+        Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
+            .datafileString(datafile("1"))
+            .logLevel(FeaturevisorLogLevel.ERROR)
+            .context(Map.of("userId", "user-1"))
+            .onDiagnostic(diagnostic -> diagnostics.add(diagnostic.getCode())));
+        for (FeaturevisorModule module : modules) assertTrue(f.addModule(module) != null);
+        AtomicReference<FeaturevisorModuleApi> api = new AtomicReference<>();
+        f.addModule(new FeaturevisorModule("@featurevisor/test").setup(api::set));
+        return new Setup(f, api.get(), diagnostics);
+    }
+
+    // observeEvaluation
+
+    @Test
+    void seesEveryApplicationReadOnceWithItsKeyTypeReasonAndContext() {
+        List<String> seen = new ArrayList<>();
+        List<Object> regions = new ArrayList<>();
+        Featurevisor f = setup(new FeaturevisorModule("audit")
+            .beforeEvaluation(options -> {
+                Map<String, Object> context = new HashMap<>(options.getContext());
+                context.put("region", "eu");
+                return options.copy().context(context);
+            })
+            .observeEvaluation((evaluation, options) -> {
+                seen.add(seen(evaluation, options));
+                regions.add(options.getContext().get("region"));
+            })).f;
+
+        assertTrue(f.isEnabled("paid"));
+        assertEquals("treatment", f.getVariation("plain"));
+        assertEquals(5, f.getVariable("plain", "limit"));
+        assertEquals("light", f.getVariable("theme"));
+
+        assertEquals(List.of(
+            "flag paid rule application",
+            "variation plain allocated application",
+            "variable plain variable_default application",
+            "variable theme variable_default application"), seen);
+        // The context after every beforeEvaluation.
+        assertEquals(List.of("eu", "eu", "eu", "eu"), regions);
+    }
+
+    @Test
+    void handsObserversTheContextReadOnly() {
+        AtomicReference<Throwable> refused = new AtomicReference<>();
+        Featurevisor f = setup(new FeaturevisorModule("writer").observeEvaluation((evaluation, options) ->
+            refused.set(assertThrows(UnsupportedOperationException.class, () -> options.getContext().put("region", "eu"))))).f;
+
+        assertTrue(f.isEnabled("paid"));
+        assertTrue(refused.get() instanceof UnsupportedOperationException);
+    }
+
+    @Test
+    void seesDependenciesAsTheirOwnEvaluationsBeforeTheOneThatAskedForThem() {
+        List<String> seen = new ArrayList<>();
+        Featurevisor f = setup(observer(seen)).f;
+
+        assertTrue(f.isEnabled("checkout"));
+        assertTrue(f.isEnabled("beta"));
+
+        assertEquals(List.of(
+            "flag paid rule dependency",
+            "flag checkout rule application",
+            "variable theme variable_default dependency",
+            "flag beta rule application"), seen);
+    }
+
+    @Test
+    void seesBulkReadsAsBulkAChildsIncludedAndAChildsOtherReadsAsApplication() {
+        List<String> seen = new ArrayList<>();
+        Featurevisor f = setup(observer(seen)).f;
+
+        f.getFeatureEvaluations(Map.of(), List.of("paid"));
+        f.getVariableEvaluations(Map.of(), List.of("theme"), null);
+        f.spawn(Map.of("userId", "user-2")).isEnabled("paid");
+        f.spawn(Map.of("userId", "user-2")).getFeatureEvaluations(Map.of(), List.of("paid"));
+        f.spawn(Map.of("userId", "user-2")).getVariableEvaluations(Map.of(), List.of("theme"), null);
+
+        assertEquals(List.of(
+            "flag paid rule bulk",
+            "variable theme variable_default bulk",
+            "flag paid rule application",
+            "flag paid rule bulk",
+            "variable theme variable_default bulk"), seen);
+    }
+
+    @Test
+    void seesABulkReadAsBulkEvenWhenAModuleReturnsNewOptions() {
+        List<String> seen = new ArrayList<>();
+        Featurevisor f = setup(
+            new FeaturevisorModule("fresh").beforeEvaluation(options -> {
+                // New options, which carry nothing of the call's own.
+                EvaluateOptions fresh = new EvaluateOptions(options.getType(), options.getFeatureKey(), options.getVariableKey());
+                fresh.setContext(options.getContext());
+                fresh.setGlobalVariable(options.isGlobalVariable());
+                fresh.setDiagnostics(options.getDiagnostics());
+                fresh.setModulesManager(options.getModulesManager());
+                fresh.setInstanceEvaluationDataProvider(options.getInstanceEvaluationDataProvider());
+                return fresh;
+            }),
+            observer(seen)).f;
+
+        f.getFeatureEvaluations(Map.of(), List.of("paid"));
+
+        assertEquals(List.of("flag paid rule bulk"), seen);
+    }
+
+    @Test
+    void doesNotChangeTheCallersOptionsToMarkABulkRead() {
+        List<String> seen = new ArrayList<>();
+        Featurevisor f = setup(observer(seen)).f;
+        Featurevisor.OverrideOptions options = new Featurevisor.OverrideOptions();
+
+        f.getFeatureEvaluations(Map.of(), List.of("paid"), options);
+        f.isEnabled("paid", Map.of(), options);
+
+        assertEquals(List.of("flag paid rule bulk", "flag paid rule application"), seen);
+    }
+
+    @Test
+    void readsTheObserversWhenObservingBeginsSoOneRemovedDuringAfterEvaluationDoesNotObserve() {
+        List<String> calls = new ArrayList<>();
+        AtomicReference<Featurevisor> instance = new AtomicReference<>();
+        Featurevisor f = setup(
+            new FeaturevisorModule("remover").afterEvaluation((evaluation, options) -> {
+                instance.get().removeModule("removed");
+                return evaluation;
+            }),
+            new FeaturevisorModule("removed")
+                .close(() -> calls.add("close"))
+                .observeEvaluation((evaluation, options) -> calls.add("observe"))).f;
+        instance.set(f);
+
+        f.isEnabled("paid");
+
+        assertEquals(List.of("close"), calls);
+    }
+
+    @Test
+    void seesWhatAnObserverReadsDuringABulkReadAsApplication() {
+        List<String> seen = new ArrayList<>();
+        AtomicReference<Featurevisor> instance = new AtomicReference<>();
+        AtomicBoolean reading = new AtomicBoolean();
+        Featurevisor f = setup(new FeaturevisorModule("reader").observeEvaluation((evaluation, options) -> {
+            seen.add(evaluation.getType() + " " + evaluation.getKey() + " " + options.getSource());
+            // The observer sees its own read too, so it reads only once.
+            if (!reading.compareAndSet(false, true)) return;
+            instance.get().isEnabled("paid");
+            reading.set(false);
+        })).f;
+        instance.set(f);
+
+        f.getFeatureEvaluations(Map.of(), List.of("paid"));
+
+        assertEquals(List.of("flag paid bulk", "flag paid application"), seen);
+    }
+
+    @Test
+    void seesAReadOnAnotherThreadDuringABulkReadAsApplication() throws Exception {
+        List<String> seen = Collections.synchronizedList(new ArrayList<>());
+        CountDownLatch bulkObserved = new CountDownLatch(1);
+        CountDownLatch otherDone = new CountDownLatch(1);
+        AtomicBoolean waited = new AtomicBoolean();
+        Featurevisor f = setup(new FeaturevisorModule("audit").observeEvaluation((evaluation, options) -> {
+            seen.add(Thread.currentThread().getName() + " " + evaluation.getKey() + " " + options.getSource());
+            // The bulk read waits, mid read, for the other thread's read to finish.
+            if (options.getSource().equals(ObserveEvaluationOptions.SOURCE_BULK) && waited.compareAndSet(false, true)) {
+                bulkObserved.countDown();
+                try {
+                    assertTrue(otherDone.await(10, TimeUnit.SECONDS));
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        })).f;
+        ExecutorService threads = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> bulk = threads.submit(() -> {
+                Thread.currentThread().setName("bulk");
+                f.getFeatureEvaluations(Map.of(), List.of("paid", "checkout"));
+            });
+            assertTrue(bulkObserved.await(10, TimeUnit.SECONDS));
+            Future<?> other = threads.submit(() -> {
+                Thread.currentThread().setName("other");
+                f.isEnabled("paid");
+                otherDone.countDown();
+            });
+            other.get(10, TimeUnit.SECONDS);
+            bulk.get(10, TimeUnit.SECONDS);
+        } finally {
+            threads.shutdownNow();
+        }
+
+        assertEquals(List.of(
+            "bulk paid bulk",
+            "other paid application",
+            "bulk paid dependency",
+            "bulk checkout bulk"), seen);
+    }
+
+    @Test
+    void observesFromManyThreadsWithEachSourceItsOwnWhileModulesChange() throws Exception {
+        Map<String, List<String>> sources = new java.util.concurrent.ConcurrentHashMap<>();
+        Featurevisor f = setup(new FeaturevisorModule("audit").observeEvaluation((evaluation, options) ->
+            sources.computeIfAbsent(Thread.currentThread().getName(), name -> Collections.synchronizedList(new ArrayList<>()))
+                .add(options.getSource()))).f;
+        int threads = 8;
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<?>> work = new ArrayList<>();
+        try {
+            for (int index = 0; index < threads; index++) {
+                boolean bulk = index % 2 == 0;
+                String name = (bulk ? "bulk-" : "single-") + index;
+                work.add(pool.submit(() -> {
+                    Thread.currentThread().setName(name);
+                    start.await();
+                    for (int round = 0; round < 200; round++) {
+                        if (bulk) f.getFeatureEvaluations(Map.of(), List.of("paid", "plain"));
+                        else f.isEnabled("paid");
+                    }
+                    return null;
+                }));
+            }
+            // Modules come and go meanwhile, so the observers' list is rebuilt under the readers.
+            start.countDown();
+            for (int round = 0; round < 200; round++) {
+                Runnable remove = f.addModule(new FeaturevisorModule("churn-" + round)
+                    .observeEvaluation((evaluation, options) -> { }));
+                remove.run();
+            }
+            for (Future<?> future : work) future.get(30, TimeUnit.SECONDS);
+        } finally {
+            pool.shutdownNow();
+        }
+
+        for (Map.Entry<String, List<String>> thread : sources.entrySet()) {
+            String expected = thread.getKey().startsWith("bulk-") ? "bulk" : "application";
+            assertTrue(thread.getValue().stream().allMatch(expected::equals), thread.getKey());
+        }
+        assertEquals(threads, sources.size());
+    }
+
+    @Test
+    void seesWhatAfterEvaluationReturnedAndErrorsWhichAfterEvaluationNeverGets() {
+        List<String> after = new ArrayList<>();
+        List<String> seen = new ArrayList<>();
+        Featurevisor f = setup(new FeaturevisorModule("kill switch")
+            .beforeEvaluation(options -> {
+                if (Evaluation.TYPE_FLAG.equals(options.getType()) && "plain".equals(options.getFeatureKey())) {
+                    throw new IllegalStateException("boom");
+                }
+                return options;
+            })
+            .afterEvaluation((evaluation, options) -> {
+                after.add(evaluation.getType() + " " + evaluation.getKey());
+                return Evaluation.TYPE_FLAG.equals(evaluation.getType()) ? evaluation.copy().enabled(false) : evaluation;
+            })
+            .observeEvaluation((evaluation, options) -> seen.add(seen(evaluation, options) + " " + evaluation.getEnabled()))).f;
+
+        assertFalse(f.isEnabled("paid"));
+        assertFalse(f.isEnabled("plain"));
+
+        assertEquals(List.of("flag paid"), after);
+        assertEquals(List.of("flag paid rule application false", "flag plain error application null"), seen);
+    }
+
+    @Test
+    void observesADependencyReadTwiceOnceWhenTheContextHoldsDates() {
+        List<String> seen = new ArrayList<>();
+        Setup setup = setup(observer(seen));
+        List<Object> dates = List.of(new java.util.Date(0), java.time.Instant.EPOCH,
+            java.time.OffsetDateTime.parse("2026-12-09T10:00:00+01:00"), java.time.ZonedDateTime.parse("2026-12-09T10:00:00+01:00[Europe/Amsterdam]"));
+
+        for (Object date : dates) {
+            seen.clear();
+            Map<String, Object> context = Map.of("signedUpAt", date);
+            assertTrue(setup.f.isEnabled("twice", context));
+            Evaluation evaluation = setup.api.evaluate(new PackageEvaluationRequest("test", "first").context(context), scope ->
+                new PackageAnswer("answered", Map.of("matched", scope.matchConditions(List.of(Map.of("feature", "paid")))
+                    && scope.matchConditions(List.of(Map.of("feature", "paid"))))));
+            assertEquals(Map.of("matched", true), evaluation.getDetails());
+
+            assertEquals(List.of(
+                "flag paid rule dependency",
+                "flag twice rule application",
+                "flag paid rule dependency",
+                "test first answered application"), seen, String.valueOf(date.getClass()));
+        }
+    }
+
+    @Test
+    void observesAFailedGetterWithTheContextAfterBeforeEvaluationAndTheKeyAModuleRedirectedTo() {
+        List<String> seen = new ArrayList<>();
+        Featurevisor f = setup(new FeaturevisorModule("redirect")
+            .beforeEvaluation(options -> {
+                Map<String, Object> context = new HashMap<>(options.getContext());
+                context.put("region", "eu");
+                String feature = options.getFeatureKey();
+                String redirected = "toLoop".equals(feature) ? "loop" : "toPaid".equals(feature) ? "paid" : feature;
+                return options.copy().featureKey(redirected).context(context);
+            })
+            .afterEvaluation((evaluation, options) -> {
+                if ("paid".equals(evaluation.getFeatureKey()) && options.getDependencyOf() == null) throw new IllegalStateException("after failed");
+                return evaluation;
+            })
+            .observeEvaluation((evaluation, options) ->
+                seen.add(evaluation.getKey() + " " + evaluation.getReason() + " " + options.getContext().get("region")))).f;
+
+        // A cycle in the feature redirected to, and afterEvaluation failing on the one redirected to.
+        assertFalse(f.isEnabled("toLoop"));
+        assertFalse(f.isEnabled("toPaid"));
+
+        assertEquals(List.of("loop error eu", "paid error eu"), seen);
+        assertEquals("toLoop", f.evaluateFlag("toLoop").getFeatureKey());
+    }
+
+    @Test
+    void failsAGetterForAnyErrorAModuleThrowsAndPassesTheJvmsOwnFailuresOn() {
+        List<String> seen = new ArrayList<>();
+        AtomicReference<Throwable> toThrow = new AtomicReference<>();
+        Setup setup = setup(new FeaturevisorModule("broken")
+            .beforeEvaluation(options -> {
+                Throwable thrown = toThrow.get();
+                if (thrown instanceof Error) throw (Error) thrown;
+                return options;
+            })
+            .observeEvaluation((evaluation, options) -> seen.add(evaluation.getKey() + " " + evaluation.getReason())));
+
+        toThrow.set(new AssertionError("module assertion"));
+        Evaluation failed = setup.f.evaluateFlag("paid");
+        assertEquals(Evaluation.REASON_ERROR, failed.getReason());
+        assertTrue(failed.getError() instanceof IllegalStateException);
+        assertTrue(failed.getError().getCause() instanceof AssertionError);
+        assertFalse(setup.f.isEnabled("paid"));
+        Evaluation answered = setup.api.evaluate(new PackageEvaluationRequest("test", "first"), scope -> new PackageAnswer("answered"));
+        assertEquals(Evaluation.REASON_ERROR, answered.getReason());
+        assertTrue(answered.getError().getCause() instanceof AssertionError);
+        assertEquals(List.of("paid error", "paid error", "first error"), seen);
+
+        toThrow.set(new OutOfMemoryError("not an evaluation's"));
+        assertThrows(OutOfMemoryError.class, () -> setup.f.isEnabled("paid"));
+    }
+
+    @Test
+    void reportsAnObserverThatThrowsOncePerModuleAndRevisionWhileTheObserversAfterItStillSeeEveryEvaluation() {
+        List<String> seen = new ArrayList<>();
+        List<FeaturevisorDiagnostic> errors = new ArrayList<>();
+        Setup setup = setup(
+            new FeaturevisorModule("broken").observeEvaluation((evaluation, options) -> {
+                if ("paid".equals(evaluation.getKey())) throw new IllegalStateException("observer failed");
+            }),
+            observer(seen));
+        Featurevisor f = setup.f;
+        f.on(FeaturevisorEventName.ERROR, details -> errors.add((FeaturevisorDiagnostic) details.get("diagnostic")));
+
+        assertTrue(f.isEnabled("paid"));
+        assertTrue(f.isEnabled("paid"));
+        assertEquals("light", f.getVariable("theme"));
+        assertEquals(List.of("flag paid rule application", "flag paid rule application", "variable theme variable_default application"), seen);
+        assertEquals(1, setup.count("module_observer_error"));
+        FeaturevisorDiagnostic reported = errors.get(0);
+        assertEquals(FeaturevisorLogLevel.ERROR, reported.getLevel());
+        assertEquals("broken", reported.getModuleName());
+        assertEquals(Map.of("type", "flag", "key", "paid"), reported.getDetails());
+        assertEquals("observer failed", ((Throwable) reported.getOriginalError()).getMessage());
+
+        assertTrue(f.setDatafile(datafile("2"), true));
+        assertTrue(f.isEnabled("paid"));
+        assertEquals(2, setup.count("module_observer_error"));
+    }
+
+    @Test
+    void observesThroughAModuleThatSetsItsObserverLaterAndStopsWhenItIsUnset() {
+        List<String> seen = new ArrayList<>();
+        Featurevisor f = setup().f;
+        FeaturevisorModule late = new FeaturevisorModule("late");
+        f.addModule(late);
+        f.isEnabled("paid");
+        late.setObserveEvaluation((evaluation, options) -> seen.add(seen(evaluation, options)));
+        f.isEnabled("paid");
+        late.setObserveEvaluation(null);
+        f.isEnabled("paid");
+
+        assertEquals(List.of("flag paid rule application"), seen);
+    }
+
+    @Test
+    void setsKeyOnEveryEvaluationTheFeatureReadARedirectedOneIncludedAndAGlobalVariablesOwn() {
+        Featurevisor f = setup(new FeaturevisorModule("redirect").beforeEvaluation(options ->
+            Evaluation.TYPE_FLAG.equals(options.getType()) && "old".equals(options.getFeatureKey())
+                ? options.copy().featureKey("paid")
+                : options)).f;
+
+        assertEquals("paid", f.evaluateFlag("paid").getKey());
+        assertEquals("paid", f.evaluateFlag("old").getKey());
+        assertEquals("plain", f.evaluateVariation("plain").getKey());
+        assertEquals("plain", f.evaluateVariable("plain", "limit").getKey());
+        assertEquals("theme", f.evaluateVariable("theme").getKey());
+        Evaluation missing = f.evaluateFlag("missing");
+        assertEquals("missing", missing.getKey());
+        assertEquals(Evaluation.REASON_FEATURE_NOT_FOUND, missing.getReason());
+        Evaluation failed = f.evaluateFlag("loop");
+        assertEquals("loop", failed.getKey());
+        assertEquals(Evaluation.REASON_ERROR, failed.getReason());
+    }
+
+    @Test
+    void setsKeyInEveryDiagnosticsEvaluationAValueGettersIncluded() {
+        List<Object> keys = new ArrayList<>();
+        Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
+            .datafileString(datafile("1"))
+            .logLevel(FeaturevisorLogLevel.WARN)
+            .onDiagnostic(diagnostic -> {
+                Object evaluation = diagnostic.getDetails() == null ? null : diagnostic.getDetails().get("evaluation");
+                if (evaluation instanceof Evaluation) keys.add(diagnostic.getCode() + " " + ((Evaluation) evaluation).getKey());
+            }));
+
+        assertFalse(f.isEnabled("missing"));
+        assertEquals("old", f.getVariable("legacy"));
+        assertFalse(f.isEnabled("loop"));
+
+        assertEquals(List.of("feature_not_found missing", "deprecated_variable legacy", "evaluation_error loop"), keys);
+    }
+
+    @Test
+    void writesAPackageEvaluationsOwnTypeAndKeyAsJson() throws Exception {
+        Setup setup = setup();
+        Evaluation evaluation = setup.api.evaluate(new PackageEvaluationRequest("schema", "signUp"),
+            scope -> new PackageAnswer("valid", Map.of("valid", true, "issues", List.of())));
+
+        JsonNode written = JSON.valueToTree(evaluation);
+        assertEquals("schema", written.get("type").asText());
+        assertEquals("signUp", written.get("key").asText());
+        assertEquals("valid", written.get("reason").asText());
+        assertTrue(written.get("details").get("valid").asBoolean());
+        assertTrue(written.get("featureKey").isNull());
+        // A copy keeps the package's key and answer.
+        assertEquals("signUp", evaluation.copy().getKey());
+        assertSame(evaluation.getDetails(), evaluation.copy().getDetails());
+    }
+
+    // evaluate and read
+
+    @Test
+    void evaluateAnswersThroughEveryPhaseWithAnEvaluationBuiltFromTheCallbacksAnswer() {
+        List<String> calls = new ArrayList<>();
+        List<ObserveEvaluationOptions> seen = new ArrayList<>();
+        List<Evaluation> observed = new ArrayList<>();
+        Setup setup = setup(new FeaturevisorModule("phases")
+            .beforeEvaluation(options -> {
+                calls.add("before " + options.getType());
+                Map<String, Object> context = new HashMap<>(options.getContext());
+                context.put("region", "eu");
+                return options.copy().context(context);
+            })
+            .afterEvaluation((evaluation, options) -> {
+                calls.add("after " + evaluation.getType());
+                return evaluation;
+            })
+            .observeEvaluation((evaluation, options) -> {
+                calls.add("observe " + evaluation.getType());
+                observed.add(evaluation);
+                seen.add(options);
+            }));
+        Map<String, Object> details = new HashMap<>();
+        PackageAnswer shared = new PackageAnswer("answered", details);
+
+        Evaluation evaluation = setup.api.evaluate(new PackageEvaluationRequest("test", "first").context(Map.of("plan", "pro")),
+            scope -> {
+                calls.add("callback");
+                details.put("value", List.of(scope.getContext().get("region"), scope.getContext().get("plan"), scope.matchConditions("*")));
+                return shared;
+            });
+
+        assertEquals("test", evaluation.getType());
+        assertEquals("first", evaluation.getKey());
+        assertEquals("answered", evaluation.getReason());
+        assertEquals(Map.of("value", List.of("eu", "pro", true)), evaluation.getDetails());
+        assertNull(evaluation.getFeatureKey());
+        assertNull(evaluation.getError());
+        assertEquals(List.of("before test", "callback", "after test", "observe test"), calls);
+        assertEquals(List.of(evaluation), observed);
+        assertEquals(ObserveEvaluationOptions.SOURCE_APPLICATION, seen.get(0).getSource());
+        assertEquals("eu", seen.get(0).getContext().get("region"));
+        assertEquals("pro", seen.get(0).getContext().get("plan"));
+        // A shared answer stays the package's own: the evaluation is a new value.
+        Evaluation again = setup.api.evaluate(new PackageEvaluationRequest("test", "second"), scope -> shared);
+        assertEquals("second", again.getKey());
+        assertFalse(again == evaluation);
+    }
+
+    @Test
+    void aFailedDependencyFailsTheAnswerOnceEvenWhenTheCallbackCatchesIt() {
+        List<String> seen = new ArrayList<>();
+        Setup setup = setup(observer(seen));
+        List<String> later = new ArrayList<>();
+
+        Evaluation evaluation = setup.api.evaluate(new PackageEvaluationRequest("test", "first"), scope -> {
+            try {
+                scope.matchConditions(List.of(Map.of("feature", "loop")));
+            } catch (RuntimeException failed) {
+                // A package that catches broadly cannot answer in part.
+            }
+            try {
+                scope.matchConditions("*");
+            } catch (RuntimeException failed) {
+                later.add(failed.getMessage());
+            }
+            return new PackageAnswer("answered");
+        });
+
+        assertEquals(Evaluation.REASON_ERROR, evaluation.getReason());
+        assertEquals("first", evaluation.getKey());
+        assertTrue(evaluation.getError().getMessage().contains("Circular dependency"));
+        assertEquals(List.of(evaluation.getError().getMessage()), later);
+        assertEquals(1, setup.count("evaluation_error"));
+        assertEquals(List.of("test first error application"), seen);
+    }
+
+    @Test
+    void anExceptionInTheCallbackInBeforeEvaluationOrInAfterEvaluationAnswersErrorObserved() {
+        List<String> seen = new ArrayList<>();
+        AtomicReference<String> failIn = new AtomicReference<>("");
+        Setup setup = setup(observer(seen)
+            .beforeEvaluation(options -> {
+                if (failIn.get().equals("before")) throw new IllegalStateException("before failed");
+                return options;
+            })
+            .afterEvaluation((evaluation, options) -> {
+                if (failIn.get().equals("after")) throw new IllegalStateException("after failed");
+                return evaluation;
+            }));
+        List<String> answers = new ArrayList<>();
+        AtomicBoolean called = new AtomicBoolean();
+
+        for (String phase : List.of("callback", "before", "after")) {
+            failIn.set(phase);
+            called.set(false);
+            Evaluation evaluation = setup.api.evaluate(new PackageEvaluationRequest("test", "first"), scope -> {
+                called.set(true);
+                if (phase.equals("callback")) throw new IllegalStateException("callback failed");
+                return new PackageAnswer("answered");
+            });
+            answers.add(evaluation.getReason() + " " + evaluation.getError().getMessage() + " " + called.get());
+        }
+
+        // A module that failed before the callback leaves it uncalled.
+        assertEquals(List.of("error callback failed true", "error before failed false", "error after failed true"), answers);
+        assertEquals(3, setup.count("evaluation_error"));
+        assertEquals(List.of("test first error application", "test first error application", "test first error application"), seen);
+    }
+
+    @Test
+    void evaluateAnswersErrorWhenTheCallbackAnswersNoReasonAsOneWrittenForReadWould() {
+        List<String> seen = new ArrayList<>();
+        Setup setup = setup(observer(seen));
+
+        Evaluation unanswered = setup.api.evaluate(new PackageEvaluationRequest("test", "first"), scope -> null);
+        Evaluation reasonless = setup.api.evaluate(new PackageEvaluationRequest("test", "first"), scope -> new PackageAnswer(null));
+
+        for (Evaluation evaluation : List.of(unanswered, reasonless)) {
+            assertEquals(Evaluation.REASON_ERROR, evaluation.getReason());
+            assertTrue(evaluation.getError() instanceof IllegalStateException);
+            assertTrue(evaluation.getError().getMessage().contains("use read"), evaluation.getError().getMessage());
+        }
+        assertEquals(2, setup.count("evaluation_error"));
+        assertEquals(List.of("test first error application", "test first error application"), seen);
+    }
+
+    @Test
+    void evaluateTreatsAnAnsweredErrorAsAThrownOneSoItHasAnErrorAndAfterEvaluationNeverGetsIt() {
+        List<String> seen = new ArrayList<>();
+        List<String> after = new ArrayList<>();
+        Setup setup = setup(observer(seen).afterEvaluation((evaluation, options) -> {
+            after.add(evaluation.getReason());
+            return evaluation;
+        }));
+
+        Evaluation evaluation = setup.api.evaluate(new PackageEvaluationRequest("test", "first"),
+            scope -> new PackageAnswer(Evaluation.REASON_ERROR, Map.of()));
+
+        assertEquals(Evaluation.REASON_ERROR, evaluation.getReason());
+        assertTrue(evaluation.getError().getMessage().contains("Throw the error instead"));
+        assertNull(evaluation.getDetails());
+        assertEquals(1, setup.count("evaluation_error"));
+        assertEquals(List.of(), after);
+        assertEquals(List.of("test first error application"), seen);
+    }
+
+    @Test
+    void evaluateAnswersErrorWithAnExceptionForAnErrorTheCallbackThrows() {
+        Setup setup = setup();
+
+        Evaluation evaluation = setup.api.evaluate(new PackageEvaluationRequest("test", "first"), scope -> {
+            throw new AssertionError("callback assertion");
+        });
+
+        assertEquals(Evaluation.REASON_ERROR, evaluation.getReason());
+        assertTrue(evaluation.getError() instanceof IllegalStateException);
+        assertEquals("callback assertion", evaluation.getError().getCause().getMessage());
+        assertEquals(1, setup.count("evaluation_error"));
+    }
+
+    @Test
+    void evaluateAnswersErrorForAStackOverflowInAConditionAndThrowsTheSameFailureAfter() {
+        Setup setup = setup();
+        ConditionReader deep = path -> {
+            throw new StackOverflowError();
+        };
+        List<String> failures = new ArrayList<>();
+
+        Evaluation evaluation = setup.api.evaluate(new PackageEvaluationRequest("test", "first"), scope -> {
+            for (int attempt = 0; attempt < 2; attempt++) {
+                try {
+                    scope.matchConditions(Map.of("input", "email", "operator", "exists"), Map.of("input", deep));
+                } catch (RuntimeException failed) {
+                    failures.add(failed.getMessage());
+                }
+            }
+            return new PackageAnswer("answered");
+        });
+
+        assertEquals(Evaluation.REASON_ERROR, evaluation.getReason());
+        assertEquals("Evaluation dependency depth exceeded the available thread stack", evaluation.getError().getMessage());
+        assertEquals(List.of(evaluation.getError().getMessage(), evaluation.getError().getMessage()), failures);
+        assertEquals(1, setup.count("evaluation_error"));
+    }
+
+    @Test
+    void readReturnsTheCallbacksResultAsReleasedWithNoAfterEvaluationAndNothingObserved() {
+        List<String> calls = new ArrayList<>();
+        Setup setup = setup(new FeaturevisorModule("audit")
+            .afterEvaluation((evaluation, options) -> {
+                calls.add("after");
+                return evaluation;
+            })
+            .observeEvaluation((evaluation, options) -> calls.add("observe")));
+
+        Map<String, Object> result = setup.api.read(new PackageEvaluationRequest("schema", "signUp").context(Map.of("region", "eu")),
+            scope -> Map.of("matched", scope.matchConditions("*"), "region", scope.getContext().get("region")));
+
+        assertEquals(Map.of("matched", true, "region", "eu"), result);
+        assertEquals(List.of(), calls);
+    }
+
+    @Test
+    void readFailsOnlyTheConditionThatFailedWithOneEvaluationError() {
+        Setup setup = setup();
+
+        List<Boolean> result = setup.api.read(new PackageEvaluationRequest("test", "first"), scope -> List.of(
+            scope.matchConditions(List.of(Map.of("feature", "loop"))),
+            scope.matchConditions("*")));
+
+        assertEquals(List.of(false, true), result);
+        assertEquals(1, setup.count("evaluation_error"));
+    }
+
+    @Test
+    void readGoesOnAfterABeforeEvaluationThatThrowsWithTheOptionsFromBefore() {
+        Setup setup = setup(new FeaturevisorModule("broken").beforeEvaluation(options -> {
+            throw new IllegalStateException("before failed");
+        }));
+
+        Object region = setup.api.read(new PackageEvaluationRequest("test", "first").context(Map.of("region", "eu")),
+            scope -> scope.matchConditions("*") ? scope.getContext().get("region") : null);
+
+        assertEquals("eu", region);
+        assertEquals(1, setup.count("evaluation_error"));
+    }
+}

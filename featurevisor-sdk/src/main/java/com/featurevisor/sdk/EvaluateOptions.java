@@ -34,6 +34,11 @@ public class EvaluateOptions {
     private String dependencyPurpose;
     /** Readers for leaves only a package can answer, such as {@code input}. */
     private Map<String, ConditionReader> readers;
+    /**
+     * Set on the reads a bulk getter makes for its result, which observers see as {@code bulk}.
+     * It goes down the call, so another thread's read, or one a module makes meanwhile, is not.
+     */
+    private boolean bulk;
     interface StickySource { StickyState read(); }
     static final class StickyState {
         final Map<String, Object> features;
@@ -112,6 +117,8 @@ public class EvaluateOptions {
     }
     void setSession(EvaluationSession session) { this.session = session; }
     Map<String, ConditionReader> getReaders() { return readers; }
+    boolean isBulk() { return bulk; }
+    EvaluateOptions bulk(boolean value) { this.bulk = value; return this; }
     EvaluateOptions key(String value) { this.key = value; return this; }
     EvaluateOptions readers(Map<String, ConditionReader> value) { this.readers = value; return this; }
     public void setDependencyOf(DependencyOf dependencyOf) { this.dependencyOf = dependencyOf; }
@@ -213,6 +220,7 @@ public class EvaluateOptions {
         copy.dependencyOf = this.dependencyOf;
         copy.dependencyPurpose = this.dependencyPurpose;
         copy.readers = this.readers;
+        copy.bulk = this.bulk;
         copy.stickySource = this.stickySource;
         copy.inheritedStickyFeatures = this.inheritedStickyFeatures;
         copy.inheritedStickyVariables = this.inheritedStickyVariables;

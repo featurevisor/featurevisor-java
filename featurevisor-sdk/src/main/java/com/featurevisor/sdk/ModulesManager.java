@@ -4,17 +4,32 @@ import java.util.ArrayList;
 import java.util.List;
 
 final class ModulesManager {
+    private static final FeaturevisorModule[] NONE = new FeaturevisorModule[0];
+
     private final List<FeaturevisorModule> modules = new java.util.concurrent.CopyOnWriteArrayList<>();
+    /**
+     * The modules that observe, in registration order, rebuilt whenever the modules or their
+     * observers change, so an evaluation with no observer checks one length.
+     */
+    private volatile FeaturevisorModule[] observers = NONE;
     private volatile long revision;
     private final FeaturevisorDiagnosticReporter diagnosticReporter;
     private final FeaturevisorModuleApiFactory moduleApiFactory;
     private final java.util.function.Consumer<FeaturevisorModule> clearModuleDiagnosticSubscriptions;
+    /** The instance's current datafile, which remembers the observers that failed during its revision. */
+    private final java.util.function.Supplier<InstanceEvaluationDataProvider> datafile;
 
     static class ModulesManagerOptions {
         private List<FeaturevisorModule> modules;
         private FeaturevisorDiagnosticReporter diagnosticReporter;
         private FeaturevisorModuleApiFactory moduleApiFactory;
         private java.util.function.Consumer<FeaturevisorModule> clearModuleDiagnosticSubscriptions;
+        private java.util.function.Supplier<InstanceEvaluationDataProvider> datafile;
+
+        public ModulesManagerOptions datafile(java.util.function.Supplier<InstanceEvaluationDataProvider> datafile) {
+            this.datafile = datafile;
+            return this;
+        }
 
         public ModulesManagerOptions modules(List<FeaturevisorModule> modules) {
             this.modules = modules;
@@ -46,6 +61,7 @@ final class ModulesManager {
         this.diagnosticReporter = options.getDiagnosticReporter();
         this.moduleApiFactory = options.getModuleApiFactory();
         this.clearModuleDiagnosticSubscriptions = options.getClearModuleDiagnosticSubscriptions();
+        this.datafile = options.datafile;
 
         if (options.getModules() != null) {
             for (FeaturevisorModule module : options.getModules()) {
@@ -88,6 +104,8 @@ final class ModulesManager {
         }
 
         modules.add(module);
+        module.joined(this);
+        refreshObservers();
         revision++;
         return () -> remove(module);
     }
@@ -112,6 +130,8 @@ final class ModulesManager {
             return;
         }
         if (modules.remove(module)) {
+            module.left(this);
+            refreshObservers();
             revision++;
             if (clearModuleDiagnosticSubscriptions != null) {
                 clearModuleDiagnosticSubscriptions.accept(module);
@@ -128,6 +148,58 @@ final class ModulesManager {
     Iterable<FeaturevisorModule> phaseModules() { return modules; }
 
     long getRevision() { return revision; }
+
+    /**
+     * Rebuilds the observers from the modules as they are now. Serialized, so the last rebuild
+     * reads every change made before it.
+     */
+    synchronized void refreshObservers() {
+        List<FeaturevisorModule> observing = new ArrayList<>();
+        for (FeaturevisorModule module : modules) {
+            if (module.getObserveEvaluation() != null) observing.add(module);
+        }
+        observers = observing.isEmpty() ? NONE : observing.toArray(NONE);
+    }
+
+    /** Whether any module observes, the one check an evaluation makes when none does. */
+    boolean observes() { return observers.length != 0; }
+
+    /**
+     * Hands an evaluation the caller gets to every observing module, in registration order, as
+     * the modules are when observing begins. An observer that throws changes nothing, and is
+     * reported once per module and datafile revision.
+     */
+    void observe(Evaluation evaluation, java.util.Map<String, Object> context, String source) {
+        FeaturevisorModule[] observing = observers;
+        if (observing.length == 0) return;
+        ObserveEvaluationOptions options = new ObserveEvaluationOptions(source, context);
+        for (FeaturevisorModule module : observing) {
+            java.util.function.BiConsumer<Evaluation, ObserveEvaluationOptions> hook = module.getObserveEvaluation();
+            if (hook == null) continue;
+            try {
+                hook.accept(evaluation, options);
+            } catch (Throwable error) {
+                // The JVM's own failures, such as running out of memory, are thrown on.
+                Evaluate.throwIfJvmFailure(error);
+                observerFailed(module, evaluation, error);
+            }
+        }
+    }
+
+    private void observerFailed(FeaturevisorModule module, Evaluation evaluation, Throwable error) {
+        InstanceEvaluationDataProvider current = datafile != null ? datafile.get() : null;
+        if (current != null && !current.firstObserverFailure(module)) return;
+        java.util.Map<String, Object> details = new java.util.HashMap<>();
+        details.put("type", evaluation != null ? evaluation.getType() : null);
+        details.put("key", evaluation != null ? evaluation.getKey() : null);
+        report(new FeaturevisorDiagnostic()
+            .level(FeaturevisorLogLevel.ERROR)
+            .code("module_observer_error")
+            .message("observeEvaluation failed")
+            .moduleName(module.getName())
+            .details(details)
+            .originalError(error), null);
+    }
 
     public EvaluateOptions executeBeforeModules(EvaluateOptions options) {
         EvaluateOptions currentOptions = options;
@@ -182,12 +254,14 @@ final class ModulesManager {
     public void closeAll() {
         if (!modules.isEmpty()) revision++;
         for (FeaturevisorModule module : new ArrayList<>(modules)) {
+            module.left(this);
             if (clearModuleDiagnosticSubscriptions != null) {
                 clearModuleDiagnosticSubscriptions.accept(module);
             }
             closeModule(module);
         }
         modules.clear();
+        refreshObservers();
     }
 
     private void closeModule(FeaturevisorModule module) {
