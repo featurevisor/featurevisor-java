@@ -127,11 +127,13 @@ final class EvaluateByBucketing {
                     .traffic(convertTrafficToMap(matchedTraffic))
                     .enabled(false);
 
-                Map<String, Object> details = new HashMap<>();
-                details.put("featureKey", featureKey);
-                details.put("bucketKey", bucketKey);
-                details.put("bucketValue", bucketValue);
-                diagnostics.debug("matched rule with 0 percentage", details);
+                if (diagnostics.receives(FeaturevisorLogLevel.DEBUG)) {
+                    Map<String, Object> details = new HashMap<>();
+                    details.put("featureKey", featureKey);
+                    details.put("bucketKey", bucketKey);
+                    details.put("bucketValue", bucketValue);
+                    diagnostics.debug("matched rule with 0 percentage", details);
+                }
 
                 result.setEvaluation(evaluation);
                 return result;
@@ -150,11 +152,13 @@ final class EvaluateByBucketing {
                         .traffic(matchedTraffic != null ? convertTrafficToMap(matchedTraffic) : null)
                         .enabled(matchedTraffic.getEnabled());
 
-                    Map<String, Object> details = new HashMap<>();
-                    details.put("featureKey", featureKey);
-                    details.put("bucketKey", bucketKey);
-                    details.put("bucketValue", bucketValue);
-                    diagnostics.debug("override from rule", details);
+                    if (diagnostics.receives(FeaturevisorLogLevel.DEBUG)) {
+                        Map<String, Object> details = new HashMap<>();
+                        details.put("featureKey", featureKey);
+                        details.put("bucketKey", bucketKey);
+                        details.put("bucketValue", bucketValue);
+                        diagnostics.debug("override from rule", details);
+                    }
 
                     result.setEvaluation(evaluation);
                     return result;
@@ -171,11 +175,13 @@ final class EvaluateByBucketing {
                         .traffic(convertTrafficToMap(matchedTraffic))
                         .enabled(true);
 
-                    Map<String, Object> details = new HashMap<>();
-                    details.put("featureKey", featureKey);
-                    details.put("bucketKey", bucketKey);
-                    details.put("bucketValue", bucketValue);
-                    diagnostics.debug("matched traffic", details);
+                    if (diagnostics.receives(FeaturevisorLogLevel.DEBUG)) {
+                        Map<String, Object> details = new HashMap<>();
+                        details.put("featureKey", featureKey);
+                        details.put("bucketKey", bucketKey);
+                        details.put("bucketValue", bucketValue);
+                        diagnostics.debug("matched traffic", details);
+                    }
 
                     result.setEvaluation(evaluation);
                     return result;
@@ -204,11 +210,13 @@ final class EvaluateByBucketing {
                             .traffic(convertTrafficToMap(matchedTraffic))
                             .variation(variation);
 
-                        Map<String, Object> details = new HashMap<>();
-                        details.put("featureKey", featureKey);
-                        details.put("bucketKey", bucketKey);
-                        details.put("bucketValue", bucketValue);
-                        diagnostics.debug("override from rule", details);
+                        if (diagnostics.receives(FeaturevisorLogLevel.DEBUG)) {
+                            Map<String, Object> details = new HashMap<>();
+                            details.put("featureKey", featureKey);
+                            details.put("bucketKey", bucketKey);
+                            details.put("bucketValue", bucketValue);
+                            diagnostics.debug("override from rule", details);
+                        }
 
                         result.setEvaluation(evaluation);
                         return result;
@@ -235,11 +243,13 @@ final class EvaluateByBucketing {
                             .traffic(convertTrafficToMap(matchedTraffic))
                             .variation(variation);
 
-                        Map<String, Object> details = new HashMap<>();
-                        details.put("featureKey", featureKey);
-                        details.put("bucketKey", bucketKey);
-                        details.put("bucketValue", bucketValue);
-                        diagnostics.debug("regular allocation", details);
+                        if (diagnostics.receives(FeaturevisorLogLevel.DEBUG)) {
+                            Map<String, Object> details = new HashMap<>();
+                            details.put("featureKey", featureKey);
+                            details.put("bucketKey", bucketKey);
+                            details.put("bucketValue", bucketValue);
+                            diagnostics.debug("regular allocation", details);
+                        }
 
                         result.setEvaluation(evaluation);
                         return result;
@@ -272,12 +282,14 @@ final class EvaluateByBucketing {
                                 .variableOverrideKey(override.getKey())
                                 .variableOverridePath(override.getKeyPath());
 
-                            Map<String, Object> details = new HashMap<>();
-                            details.put("featureKey", featureKey);
-                            details.put("variableKey", variableKey);
-                            details.put("bucketKey", bucketKey);
-                            details.put("bucketValue", bucketValue);
-                            diagnostics.debug("variable override from rule", details);
+                            if (diagnostics.receives(FeaturevisorLogLevel.DEBUG)) {
+                                Map<String, Object> details = new HashMap<>();
+                                details.put("featureKey", featureKey);
+                                details.put("variableKey", variableKey);
+                                details.put("bucketKey", bucketKey);
+                                details.put("bucketValue", bucketValue);
+                                diagnostics.debug("variable override from rule", details);
+                            }
 
                             result.setEvaluation(evaluation);
                             return result;
@@ -299,12 +311,14 @@ final class EvaluateByBucketing {
                         .variableValue(variableValue)
                         .variableSchema(variableSchema);
 
-                    Map<String, Object> details = new HashMap<>();
-                    details.put("featureKey", featureKey);
-                    details.put("variableKey", variableKey);
-                    details.put("bucketKey", bucketKey);
-                    details.put("bucketValue", bucketValue);
-                    diagnostics.debug("variable override from rule", details);
+                    if (diagnostics.receives(FeaturevisorLogLevel.DEBUG)) {
+                        Map<String, Object> details = new HashMap<>();
+                        details.put("featureKey", featureKey);
+                        details.put("variableKey", variableKey);
+                        details.put("bucketKey", bucketKey);
+                        details.put("bucketValue", bucketValue);
+                        diagnostics.debug("variable override from rule", details);
+                    }
 
                     result.setEvaluation(evaluation);
                     return result;
@@ -354,12 +368,14 @@ final class EvaluateByBucketing {
                                     .variableOverrideKey(override.getKey())
                                     .variableOverridePath(override.getKeyPath());
 
-                                Map<String, Object> details = new HashMap<>();
-                                details.put("featureKey", featureKey);
-                                details.put("variableKey", variableKey);
-                                details.put("bucketKey", bucketKey);
-                                details.put("bucketValue", bucketValue);
-                                diagnostics.debug("variable override", details);
+                                if (diagnostics.receives(FeaturevisorLogLevel.DEBUG)) {
+                                    Map<String, Object> details = new HashMap<>();
+                                    details.put("featureKey", featureKey);
+                                    details.put("variableKey", variableKey);
+                                    details.put("bucketKey", bucketKey);
+                                    details.put("bucketValue", bucketValue);
+                                    diagnostics.debug("variable override", details);
+                                }
 
                                 result.setEvaluation(evaluation);
                                 return result;
@@ -381,12 +397,14 @@ final class EvaluateByBucketing {
                             .variableValue(variableValue)
                             .variableSchema(variableSchema);
 
-                        Map<String, Object> details = new HashMap<>();
-                        details.put("featureKey", featureKey);
-                        details.put("variableKey", variableKey);
-                        details.put("bucketKey", bucketKey);
-                        details.put("bucketValue", bucketValue);
-                        diagnostics.debug("variable from variation", details);
+                        if (diagnostics.receives(FeaturevisorLogLevel.DEBUG)) {
+                            Map<String, Object> details = new HashMap<>();
+                            details.put("featureKey", featureKey);
+                            details.put("variableKey", variableKey);
+                            details.put("bucketKey", bucketKey);
+                            details.put("bucketValue", bucketValue);
+                            diagnostics.debug("variable from variation", details);
+                        }
 
                         result.setEvaluation(evaluation);
                         return result;
@@ -407,12 +425,14 @@ final class EvaluateByBucketing {
                         evaluation.variableValue(variableSchema.getDefaultValue());
                     }
 
-                    Map<String, Object> details = new HashMap<>();
-                    details.put("featureKey", featureKey);
-                    details.put("variableKey", variableKey);
-                    details.put("bucketKey", bucketKey);
-                    details.put("bucketValue", bucketValue);
-                    diagnostics.debug("variable default value", details);
+                    if (diagnostics.receives(FeaturevisorLogLevel.DEBUG)) {
+                        Map<String, Object> details = new HashMap<>();
+                        details.put("featureKey", featureKey);
+                        details.put("variableKey", variableKey);
+                        details.put("bucketKey", bucketKey);
+                        details.put("bucketValue", bucketValue);
+                        diagnostics.debug("variable default value", details);
+                    }
 
                     result.setEvaluation(evaluation);
                     return result;
@@ -428,12 +448,14 @@ final class EvaluateByBucketing {
                     .traffic(matchedTraffic != null ? convertTrafficToMap(matchedTraffic) : null)
                     .variableSchema(variableSchema);
 
-                Map<String, Object> details = new HashMap<>();
-                details.put("featureKey", featureKey);
-                details.put("variableKey", variableKey);
-                details.put("bucketKey", bucketKey);
-                details.put("bucketValue", bucketValue);
-                diagnostics.debug("variable not found", details);
+                if (diagnostics.receives(FeaturevisorLogLevel.DEBUG)) {
+                    Map<String, Object> details = new HashMap<>();
+                    details.put("featureKey", featureKey);
+                    details.put("variableKey", variableKey);
+                    details.put("bucketKey", bucketKey);
+                    details.put("bucketValue", bucketValue);
+                    diagnostics.debug("variable not found", details);
+                }
 
                 result.setEvaluation(evaluation);
                 return result;
@@ -464,11 +486,13 @@ final class EvaluateByBucketing {
             .bucketValue(bucketValue)
             .enabled(false);
 
-        Map<String, Object> details = new HashMap<>();
-        details.put("featureKey", featureKey);
-        details.put("bucketKey", bucketKey);
-        details.put("bucketValue", bucketValue);
-        diagnostics.debug("no matched variation", details);
+        if (diagnostics.receives(FeaturevisorLogLevel.DEBUG)) {
+            Map<String, Object> details = new HashMap<>();
+            details.put("featureKey", featureKey);
+            details.put("bucketKey", bucketKey);
+            details.put("bucketValue", bucketValue);
+            diagnostics.debug("no matched variation", details);
+        }
 
         result.setEvaluation(evaluation);
         return result;

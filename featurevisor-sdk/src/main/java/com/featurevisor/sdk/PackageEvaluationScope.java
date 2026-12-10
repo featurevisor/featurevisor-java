@@ -15,7 +15,9 @@ public interface PackageEvaluationScope {
     /**
      * Answers conditions with that context, in the evaluation's one dependency
      * session, as {@link FeaturevisorModuleApi#matchConditions} does otherwise.
-     * Readers answer leaves only the package knows, such as {@code input}.
+     * Readers answer leaves only the package knows, such as {@code input}. In
+     * {@link FeaturevisorModuleApi#evaluate}, a condition that cannot be answered throws, and
+     * so does every one after it. In {@link FeaturevisorModuleApi#read}, it does not match.
      */
     boolean matchConditions(Object conditions, Map<String, ConditionReader> readers);
 

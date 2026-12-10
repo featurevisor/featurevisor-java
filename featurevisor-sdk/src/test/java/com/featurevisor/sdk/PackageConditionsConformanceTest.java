@@ -140,7 +140,7 @@ class PackageConditionsConformanceTest {
 
     private static boolean match(FeaturevisorModuleApi api, Map<String, Object> context, String key, Object conditions,
             Map<String, ConditionReader> readers) {
-        return api.evaluate(new PackageEvaluationRequest("schema", key).context(context),
+        return api.read(new PackageEvaluationRequest("schema", key).context(context),
             scope -> scope.matchConditions(conditions, readers));
     }
 

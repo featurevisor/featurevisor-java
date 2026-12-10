@@ -1,6 +1,8 @@
 package com.featurevisor.schemas;
 
+import com.featurevisor.sdk.Evaluation;
 import com.featurevisor.sdk.FeaturevisorUnsubscribe;
+import com.featurevisor.sdk.PackageAnswer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -184,10 +186,10 @@ public final class SchemaHandle {
      */
     public CompletableFuture<ValidationResult> validateAsync(Object value, Map<String, Object> context) {
         Object input = Json.plain(value);
-        // The rules run in the schema's evaluation, and checks in code after it.
-        Object[] ran = evaluated(context, run -> new Object[] {run, applyRules(input, run)});
-        Run run = (Run) ran[0];
-        Located located = (Located) ran[1];
+        // The rules answer in the schema's evaluation, and checks in code run after it.
+        Answered answered = answered(context, input);
+        Run run = answered.run;
+        Located located = answered.located;
         List<Check> checks = located == null ? List.of() : checks();
         if (checks.isEmpty()) return CompletableFuture.completedFuture(new ValidationResult(value, run.issues));
         return runChecks(value, input, context, run, located, checks);
@@ -213,23 +215,119 @@ public final class SchemaHandle {
     }
 
     /**
-     * Runs the body with a run in the schema's package evaluation, so modules see it
-     * and its conditions read the context they leave. A view's context comes first,
-     * with one given to the call merged over it.
+     * Runs the body with a run in a read of the schema, so modules see it and its
+     * conditions read the context they leave, for what answers nothing on its own.
      */
     private <T> T evaluated(Map<String, Object> given, Function<Run, T> body) {
-        Map<String, Object> merged = given;
-        if (view != null && view.context != null) {
-            merged = new LinkedHashMap<>(view.context);
-            if (given != null) merged.putAll(given);
-        }
-        return context.store.evaluate(key, merged, scope -> body.apply(run(scope)));
+        return context.store.read(key, contextFor(given), scope -> body.apply(run(scope)));
+    }
+
+    /** The context a call evaluates with: a view's, with one given to the call merged over it. */
+    private Map<String, Object> contextFor(Map<String, Object> given) {
+        if (view == null || view.context == null) return given;
+        Map<String, Object> merged = new LinkedHashMap<>(view.context);
+        if (given != null) merged.putAll(given);
+        return merged;
     }
 
     private Run run(Store.Scope scope) {
         MessageInfo info = new MessageInfo(() -> scope.context);
         return new Run(key, new Messages.Sources(options == null ? null : options.getMessages(),
-            context.options.getMessages(), info), context.options.getTranslator(), scope.match);
+            context.options.getMessages(), info), context.options.getTranslator(), scope);
+    }
+
+    /**
+     * Validates a value against the schema's rules in the schema's evaluation, and leaves the run
+     * with its issues and where the field sits.
+     */
+    private final class Answered implements Function<Store.Scope, PackageAnswer> {
+        private final Object value;
+        Run run;
+        Located located;
+
+        Answered(Object value) {
+            this.value = value;
+        }
+
+        @Override
+        public PackageAnswer apply(Store.Scope scope) {
+            Resolver.Resolved root = context.store.resolve(key);
+            run = run(scope);
+            located = applyRules(value, run, root);
+            return answerOf(run, root);
+        }
+    }
+
+    /** The answer of a valid validation of the schema's entry, made once per entry. */
+    private static final class ValidAnswer {
+        final Object node;
+        final PackageAnswer answer;
+
+        ValidAnswer(Object node, PackageAnswer answer) {
+            this.node = node;
+            this.answer = answer;
+        }
+    }
+
+    private volatile ValidAnswer valid;
+
+    /** Shared by every valid answer, which has no issues to list. */
+    private static final List<Object> NO_ISSUES = List.of();
+
+    /**
+     * Validates a value against the schema's rules in the schema's evaluation as an answer, so
+     * modules see the validation through every phase and observers count it, and answers from
+     * what comes back: {@code valid} drops the rules' issues, and an evaluation that failed, or
+     * {@code invalid} with no issue to show, fails the value closed, since no value can be shown
+     * to meet rules that could not be read. The schema is resolved once.
+     */
+    private Answered answered(Map<String, Object> given, Object value) {
+        Map<String, Object> merged = contextFor(given);
+        Answered answered = new Answered(value);
+        Evaluation evaluation = context.store.evaluate(key, merged, answered);
+        // A module that failed before the callback leaves no run.
+        if (answered.run == null) answered.run = run(new Store.Scope(merged != null ? merged : Map.of(), null));
+        Run run = answered.run;
+        if ("valid".equals(evaluation.getReason())) {
+            run.issues.clear();
+        } else if (Evaluation.REASON_ERROR.equals(evaluation.getReason()) || run.issues.isEmpty()) {
+            run.issues.clear();
+            answered.located = null;
+            Engine.report(run, new Position(new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), null), "refineError",
+                new LinkedHashMap<>());
+            Engine.translate(run, 0);
+        }
+        return answered;
+    }
+
+    /**
+     * What a validation of the schema's rules answers for modules: its reason, and each issue by
+     * its path, its code and the mutation that set its rule, never a value or a message, since
+     * either can carry what people typed. A missing schema has no hash. Every valid validation
+     * of an entry shares one answer.
+     */
+    private PackageAnswer answerOf(Run run, Resolver.Resolved root) {
+        if (!run.failed && root != null) {
+            ValidAnswer cached = valid;
+            if (cached != null && cached.node == root.node) return cached.answer;
+            PackageAnswer answer = new PackageAnswer("valid", details(true, root.node.get("hash"), NO_ISSUES));
+            valid = new ValidAnswer(root.node, answer);
+            return answer;
+        }
+        Object hash = root == null ? null : root.node.get("hash");
+        if (!run.failed) return new PackageAnswer("schema_not_found", details(true, null, NO_ISSUES));
+        List<Object> issues = new ArrayList<>(run.issues.size());
+        for (SchemaIssue issue : run.issues) {
+            issues.add(issue.getMutation() == null
+                ? Map.of("path", issue.getPath(), "code", issue.getCode())
+                : Map.of("path", issue.getPath(), "code", issue.getCode(), "mutation", issue.getMutation()));
+        }
+        return new PackageAnswer(root != null ? "invalid" : "schema_not_found",
+            details(false, hash, Collections.unmodifiableList(issues)));
+    }
+
+    private static Map<String, Object> details(boolean valid, Object hash, List<Object> issues) {
+        return hash == null ? Map.of("valid", valid, "issues", issues) : Map.of("valid", valid, "hash", hash, "issues", issues);
     }
 
     /**
@@ -237,9 +335,8 @@ public final class SchemaHandle {
      * it. In a view, the fields around it read the view's values, with the value
      * being validated in the field's place.
      */
-    private Located locate(Object value, Run run) {
+    private Located locate(Object value, Run run, Resolver.Resolved root) {
         Store store = context.store;
-        Resolver.Resolved root = store.resolve(key);
         if (root == null) return null;
         Store.Walk walk = view == null ? null : new Store.Walk(
             Views.place(view.values, steps.subList(view.from, steps.size()), value), view.from,
@@ -249,11 +346,11 @@ public final class SchemaHandle {
         return new Located(store.compile(field.node), field.node, new Messages.Lookup(field.mpath, field.scopes, null, null));
     }
 
-    private Located applyRules(Object value, Run run) {
-        Located located = locate(value, run);
+    private Located applyRules(Object value, Run run, Resolver.Resolved root) {
+        Located located = locate(value, run, root);
         if (located == null) {
             // A field the schema lacks is not a schema the datafile lacks.
-            if (context.store.entry(key) == null) context.store.reportMissing(key);
+            if (root == null) context.store.reportMissing(key);
             Position position = new Position(new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), null);
             Engine.report(run, position, "schemaNotFound",
                 steps.isEmpty() ? Engine.params("schema", key) : Engine.params("schema", key, "field", path));
@@ -547,9 +644,9 @@ public final class SchemaHandle {
             Store.Location field = Store.locate(store, root.node, steps, List.of(), List.of(), null);
             return field == null ? null : new Described(field.node, field.required);
         }
-        // A view's mutations match in the schema's evaluation, with the view's context.
-        return store.evaluate(key, view.context, scope -> {
-            BiFunction<Object, Object, Object> adjust = Views.adjuster(store, scope.match);
+        // A view's mutations match in a read of the schema, with the view's context.
+        return store.read(key, view.context, scope -> {
+            BiFunction<Object, Object, Object> adjust = Views.adjuster(store, scope);
             Store.Location field = Store.locate(store, root.node, steps, List.of(), List.of(),
                 new Store.Walk(view.values, view.from, adjust));
             if (field == null) return null;

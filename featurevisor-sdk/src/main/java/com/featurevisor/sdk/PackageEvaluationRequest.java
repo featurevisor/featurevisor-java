@@ -3,8 +3,8 @@ package com.featurevisor.sdk;
 import java.util.Map;
 
 /**
- * What {@link FeaturevisorModuleApi#evaluate} evaluates: a package's own type,
- * such as {@code schema}, which modules see as the evaluation's type, the
+ * What {@link FeaturevisorModuleApi#evaluate} and {@link FeaturevisorModuleApi#read} evaluate:
+ * a package's own type, such as {@code schema}, which modules see as the evaluation's type, the
  * entry's key, and a context merged over the instance's.
  */
 public final class PackageEvaluationRequest {

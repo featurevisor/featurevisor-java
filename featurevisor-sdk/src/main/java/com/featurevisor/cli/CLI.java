@@ -37,7 +37,7 @@ import com.featurevisor.sdk.FeaturevisorModule;
 @Command(
     name = "featurevisor",
     mixinStandardHelpOptions = true,
-    version = "5.2.0",
+    version = "5.3.0",
     description = "Featurevisor Java Library CLI - Test runner, benchmark, and distribution assessment",
     footer = {
         "Node.js owns project parsing, test expansion and datafile building; Java evaluates the inputs.",
@@ -1285,6 +1285,7 @@ public class CLI implements java.util.concurrent.Callable<Integer> {
     private Object getEvaluationValue(com.featurevisor.sdk.Evaluation evaluation, String key) {
         switch (key) {
             case "type": return evaluation.getType();
+            case "key": return evaluation.getKey();
             case "featureKey": return evaluation.getFeatureKey();
             case "reason": return evaluation.getReason();
             case "enabled": return evaluation.getEnabled();

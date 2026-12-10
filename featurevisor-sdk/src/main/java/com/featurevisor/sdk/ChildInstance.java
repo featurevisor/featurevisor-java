@@ -14,9 +14,15 @@ import com.featurevisor.sdk.EvaluatedFeatures;
  */
 public class ChildInstance {
     private Featurevisor parent;
-    private Map<String, Object> context;
-    private Map<String, Object> sticky;
-    private Map<String, Object> stickyVariables;
+    /**
+     * Replaced whole by each setter, never written into, since getters on other threads read
+     * them meanwhile. The setters hold {@link #lock}, so merges from several threads keep every
+     * update.
+     */
+    private volatile Map<String, Object> context;
+    private volatile Map<String, Object> sticky;
+    private volatile Map<String, Object> stickyVariables;
+    private final Object lock = new Object();
     private final java.util.concurrent.atomic.AtomicLong stateGeneration = new java.util.concurrent.atomic.AtomicLong();
     private Emitter emitter;
     private final List<FeaturevisorUnsubscribe> parentUnsubscribers = new ArrayList<>();
@@ -70,21 +76,22 @@ public class ChildInstance {
      * Set context
      */
     public void setContext(Map<String, Object> context, boolean replace) {
-        Map<String, Object> previous = this.context;
-        if (replace) {
-            this.context = new HashMap<>(context);
-        } else {
-            this.context = new HashMap<>(this.context);
-            this.context.putAll(context);
+        Map<String, Object> previous;
+        Map<String, Object> next;
+        synchronized (lock) {
+            previous = this.context;
+            next = replace ? new HashMap<>(context) : new HashMap<>(previous);
+            if (!replace) next.putAll(context);
+            this.context = next;
+            stateGeneration.incrementAndGet();
         }
-        stateGeneration.incrementAndGet();
 
         FeaturevisorEventDetails eventDetails = new FeaturevisorEventDetails();
-        eventDetails.put("context", this.context);
+        eventDetails.put("context", next);
         eventDetails.put("replaced", replace);
         // Only a listener reads the changed keys, so only then are they worked out.
         if (this.emitter.hasListeners(FeaturevisorEventName.CONTEXT_SET)) {
-            eventDetails.put("keys", ContextKeys.changed(previous, this.context, replace ? null : context));
+            eventDetails.put("keys", ContextKeys.changed(previous, next, replace ? null : context));
         }
 
         this.emitter.trigger(FeaturevisorEventName.CONTEXT_SET, eventDetails);
@@ -109,30 +116,34 @@ public class ChildInstance {
      * Set sticky features
      */
     public void setStickyFeatures(Map<String, Object> sticky, boolean replace) {
-        Map<String, Object> previousStickyFeatures = this.sticky != null ?
-            new HashMap<>(this.sticky) : new HashMap<>();
-
-        if (replace) {
-            this.sticky = new HashMap<>(sticky);
-        } else {
-            this.sticky = new HashMap<>(this.sticky != null ? this.sticky : new HashMap<>());
-            this.sticky.putAll(sticky);
+        Map<String, Object> previousStickyFeatures;
+        Map<String, Object> next;
+        synchronized (lock) {
+            previousStickyFeatures = this.sticky != null ? this.sticky : new HashMap<>();
+            next = replace ? new HashMap<>(sticky) : new HashMap<>(previousStickyFeatures);
+            if (!replace) next.putAll(sticky);
+            this.sticky = next;
+            stateGeneration.incrementAndGet();
         }
-        stateGeneration.incrementAndGet();
 
         FeaturevisorEventDetails params = Events.getParamsForStickyFeaturesSetEvent(
-            previousStickyFeatures, this.sticky, replace);
+            previousStickyFeatures, next, replace);
 
         this.emitter.trigger(FeaturevisorEventName.STICKY_FEATURES_SET, params);
     }
 
     public void setStickyFeatures(Map<String, Object> sticky) { setStickyFeatures(sticky, false); }
     public void setStickyVariables(Map<String, Object> sticky, boolean replace) {
-        Map<String, Object> previous = this.stickyVariables != null ? new HashMap<>(this.stickyVariables) : new HashMap<>();
-        this.stickyVariables = replace ? new HashMap<>(sticky) : new HashMap<>(previous);
-        if (!replace) this.stickyVariables.putAll(sticky);
-        stateGeneration.incrementAndGet();
-        this.emitter.trigger(FeaturevisorEventName.STICKY_VARIABLES_SET, Events.getParamsForStickyVariablesSetEvent(previous, this.stickyVariables, replace));
+        Map<String, Object> previous;
+        Map<String, Object> next;
+        synchronized (lock) {
+            previous = this.stickyVariables != null ? this.stickyVariables : new HashMap<>();
+            next = replace ? new HashMap<>(sticky) : new HashMap<>(previous);
+            if (!replace) next.putAll(sticky);
+            this.stickyVariables = next;
+            stateGeneration.incrementAndGet();
+        }
+        this.emitter.trigger(FeaturevisorEventName.STICKY_VARIABLES_SET, Events.getParamsForStickyVariablesSetEvent(previous, next, replace));
     }
     public void setStickyVariables(Map<String, Object> sticky) { setStickyVariables(sticky, false); }
 

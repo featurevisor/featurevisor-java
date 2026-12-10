@@ -36,7 +36,10 @@ final class Emitter {
         for (FeaturevisorEventHandler listener : eventListeners) {
             try {
                 listener.handle(details);
-            } catch (Exception error) {
+            } catch (Throwable error) {
+                // A listener that fails, with an Error too, never escapes the evaluation or the
+                // change that triggered it, nor stops the listeners after it, as diagnostic
+                // handlers never do.
                 System.err.println("Error in event listener: " + error.getMessage());
                 error.printStackTrace();
             }

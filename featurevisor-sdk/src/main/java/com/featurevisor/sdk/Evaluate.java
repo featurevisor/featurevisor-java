@@ -35,7 +35,13 @@ final class Evaluate {
                     EvaluateOptions.StickySource source = options.getStickySource();
                     boolean inheritedFeatures = options.inheritsStickyFeatures();
                     boolean inheritedVariables = options.inheritsStickyVariables();
-                    options = module.getBeforeEvaluation().apply(options);
+                    EvaluateOptions next = module.getBeforeEvaluation().apply(options);
+                    // An evaluation fails in any phase rather than going on with no options.
+                    if (next == null) {
+                        throw new IllegalStateException("beforeEvaluation of "
+                            + (module.getName() != null ? module.getName() : "a module") + " returned no options");
+                    }
+                    options = next;
                     session.retainCallbackOptions(options);
                     options.setSession(session);
                     options.setDependencyOf(opts.getDependencyOf());
@@ -51,7 +57,9 @@ final class Evaluate {
     }
 
     /**
-     * Evaluate with modules
+     * Evaluates through every phase: {@code beforeEvaluation}, the evaluation,
+     * {@code afterEvaluation} for one that completes, and, once the evaluation's session has
+     * ended, {@code observeEvaluation} on what the caller gets, errors included.
      * @param opts The evaluation options
      * @return The evaluation result
      */
@@ -59,16 +67,29 @@ final class Evaluate {
         EvaluationSession session = opts.getSession();
         boolean ownsRoot = session.beginRoot(DependencyOf.from(opts));
         session.retainCallbackOptions(opts);
+        ModulesManager modulesManager = opts.getModulesManager();
+        EvaluateOptions options = opts;
+        Evaluation evaluation;
+        boolean dependencyFailure = false;
         try {
-            ModulesManager modulesManager = opts.getModulesManager();
-
-            EvaluateOptions options = beforeModules(opts);
+            options = beforeModules(opts);
             session.updateCurrent(DependencyOf.from(options));
 
             // evaluate
-            Evaluation evaluation = evaluate(options);
-            session.throwIfFatal();
-            if (options.isGlobalVariable() && evaluation.getVariable() != null
+            boolean completed = true;
+            try {
+                evaluation = evaluate(options);
+                session.throwIfFatal();
+            } catch (Throwable thrown) {
+                // A failure while evaluating, such as a module's bucketKey hook that threw, is
+                // reported as any failure is and never reaches afterEvaluation, while the call's
+                // defaults still apply to it. A dependency failure fails the whole call instead.
+                Exception e = failureOf(thrown);
+                if (isDependencyFailure(e)) throw e;
+                evaluation = failed(opts, options, e, true);
+                completed = false;
+            }
+            if (completed && options.isGlobalVariable() && evaluation.getVariable() != null
                     && Boolean.TRUE.equals(evaluation.getVariable().getDeprecated())
                     && !Evaluation.REASON_STICKY.equals(evaluation.getReason())) {
                 Map<String, Object> details = new HashMap<>();
@@ -78,47 +99,75 @@ final class Evaluate {
                 options.getDiagnostics().warn("Variable is deprecated", details);
             }
 
-            // default: variation
-            if (options.getDefaultVariationValue() != null &&
-                Evaluation.TYPE_VARIATION.equals(evaluation.getType()) &&
-                evaluation.getVariationValue() == null && evaluation.getVariation() == null) {
-                evaluation.variationValue(options.getDefaultVariationValue());
-            }
+            // The call's defaults apply to every evaluation, a failed one included.
+            withDefault(evaluation, options);
 
-            // default: variable
-            if (options.hasDefaultVariableValue() &&
-                Evaluation.TYPE_VARIABLE.equals(evaluation.getType()) &&
-                !evaluation.hasVariableValue()) {
-                evaluation.variableValue(options.getDefaultVariableValue());
-            }
-
-            // run after modules
-            if (modulesManager != null) {
+            // run after modules, only for an evaluation that completes
+            if (completed && modulesManager != null) {
                 evaluation = modulesManager.executeAfterModules(evaluation, options);
             }
             session.throwIfFatal();
-
-            return evaluation;
-        } catch (Exception | StackOverflowError thrown) {
-            // A small thread stack fails the evaluation like the logical depth bound,
-            // instead of escaping a public getter.
-            Exception e = thrown instanceof StackOverflowError
-                ? new EvaluationSession.RequirementFailure(new IllegalStateException(
-                    "Evaluation dependency depth exceeded the available thread stack"))
-                : (Exception) thrown;
+        } catch (Throwable thrown) {
+            // Whatever a module throws fails the evaluation, and a small thread stack fails it
+            // like the logical depth bound, instead of escaping a public getter.
+            Exception e = failureOf(thrown);
             if (e instanceof EvaluationSession.RequirementFailure) {
                 session.recordRequirementFailure((EvaluationSession.RequirementFailure) e);
             }
-            String type = opts.getType();
-            String featureKey = opts.getFeatureKey();
-            String variableKey = opts.getVariableKey();
-            DiagnosticReporter diagnostics = opts.getDiagnostics();
+            // A dependency failure fails the complete public call. Nested getters rethrow
+            // it, so only the call that started the session reports it.
+            dependencyFailure = isDependencyFailure(e);
+            // The call's defaults apply whatever failed.
+            evaluation = withDefault(failed(opts, options, e, ownsRoot || !dependencyFailure), options);
+        } finally {
+            if (ownsRoot) session.endRoot();
+        }
+        // A dependency that failed is not observed: its failure reaches the evaluation that
+        // asked for it, which is. How the evaluation was reached is read from the options the
+        // call began with, which a module's beforeEvaluation cannot drop.
+        if (modulesManager != null && modulesManager.observes()
+                && !(dependencyFailure && opts.getDependencyOf() != null)) {
+            modulesManager.observe(evaluation, options.getContext(), sourceOf(opts));
+        }
+        return evaluation;
+    }
 
-            Evaluation evaluation = new Evaluation(type, featureKey, variableKey)
-                .reason(Evaluation.REASON_ERROR)
-                .variableKey(variableKey)
-                .error(e);
+    /**
+     * Gives a variation or a variable the call's default when it has no value of its own: one
+     * that failed, wherever it failed, or one with nothing to serve.
+     */
+    private static Evaluation withDefault(Evaluation evaluation, EvaluateOptions options) {
+        if (Evaluation.TYPE_VARIATION.equals(evaluation.getType())) {
+            if (options.getDefaultVariationValue() != null
+                    && evaluation.getVariationValue() == null && evaluation.getVariation() == null) {
+                evaluation.variationValue(options.getDefaultVariationValue());
+            }
+        } else if (Evaluation.TYPE_VARIABLE.equals(evaluation.getType())
+                && options.hasDefaultVariableValue() && !evaluation.hasVariableValue()) {
+            evaluation.variableValue(options.getDefaultVariableValue());
+        }
+        return evaluation;
+    }
 
+    /** A cycle, a chain too deep, or a dependency that could not be evaluated, which fail the whole call. */
+    private static boolean isDependencyFailure(Exception e) {
+        return e instanceof EvaluationSession.Cycle || e instanceof EvaluationSession.RequirementFailure;
+    }
+
+    /**
+     * A failed evaluation, named as a successful one would be, by the options after every
+     * beforeEvaluation that ran, so a feature a module redirected to is the one named, in the
+     * evaluation and in its diagnostic. A global variable has no feature key.
+     */
+    private static Evaluation failed(EvaluateOptions opts, EvaluateOptions options, Exception e, boolean report) {
+        String type = options.getType();
+        String featureKey = options.isGlobalVariable() ? null : options.getFeatureKey();
+        String variableKey = options.getVariableKey();
+        Evaluation evaluation = new Evaluation(type, featureKey, null)
+            .reason(Evaluation.REASON_ERROR)
+            .variableKey(variableKey)
+            .error(e);
+        if (report) {
             Map<String, Object> details = new HashMap<>();
             details.put("code", "evaluation_error");
             details.put("originalError", e);
@@ -126,16 +175,42 @@ final class Evaluate {
             details.put("variableKey", variableKey);
             details.put("reason", Evaluation.REASON_ERROR);
             details.put("evaluation", evaluation);
-            // A dependency failure fails the complete public call. Nested getters rethrow
-            // it, so only the call that started the session reports it.
-            boolean dependencyFailure = e instanceof EvaluationSession.Cycle
-                || e instanceof EvaluationSession.RequirementFailure;
-            if (ownsRoot || !dependencyFailure) diagnostics.error("Error during evaluation", details);
-
-            return evaluation;
-        } finally {
-            if (ownsRoot) session.endRoot();
+            opts.getDiagnostics().error("Error during evaluation", details);
         }
+        return evaluation;
+    }
+
+    /**
+     * What an evaluation fails with, for whatever a module, a package or a condition throws:
+     * an exception as it is, a stack overflow as the failure a dependency chain too deep gives,
+     * and another error wrapped. The JVM's own failures, such as running out of memory, are
+     * thrown on, since no evaluation can answer for them.
+     */
+    static Exception failureOf(Throwable thrown) {
+        if (thrown instanceof StackOverflowError) {
+            return new EvaluationSession.RequirementFailure(new IllegalStateException(
+                "Evaluation dependency depth exceeded the available thread stack"));
+        }
+        throwIfJvmFailure(thrown);
+        if (thrown instanceof Exception) return (Exception) thrown;
+        return new IllegalStateException(String.valueOf(thrown), thrown);
+    }
+
+    /** Throws the JVM's own failures on, a stack overflow aside, which evaluations answer for. */
+    static void throwIfJvmFailure(Throwable thrown) {
+        if (thrown instanceof VirtualMachineError && !(thrown instanceof StackOverflowError)) throw (VirtualMachineError) thrown;
+    }
+
+    /** {@link #failureOf} as an unchecked exception, which a package's later conditions throw again. */
+    static RuntimeException uncheckedFailureOf(Throwable thrown) {
+        Exception failure = failureOf(thrown);
+        return failure instanceof RuntimeException ? (RuntimeException) failure : new IllegalStateException(failure.getMessage(), failure);
+    }
+
+    /** How an evaluation was reached, from the options its call began with. */
+    static String sourceOf(EvaluateOptions opts) {
+        if (opts.getDependencyOf() != null) return ObserveEvaluationOptions.SOURCE_DEPENDENCY;
+        return opts.isBulk() ? ObserveEvaluationOptions.SOURCE_BULK : ObserveEvaluationOptions.SOURCE_APPLICATION;
     }
 
     /**
@@ -235,11 +310,13 @@ final class Evaluate {
                 .bucketValue(bucketValue)
                 .enabled(false);
 
-            Map<String, Object> details = new HashMap<>();
-            details.put("featureKey", featureKey);
-            details.put("bucketKey", bucketKey);
-            details.put("bucketValue", bucketValue);
-            diagnostics.debug("nothing matched", details);
+            if (diagnostics.receives(FeaturevisorLogLevel.DEBUG)) {
+                Map<String, Object> details = new HashMap<>();
+                details.put("featureKey", featureKey);
+                details.put("bucketKey", bucketKey);
+                details.put("bucketValue", bucketValue);
+                diagnostics.debug("nothing matched", details);
+            }
         return evaluation;
     }
 
@@ -645,6 +722,14 @@ final class Evaluate {
         return result;
     }
 
+    /**
+     * A composition that cannot be read fails whoever reads the variable, as a dependency failure
+     * does, reported once by the call that started the session, as in JavaScript.
+     */
+    private static EvaluationSession.RequirementFailure invalidComposition(String message) {
+        return new EvaluationSession.RequirementFailure(new IllegalArgumentException(message));
+    }
+
     private static Object compose(Object expression, EvaluateOptions options) {
         EvaluateOptions clean = options.copy().featureKey(null).variableKey(null)
             .defaultVariableValue(null, false).defaultVariationValue(null);
@@ -652,16 +737,16 @@ final class Evaluate {
             return readDependency(clean.type(Evaluation.TYPE_VARIABLE).variableKey((String) expression).globalVariable(true), "composition");
         }
         if (!(expression instanceof List) || ((List<?>) expression).isEmpty()) {
-            throw new IllegalArgumentException("Invalid composition");
+            throw invalidComposition("Invalid composition");
         }
         Map<String, Object> result = new java.util.LinkedHashMap<>();
         for (Object member : (List<?>) expression) {
-            if (!(member instanceof Map)) throw new IllegalArgumentException("Invalid composition reference");
+            if (!(member instanceof Map)) throw invalidComposition("Invalid composition reference");
             Map<?, ?> entry = (Map<?, ?>) member;
             Object key = entry.get("key");
             if (!(key instanceof String) || ((String) key).isEmpty()
                     || List.of("__proto__", "constructor", "prototype").contains(key)) {
-                throw new IllegalArgumentException("Invalid composition property");
+                throw invalidComposition("Invalid composition property");
             }
             EvaluateOptions source = clean.copy();
             if (entry.get("variable") instanceof String) {
@@ -671,7 +756,7 @@ final class Evaluate {
             } else if (entry.get("feature") instanceof String) {
                 source.featureKey((String) entry.get("feature")).globalVariable(false)
                     .type(Boolean.TRUE.equals(entry.get("variation")) ? Evaluation.TYPE_VARIATION : Evaluation.TYPE_FLAG);
-            } else throw new IllegalArgumentException("Invalid composition reference");
+            } else throw invalidComposition("Invalid composition reference");
             result.put((String) key, readDependency(source, "composition"));
         }
         return result;

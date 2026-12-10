@@ -150,7 +150,7 @@ class UnsupportedConditionsTest {
             // The same in a package evaluation, where a source no reader knows fails closed under not.
             Object unknownSource = Map.of("not", List.of(Map.of("input", "country", "operator", "equals",
                 "valueFrom", Map.of("session", "country"))));
-            boolean matched = api.get().evaluate(new PackageEvaluationRequest("schema", "signUp"),
+            boolean matched = api.get().read(new PackageEvaluationRequest("schema", "signUp"),
                 scope -> scope.matchConditions(unknownSource, Map.of("input", path -> "nl")));
             assertFalse(matched);
             assertEquals(List.of(Supported.CODE, Supported.CODE), codes(diagnostics));
@@ -283,7 +283,7 @@ class UnsupportedConditionsTest {
                 "{\"input\":\"email\",\"operator\":\"equals\",\"valueFrom\":{\"session\":\"email\"}}",
                 "[{\"input\":\"email\",\"operator\":\"equalsIgnoringCase\",\"value\":\"b\"}]");
             for (String text : texts) {
-                boolean matched = api.get().evaluate(new PackageEvaluationRequest("schema", "signUp"),
+                boolean matched = api.get().read(new PackageEvaluationRequest("schema", "signUp"),
                     scope -> scope.matchConditions(text, readers));
                 assertFalse(matched, text);
             }
@@ -306,7 +306,7 @@ class UnsupportedConditionsTest {
             Map<String, Object> leaf = new LinkedHashMap<>(Map.of("attribute", "country", "operator", "equals", "value", "nl"));
             Map<String, Object> read = new LinkedHashMap<>(Map.of("input", "country", "operator", "equals", "value", "be"));
             List<Object> conditions = List.of(Map.of("or", List.of(leaf, read)));
-            java.util.function.Supplier<Boolean> match = () -> api.get().evaluate(
+            java.util.function.Supplier<Boolean> match = () -> api.get().read(
                 new PackageEvaluationRequest("schema", "signUp").context(Map.of("country", "nl")),
                 scope -> scope.matchConditions(conditions, readers));
             assertTrue(match.get());
@@ -339,7 +339,7 @@ class UnsupportedConditionsTest {
             String unknown = "{\"input\":\"email\",\"operator\":\"equals\",\"valueFrom\":{\"session\":\"email\"}}";
             Map<String, ConditionReader> readers = Map.of("input", path -> "a");
             for (String key : List.of("signUp", "signUp", "checkout")) {
-                boolean matched = api.get().evaluate(new PackageEvaluationRequest("schema", key),
+                boolean matched = api.get().read(new PackageEvaluationRequest("schema", key),
                     scope -> scope.matchConditions(unknown, readers));
                 assertFalse(matched, key);
             }
