@@ -597,6 +597,7 @@ For `user-4`, `evaluateFlag` returns an `Evaluation` with these getters answerin
 | Getter             | Value               |
 | ------------------ | ------------------- |
 | `getType()`        | `"flag"`            |
+| `getKey()`         | `"checkout"`        |
 | `getFeatureKey()`  | `"checkout"`        |
 | `getReason()`      | `"rule"`            |
 | `getBucketKey()`   | `"user-4.checkout"` |
@@ -604,9 +605,9 @@ For `user-4`, `evaluateFlag` returns an `Evaluation` with these getters answerin
 | `getRuleKey()`     | `"netherlands"`     |
 | `getEnabled()`     | `true`              |
 
-Every evaluation has a type and a reason. The others are `null` unless they apply:
+Every evaluation has a type, a key and a reason. `getKey()` names the datafile entry it read: the feature's key, or the one a module's `beforeEvaluation` redirected to, a global variable's own key, or a package entry's key. The others are `null` unless they apply:
 
-- `getFeatureKey()`, `null` for global variables
+- `getFeatureKey()`, `null` for global variables and package evaluations
 - `getBucketKey()` and `getBucketValue()`, from 0 to 100,000, and the `getRuleKey()` that matched
 - `getEnabled()`, `getVariation()` and `getVariationValue()`
 - `getVariableKey()`, `getVariableValue()`, `getVariableSchema()` and `getVariable()`, the global variable's definition
@@ -614,6 +615,7 @@ Every evaluation has a type and a reason. The others are `null` unless they appl
 - `getVariableOverridePaths()`, every override path matched in order, for [accumulating overrides](https://featurevisor.com/docs/mutations/#accumulate-overrides). The singular getters describe the last match
 - `getConditions()` when a [root gate](https://featurevisor.com/docs/conditions/) stopped the evaluation
 - `getError()` when evaluation failed
+- `getDetails()`, a package's answer, such as a [schema](#schemas) validation's
 
 ### Evaluation reasons
 
@@ -639,6 +641,8 @@ Every evaluation has a type and a reason. The others are `null` unless they appl
 | `allocated`                   | Bucketing allocated the result                                                   |
 | `error`                       | Evaluation failed. See `getError()`                                              |
 
+A package's evaluation has its own type and reasons, such as a schema validation's type `schema` and reasons `valid`, `invalid` and `schema_not_found`, and `error` as every type has it.
+
 ## Modules
 
 A module hooks into evaluation. It can change the context before an evaluation, change the result after it, or decide how users are bucketed. Every part is optional:
@@ -662,8 +666,12 @@ FeaturevisorModule auditModule = new FeaturevisorModule("audit")
         return options.copy().context(context);
     })
     .afterEvaluation((evaluation, options) -> {
-        // log evaluation.getError() when the reason is error
+        // check evaluation.getType() before changing it
         return evaluation;
+    })
+    .observeEvaluation((evaluation, options) -> {
+        // options.getSource() is application, dependency or bulk
+        // log evaluation.getError() when the reason is error
     })
     .bucketKey(options -> options.getBucketKey())
     // between 0 and 100,000
@@ -673,11 +681,13 @@ FeaturevisorModule auditModule = new FeaturevisorModule("audit")
     });
 ```
 
-`beforeEvaluation` and `afterEvaluation` run for flags, variations and both kinds of variable, every module in registration order, and must return the options and the evaluation, changed or not. A variable evaluation without a feature key is a global one.
+`beforeEvaluation` and `afterEvaluation` run for flags, variations and both kinds of variable, every module in registration order, and must return the options and the evaluation, changed or not. A variable evaluation without a feature key is a global one. `afterEvaluation` runs only for an evaluation that completes, so one that failed skips it.
 
-`beforeEvaluation` also runs when a [schema](#schemas) validates, with `getType()` `schema` and the schema's key in `getKey()` instead of a feature key, so context it adds reaches the schema's conditions too. `afterEvaluation` does not run then, since a validation's result is not an evaluation. Check the type before reading the keys.
+They run for a package's evaluations too, such as a [schema](#schemas) validation, with `getType()` `schema` and the schema's key in `getKey()` instead of a feature key, so context `beforeEvaluation` adds reaches the schema's conditions too. A module that changes every evaluation in `afterEvaluation` changes the validation's answer too, so check the type before changing one.
 
-The before evaluation and after evaluation phases each use the module membership at the start of that phase, and the bucket key and bucket value phases each use their own. Adding or removing a module during a phase does not change the iteration already in progress.
+`observeEvaluation` sees every evaluation the caller gets, errors included, once each, after `afterEvaluation`. Read the evaluation, never change it: what the observer does cannot change the answer, and an exception it throws is reported once per module and datafile revision as `module_observer_error`, while the modules after it still observe. `options.getSource()` is `application` for a getter, a child's or a package's method, `dependency` for an evaluation another one asked for, observed before the one that asked, and `bulk` for the reads `getFeatureEvaluations` and `getVariableEvaluations` make. A read a module or an observer makes meanwhile, or another thread does, is `application`. `options.getContext()` is the context after every `beforeEvaluation`. A dependency that failed is not observed, since its failure reaches the evaluation that asked for it. An observer can be set after its module is added.
+
+The before evaluation, after evaluation and observe phases each use the module membership at the start of that phase, and the bucket key and bucket value phases each use their own. Adding or removing a module during a phase does not change the iteration already in progress.
 
 If `setup` throws, the module is not registered. The SDK removes the diagnostic subscriptions it made, reports `module_setup_error`, and calls its `close` if it has one.
 
@@ -708,7 +718,8 @@ A package, such as [schemas](#schemas), reads the datafile through the API `setu
 
 - `getEntry(section, key)` returns an entry of a section, a top level key besides Featurevisor's own whose value is an object, such as `schemas`. Treat it as read only. `getEntryKeys(section)` lists a section's keys.
 - `matchConditions(conditions, context, options)` answers the package's own conditions with the instance's engine, segments and feature leaves included. `MatchConditionsOptions` readers answer leaves only the package knows, such as `input`. [`valueFrom`](https://featurevisor.com/docs/conditions/#compare-with-another-value) reads either side from them, `{ "input": "email" }`, or from the context and variables as any comparison does, so an attribute compares with a field, and a field with a global variable. A condition that cannot be answered does not match and reports `condition_match_error` or `evaluation_error`, and one the SDK does not know reports `condition_unsupported`.
-- `evaluate(new PackageEvaluationRequest(type, key).context(context), scope -> ...)` evaluates the package's own entry as a getter evaluates a flag. Every module's `beforeEvaluation` runs first, with `getType()` and `getKey()` naming the entry, and the conditions the callback answers with `scope.matchConditions(conditions, readers)` read the context the modules leave, in one dependency session.
+- `evaluate(new PackageEvaluationRequest(type, key).context(context), scope -> ...)` answers for the package's own entry as a getter evaluates a flag. Every module's `beforeEvaluation` runs first, with `getType()` and `getKey()` naming the entry, and the conditions the callback answers with `scope.matchConditions(conditions, readers)` read the context the modules leave, in one dependency session. The callback answers `new PackageAnswer(reason, details)`, and the `Evaluation` built from it, with the request's type and key, goes through `afterEvaluation` and is observed. Build the package's result from the evaluation that comes back. An exception in `beforeEvaluation`, in the callback or in `afterEvaluation`, or a condition that cannot be answered, answers `error` with one `evaluation_error`, and `afterEvaluation` never sees it. Once a condition has failed, every later `matchConditions` throws the same failure, so a callback that catches cannot answer in part. To fail, throw: a callback that answers `error`, or no reason, fails as if it had thrown.
+- `read(request, scope -> ...)` reads the entry the same way without answering for it, such as for a field's description, and returns the callback's result as it is. No `afterEvaluation` runs, nothing is observed, and a condition that cannot be answered fails only itself. It was named `evaluate` before.
 
 Feature and variable leaves reach modules as dependencies, naming the package's entry as their requester. A module with no evaluation callbacks, such as a package's, costs evaluations nothing.
 
@@ -760,7 +771,7 @@ if (!result.isValid()) {
 - `s.isValid(key, value)` returns a boolean.
 - `s.parse(key, value)` returns the value, or throws a `SchemaValidationException`, for a server or a script that wants a value or a stop.
 - All three take a context as a third argument, merged over the instance's, for the [conditions](https://featurevisor.com/docs/schemas/#read-the-context) a schema's rules read.
-- A validation runs as the schema's own evaluation, so a [module](#modules)'s `beforeEvaluation` sees it, with type `schema` and the schema's key, and context the module adds reaches every condition, as it does for flags.
+- A validation runs as the schema's own evaluation, so a [module](#modules)'s `beforeEvaluation` sees it, with type `schema` and the schema's key, and context the module adds reaches every condition, as it does for flags. `afterEvaluation` and `observeEvaluation` see it too, with reason `valid`, `invalid` or `schema_not_found`, and `getDetails()` a map with `valid`, the schema's `hash` and each issue's `path`, `code` and `mutation`, never a value or a message. The result follows what comes back: `valid` passes the value, and `error`, or `invalid` with no issues, fails it closed with one `refineError`. A mutation whose condition cannot be answered, such as one reading a dependency cycle, fails the value closed too. Checks in code run after the evaluation.
 - `s.getKeys()` lists the schemas the datafile has, and `s.has(key)` says whether it has one.
 
 A value can be maps, lists, strings, numbers, booleans and `null`, a Jackson `JsonNode`, or any object Jackson can convert, such as a request class with getters.
@@ -1190,6 +1201,15 @@ The SDK, schemas, provider and parent POM share version `5.2.0`. Before tagging,
 2. Tag the release with a `v` prefix, such as `vX.Y.Z`, and push the tag.
 3. GitHub Actions verifies and publishes the parent POM, Java SDK, schemas and OpenFeature provider to [GitHub Packages](https://github.com/orgs/featurevisor/packages?repo_name=featurevisor-java).
 4. Create the corresponding [GitHub release](https://github.com/featurevisor/featurevisor-java/releases).
+
+### Release notes for the next release
+
+- Every evaluation runs four phases once each: `beforeEvaluation`, the evaluation, `afterEvaluation` and the new `observeEvaluation` on `FeaturevisorModule`, which sees what the caller gets with where it came from, `application`, `dependency` or `bulk`, in `ObserveEvaluationOptions`, which an application can build to test its observer. An exception in it reports `module_observer_error` once per module and datafile revision.
+- `Evaluation` gained `getKey()`, the entry it read, and `getDetails()`, a package's answer, with their setters. A package's evaluation writes its own type as JSON, such as `schema`.
+- The module API's `evaluate` was renamed `read`, unchanged, and a new `evaluate` answers for a package's entry with a `PackageAnswer`, through `afterEvaluation` and `observeEvaluation`, returning an `Evaluation`. A package compiled for the old `evaluate` no longer links, as `featurevisor-schemas` 5.2 would not with this release, which is why the artifacts release together with one version. `afterEvaluation` now sees package evaluations, so a module that changes every evaluation without checking its type changes those too.
+- A schema validation answers through the new `evaluate`, so modules observe it, and its result follows what `afterEvaluation` returns. A mutation whose condition fails, such as one reading a dependency cycle, fails the value closed with one `refineError`, where before it failed only itself. Checks in code run after the evaluation.
+- Whatever a module throws in a getter's phases fails that evaluation with reason `error`, an `Error` such as an `AssertionError` included, wrapped in an exception. The JVM's own failures, such as `OutOfMemoryError`, are thrown on. Before, only exceptions and a stack overflow failed the evaluation.
+- A dependency read twice in one evaluation is evaluated once when the context holds a `java.time` value, such as an `Instant`, as it was for `java.util.Date`. Before, such a context evaluated it, and ran its modules, each time.
 
 ### Release notes for 5.2.0
 
