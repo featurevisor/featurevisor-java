@@ -1059,7 +1059,7 @@ public class Featurevisor {
             Evaluation evaluation = evaluateFlag(featureKey, context, options);
             return Boolean.TRUE.equals(evaluation.getEnabled());
         } catch (Exception e) {
-            this.diagnostics.error("isEnabled", Map.of("featureKey", featureKey, "error", e.getMessage()));
+            this.diagnostics.error("isEnabled", Map.of("featureKey", featureKey, "error", String.valueOf(e.getMessage())));
             return false;
         }
     }
