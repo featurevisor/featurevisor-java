@@ -376,6 +376,30 @@ class EvaluationContractTest {
     }
 
     @Test
+    void observesADependencyReadTwiceOnceWhenTheContextHoldsNumbersJsonCannotWrite() {
+        List<String> seen = new ArrayList<>();
+        Setup setup = setup(observer(seen));
+        List<Object> numbers = List.of(Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY, -0.0,
+            Float.NaN, Float.NEGATIVE_INFINITY, -0.0f);
+
+        for (Object number : numbers) {
+            seen.clear();
+            Map<String, Object> context = Map.of("score", number, "nested", Map.of("score", number));
+            assertTrue(setup.f.isEnabled("twice", context));
+            Evaluation evaluation = setup.api.evaluate(new PackageEvaluationRequest("test", "first").context(context), scope ->
+                new PackageAnswer("answered", Map.of("matched", scope.matchConditions(List.of(Map.of("feature", "paid")))
+                    && scope.matchConditions(List.of(Map.of("feature", "paid"))))));
+            assertEquals(Map.of("matched", true), evaluation.getDetails());
+
+            assertEquals(List.of(
+                "flag paid rule dependency",
+                "flag twice rule application",
+                "flag paid rule dependency",
+                "test first answered application"), seen, number + " " + number.getClass().getSimpleName());
+        }
+    }
+
+    @Test
     void observesAFailedGetterWithTheContextAfterBeforeEvaluationAndTheKeyAModuleRedirectedTo() {
         List<String> seen = new ArrayList<>();
         Featurevisor f = setup(new FeaturevisorModule("redirect")
@@ -398,6 +422,40 @@ class EvaluationContractTest {
         assertFalse(f.isEnabled("toPaid"));
 
         assertEquals(List.of("loop error eu", "paid error eu"), seen);
+    }
+
+    @Test
+    void appliesBeforeEvaluationWholeOrNotAtAllSoAThrowLeavesNoneOfThePhasesChanges() {
+        List<String> seen = new ArrayList<>();
+        List<FeaturevisorDiagnostic> errors = Collections.synchronizedList(new ArrayList<>());
+        Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
+            .datafileString(datafile("1"))
+            .logLevel(FeaturevisorLogLevel.ERROR)
+            .context(Map.of("userId", "user-1"))
+            .onDiagnostic(errors::add));
+        AtomicReference<FeaturevisorModuleApi> api = new AtomicReference<>();
+        f.addModule(new FeaturevisorModule("redirect").beforeEvaluation(options -> {
+            Map<String, Object> context = new HashMap<>(options.getContext());
+            context.put("region", "eu");
+            EvaluateOptions next = options.copy().context(context);
+            return "paid".equals(options.getFeatureKey()) ? next.featureKey("checkout") : next;
+        }));
+        f.addModule(new FeaturevisorModule("broken").beforeEvaluation(options -> {
+            if ("checkout".equals(options.getFeatureKey()) || "first".equals(options.getKey())) throw new IllegalStateException("broken");
+            return options;
+        }));
+        f.addModule(new FeaturevisorModule("audit")
+            .setup(api::set)
+            .observeEvaluation((evaluation, options) ->
+                seen.add(evaluation.getKey() + " " + evaluation.getReason() + " " + options.getContext().get("region"))));
+
+        Evaluation evaluation = f.evaluateFlag("paid");
+        Evaluation answered = api.get().evaluate(new PackageEvaluationRequest("test", "first"), scope -> new PackageAnswer("answered"));
+
+        assertEquals("paid", evaluation.getFeatureKey());
+        assertEquals("paid", errors.get(0).getDetails().get("featureKey"));
+        assertEquals(Evaluation.REASON_ERROR, answered.getReason());
+        assertEquals(List.of("paid error null", "first error null"), seen);
     }
 
     @Test

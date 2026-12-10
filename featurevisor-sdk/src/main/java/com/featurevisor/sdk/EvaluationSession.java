@@ -225,10 +225,10 @@ final class EvaluationSession {
 
     private static boolean immutableNumber(Object value) {
         Class<?> type = value.getClass();
-        if (type == Double.class) return Double.isFinite((Double) value);
-        if (type == Float.class) return Float.isFinite((Float) value);
-        return type == Byte.class || type == Short.class || type == Integer.class || type == Long.class
-            || type == BigInteger.class || type == BigDecimal.class;
+        // Every double and float, NaN, the infinities and -0 included, whose text tells each
+        // apart, so a context holding one keeps its memo.
+        return type == Double.class || type == Float.class || type == Byte.class || type == Short.class
+            || type == Integer.class || type == Long.class || type == BigInteger.class || type == BigDecimal.class;
     }
 
     private static boolean encode(StringBuilder out, Object value, Traversal traversal, int depth) {
