@@ -247,6 +247,7 @@ class ObservationsConformanceTest {
     private static final Map<String, Set<String>> MODULE_PARTS = Map.of(
         "beforeEvaluation", Set.of("context", "throwFor", "featureKey"),
         "afterEvaluation", Set.of("type", "set"),
+        "bucketKey", Set.of("throws"),
         "observeEvaluation", Set.of("throws"));
 
     /** Refuses a key the runner does not know. */
@@ -307,6 +308,12 @@ class ObservationsConformanceTest {
                 Evaluation changed = evaluation.copy();
                 for (int at = 0; at < sets.size(); at++) sets.get(at).accept(changed, values.get(at));
                 return changed;
+            });
+        }
+        JsonNode bucketKey = spec.get("bucketKey");
+        if (bucketKey != null && bucketKey.get("throws").asBoolean()) {
+            module.bucketKey(options -> {
+                throw new IllegalStateException("bucketKey failed");
             });
         }
         JsonNode observe = spec.get("observeEvaluation");
