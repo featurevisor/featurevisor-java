@@ -108,16 +108,16 @@ final class Evaluate {
             if (e instanceof EvaluationSession.RequirementFailure) {
                 session.recordRequirementFailure((EvaluationSession.RequirementFailure) e);
             }
-            String type = opts.getType();
-            String featureKey = opts.getFeatureKey();
-            String variableKey = opts.getVariableKey();
+            // Named as a successful evaluation would be, by the options after every
+            // beforeEvaluation that ran, so a feature a module redirected to is the one named,
+            // in the evaluation and in its diagnostic. A global variable has no feature key.
+            String type = options.getType();
+            String featureKey = options.isGlobalVariable() ? null : options.getFeatureKey();
+            String variableKey = options.getVariableKey();
             DiagnosticReporter diagnostics = opts.getDiagnostics();
 
-            // The key the evaluation read, a module's redirect included, which the options it
-            // failed with name.
-            evaluation = new Evaluation(type, featureKey, variableKey)
+            evaluation = new Evaluation(type, featureKey, null)
                 .reason(Evaluation.REASON_ERROR)
-                .key(options.isGlobalVariable() ? options.getVariableKey() : options.getFeatureKey())
                 .variableKey(variableKey)
                 .error(e);
 

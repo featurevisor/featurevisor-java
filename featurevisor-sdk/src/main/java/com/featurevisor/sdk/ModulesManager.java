@@ -216,6 +216,11 @@ final class ModulesManager {
         for (FeaturevisorModule module : phaseModules()) {
             if (module.getAfterEvaluation() != null) {
                 currentEvaluation = module.getAfterEvaluation().apply(currentEvaluation, options);
+                // An evaluation fails in any phase rather than reaching the caller as nothing.
+                if (currentEvaluation == null) {
+                    throw new IllegalStateException("afterEvaluation of "
+                        + (module.getName() != null ? module.getName() : "a module") + " returned no evaluation");
+                }
             }
         }
         return currentEvaluation;

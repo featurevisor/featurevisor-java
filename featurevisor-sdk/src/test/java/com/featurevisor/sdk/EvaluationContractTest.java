@@ -353,7 +353,9 @@ class EvaluationContractTest {
     void observesADependencyReadTwiceOnceWhenTheContextHoldsDates() {
         List<String> seen = new ArrayList<>();
         Setup setup = setup(observer(seen));
-        List<Object> dates = List.of(new java.util.Date(0), java.time.Instant.EPOCH,
+        java.sql.Timestamp timestamp = new java.sql.Timestamp(0);
+        timestamp.setNanos(123456789);
+        List<Object> dates = List.of(new java.util.Date(0), timestamp, new java.sql.Date(0), java.time.Instant.EPOCH,
             java.time.OffsetDateTime.parse("2026-12-09T10:00:00+01:00"), java.time.ZonedDateTime.parse("2026-12-09T10:00:00+01:00[Europe/Amsterdam]"));
 
         for (Object date : dates) {
@@ -396,7 +398,24 @@ class EvaluationContractTest {
         assertFalse(f.isEnabled("toPaid"));
 
         assertEquals(List.of("loop error eu", "paid error eu"), seen);
-        assertEquals("toLoop", f.evaluateFlag("toLoop").getFeatureKey());
+    }
+
+    @Test
+    void namesAFailedEvaluationAsASuccessfulOneWouldBeInItsDiagnosticToo() {
+        List<FeaturevisorDiagnostic> errors = Collections.synchronizedList(new ArrayList<>());
+        Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
+            .datafileString(datafile("1"))
+            .logLevel(FeaturevisorLogLevel.ERROR)
+            .onDiagnostic(errors::add));
+        f.addModule(new FeaturevisorModule("redirect").beforeEvaluation(options ->
+            "paid".equals(options.getFeatureKey()) ? options.copy().featureKey("loop") : options));
+
+        Evaluation evaluation = f.evaluateFlag("paid");
+
+        assertEquals(Evaluation.REASON_ERROR, evaluation.getReason());
+        assertEquals("loop", evaluation.getKey());
+        assertEquals("loop", evaluation.getFeatureKey());
+        assertEquals("loop", errors.get(0).getDetails().get("featureKey"));
     }
 
     @Test
@@ -452,6 +471,86 @@ class EvaluationContractTest {
         assertTrue(f.setDatafile(datafile("2"), true));
         assertTrue(f.isEnabled("paid"));
         assertEquals(2, setup.count("module_observer_error"));
+    }
+
+    /** A module kept in a static field, as Java code often keeps one, shared by instances nobody closes. */
+    static final FeaturevisorModule SHARED = new FeaturevisorModule("shared").afterEvaluation((evaluation, options) -> evaluation);
+
+    @Test
+    void anUnclosedInstanceIsCollectedWhenItsModuleOutlivesIt() throws Exception {
+        java.lang.ref.WeakReference<Featurevisor> weak = unclosed();
+        for (int attempt = 0; attempt < 40 && weak.get() != null; attempt++) {
+            System.gc();
+            Thread.sleep(25);
+        }
+        assertNull(weak.get(), "the shared module keeps the instance, and its datafile, alive");
+        // The module still works for an instance made later.
+        Featurevisor f = setup(SHARED).f;
+        assertTrue(f.isEnabled("paid"));
+    }
+
+    private static java.lang.ref.WeakReference<Featurevisor> unclosed() {
+        Featurevisor f = setup(SHARED).f;
+        f.isEnabled("paid");
+        return new java.lang.ref.WeakReference<>(f);
+    }
+
+    @Test
+    void aModuleSharedByTwoInstancesThatSetsItsObserverLaterObservesBoth() {
+        List<String> seen = new ArrayList<>();
+        FeaturevisorModule shared = new FeaturevisorModule("shared");
+        Featurevisor first = setup(shared).f;
+        Featurevisor second = setup(shared).f;
+        first.isEnabled("paid");
+        shared.setObserveEvaluation((evaluation, options) -> seen.add(evaluation.getKey()));
+        first.isEnabled("paid");
+        second.isEnabled("checkout");
+        first.close();
+        second.isEnabled("plain");
+
+        assertEquals(List.of("paid", "paid", "checkout", "plain"), seen);
+    }
+
+    @Test
+    void observesSafelyWhileAnotherThreadSetsAndUnsetsTheObserver() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger observed = new java.util.concurrent.atomic.AtomicInteger();
+        FeaturevisorModule toggled = new FeaturevisorModule("toggled");
+        Setup setup = setup(toggled);
+        java.util.function.BiConsumer<Evaluation, ObserveEvaluationOptions> hook = (evaluation, options) -> observed.incrementAndGet();
+        ExecutorService pool = Executors.newFixedThreadPool(4);
+        AtomicBoolean done = new AtomicBoolean();
+        List<Future<?>> readers = new ArrayList<>();
+        try {
+            for (int index = 0; index < 3; index++) {
+                readers.add(pool.submit(() -> {
+                    while (!done.get()) assertTrue(setup.f.isEnabled("paid"));
+                    return null;
+                }));
+            }
+            for (int round = 0; round < 2000; round++) toggled.setObserveEvaluation(round % 2 == 0 ? hook : null);
+            toggled.setObserveEvaluation(hook);
+            int before = observed.get();
+            setup.f.isEnabled("paid");
+            assertTrue(observed.get() > before);
+            done.set(true);
+            for (Future<?> reader : readers) reader.get(30, TimeUnit.SECONDS);
+        } finally {
+            done.set(true);
+            pool.shutdownNow();
+        }
+        assertEquals(0, setup.count("module_observer_error"));
+        assertEquals(0, setup.count("evaluation_error"));
+    }
+
+    @Test
+    void handsAnObserverTheCallersOwnEvaluationWithNoCopy() {
+        List<Evaluation> seen = new ArrayList<>();
+        Featurevisor f = setup(new FeaturevisorModule("audit").observeEvaluation((evaluation, options) -> seen.add(evaluation))).f;
+
+        Evaluation evaluation = f.evaluateFlag("paid");
+
+        // So an observer reads it and never changes it, as the docs say.
+        assertSame(evaluation, seen.get(0));
     }
 
     @Test
@@ -744,6 +843,45 @@ class EvaluationContractTest {
 
         assertEquals(List.of(false, true), result);
         assertEquals(1, setup.count("evaluation_error"));
+    }
+
+    @Test
+    void evaluateAnswersWhenAModuleReturnsOptionsOfItsOwnAndFailsWhereTheyCannotAnswer() {
+        List<String> seen = new ArrayList<>();
+        // A module outside the SDK's package can only build options without the instance's internals.
+        Setup setup = setup(new FeaturevisorModule("fresh").beforeEvaluation(options -> {
+            EvaluateOptions fresh = new EvaluateOptions(options.getType(), options.getFeatureKey(), options.getVariableKey());
+            fresh.setContext(options.getContext());
+            return fresh;
+        }), observer(seen));
+
+        // A getter needs the datafile its options lack, so it fails.
+        assertEquals(Evaluation.REASON_ERROR, setup.f.evaluateFlag("paid").getReason());
+        // The package's phases take the instance's modules, so a callback that reads nothing answers.
+        Evaluation answered = setup.api.evaluate(new PackageEvaluationRequest("test", "first"), scope -> new PackageAnswer("answered"));
+        assertEquals("answered", answered.getReason());
+        // And one whose conditions need the datafile fails, rather than throwing.
+        Evaluation failed = setup.api.evaluate(new PackageEvaluationRequest("test", "first"),
+            scope -> new PackageAnswer(scope.matchConditions(List.of(Map.of("feature", "paid"))) ? "matched" : "unmatched"));
+        assertEquals(Evaluation.REASON_ERROR, failed.getReason());
+        assertEquals(List.of("flag paid error application", "test first answered application", "test first error application"), seen);
+    }
+
+    @Test
+    void anAfterEvaluationThatReturnsNullFailsTheEvaluationAGettersAndAPackagesAlike() {
+        List<String> seen = new ArrayList<>();
+        Setup setup = setup(new FeaturevisorModule("forgetful").afterEvaluation((evaluation, options) -> null), observer(seen));
+
+        Evaluation flag = setup.f.evaluateFlag("paid");
+        assertEquals(Evaluation.REASON_ERROR, flag.getReason());
+        assertEquals("afterEvaluation of forgetful returned no evaluation", flag.getError().getMessage());
+        assertNull(setup.f.getVariable("theme"));
+        Evaluation evaluation = setup.api.evaluate(new PackageEvaluationRequest("test", "first"), scope -> new PackageAnswer("answered"));
+
+        assertEquals(Evaluation.REASON_ERROR, evaluation.getReason());
+        assertEquals("afterEvaluation of forgetful returned no evaluation", evaluation.getError().getMessage());
+        assertEquals(3, setup.count("evaluation_error"));
+        assertEquals(List.of("flag paid error application", "variable theme error application", "test first error application"), seen);
     }
 
     @Test

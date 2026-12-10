@@ -375,6 +375,8 @@ public class Featurevisor {
         String key = request.getKey();
         EvaluateOptions options = getEvaluationDependencies(request.getContext(), null).type(type).key(key);
         EvaluationSession session = options.getSession();
+        // The instance's own, as a getter's are, whatever options a module's beforeEvaluation returns.
+        ModulesManager modules = options.getModulesManager();
         // One session for every condition the package answers in this evaluation.
         boolean ownsRoot = session.beginRoot(DependencyOf.ofEntry(type, key));
         session.retainCallbackOptions(options);
@@ -398,7 +400,7 @@ public class Featurevisor {
                 if (scope.failure != null) throw scope.failure;
                 PackageAnswer answered = answerOf(answer, type, key);
                 evaluation = new Evaluation().type(type).key(key).reason(answered.getReason()).details(answered.getDetails());
-                evaluation = evaluated.getModulesManager().executeAfterModules(evaluation, evaluated);
+                evaluation = modules.executeAfterModules(evaluation, evaluated);
             } catch (Throwable thrown) {
                 Exception cause = scope.failure != null ? scope.failure : Evaluate.failureOf(thrown);
                 evaluation = new Evaluation().type(type).key(key).reason(Evaluation.REASON_ERROR).error(cause);
@@ -407,7 +409,6 @@ public class Featurevisor {
         } finally {
             if (ownsRoot) session.endRoot();
         }
-        ModulesManager modules = scope.options.getModulesManager();
         if (modules.observes()) {
             modules.observe(evaluation, scope.options.getContext(), ObserveEvaluationOptions.SOURCE_APPLICATION);
         }

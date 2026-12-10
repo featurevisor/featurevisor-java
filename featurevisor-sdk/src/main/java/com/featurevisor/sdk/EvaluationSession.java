@@ -245,8 +245,11 @@ final class EvaluationSession {
             out.append('d').append(value.getClass().getName()).append(':').append(value.toString());
             return true;
         }
-        if (value.getClass() == Date.class) {
-            out.append('D').append(((Date) value).getTime());
+        if (value instanceof Date) {
+            // Any Date, by its class and what it holds, a Timestamp's nanoseconds included.
+            out.append('D').append(value.getClass().getName()).append(':').append(((Date) value).getTime());
+            Integer nanos = nanosOf((Date) value);
+            if (nanos != null) out.append('.').append(nanos);
             return true;
         }
         if (immutableValue(value)) {
@@ -305,6 +308,20 @@ final class EvaluationSession {
     }
 
     /**
+     * A Date's nanoseconds where its instant has them, as a {@code java.sql.Timestamp}'s does,
+     * read through {@link Date#toInstant()} so the SDK needs no {@code java.sql}. Null for one
+     * that has no instant, as a {@code java.sql.Date} has none.
+     */
+    private static Integer nanosOf(Date value) {
+        if (value.getClass() == Date.class) return null;
+        try {
+            return value.toInstant().getNano();
+        } catch (UnsupportedOperationException noInstant) {
+            return null;
+        }
+    }
+
+    /**
      * Values a context can hold that never change once made, the {@code java.time} types and
      * UUIDs, which the memo keys by what they hold, so a context with a date, such as an
      * {@code Instant}, keeps dependencies memoised.
@@ -318,7 +335,8 @@ final class EvaluationSession {
         if (!traversal.visit(depth)) return UNSUPPORTED;
         if (value == null || value instanceof String || value instanceof Boolean || immutableValue(value)) return value;
         if (value instanceof Number) return immutableNumber(value) ? value : UNSUPPORTED;
-        if (value.getClass() == Date.class) return new Date(((Date) value).getTime());
+        // A copy of its own class with what it holds, a Timestamp's nanoseconds included.
+        if (value instanceof Date) return ((Date) value).clone();
         if (!(value instanceof List) && !(value instanceof Map)) return UNSUPPORTED;
         if (!traversal.enter(value)) return UNSUPPORTED;
         try {

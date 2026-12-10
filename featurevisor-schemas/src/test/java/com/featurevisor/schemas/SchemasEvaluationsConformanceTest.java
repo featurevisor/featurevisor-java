@@ -187,6 +187,10 @@ class SchemasEvaluationsConformanceTest {
             if (!part.equals("afterEvaluation")) throw new IllegalArgumentException("Unknown module part " + part);
         }
         JsonNode after = spec.get("afterEvaluation");
+        for (Iterator<String> parts = after.fieldNames(); parts.hasNext();) {
+            String part = parts.next();
+            if (!part.equals("type") && !part.equals("set")) throw new IllegalArgumentException("Unknown afterEvaluation part " + part);
+        }
         String type = after.get("type").asText();
         Map<String, String> set = new LinkedHashMap<>();
         for (Iterator<Map.Entry<String, JsonNode>> fields = after.get("set").fields(); fields.hasNext();) {

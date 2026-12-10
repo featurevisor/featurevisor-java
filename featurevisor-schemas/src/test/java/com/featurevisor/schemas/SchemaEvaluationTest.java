@@ -175,6 +175,21 @@ class SchemaEvaluationTest {
     }
 
     @Test
+    void anAfterEvaluationThatAnswersNullFailsTheValueClosedRatherThanThrowing() throws Exception {
+        List<String> diagnostics = new ArrayList<>();
+        List<String> seen = new ArrayList<>();
+        Schemas s = Schemas.create(instance(false, diagnostics,
+            new FeaturevisorModule("broken").afterEvaluation((evaluation, options) -> "schema".equals(evaluation.getType()) ? null : evaluation),
+            new FeaturevisorModule("audit").observeEvaluation((evaluation, options) -> seen.add(evaluation.getReason()))));
+
+        ValidationResult result = s.get("signUp").validate(Map.of("email", "ada@example.com"));
+
+        assertEquals(List.of("refineError"), result.getIssues().stream().map(SchemaIssue::getCode).collect(java.util.stream.Collectors.toList()));
+        assertEquals(1, count(diagnostics, "evaluation_error"));
+        assertEquals(List.of("error"), seen);
+    }
+
+    @Test
     void wordsTheIssueOfAValueFailedClosedThroughTheApplicationsTranslator() throws Exception {
         Schemas s = Schemas.create(instance(true, new ArrayList<>()),
             new SchemasOptions().translator((issue, info) -> "translated " + issue.getCode()));

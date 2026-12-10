@@ -1,6 +1,8 @@
 package com.featurevisor.sdk;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.BiConsumer;
@@ -18,8 +20,13 @@ public class FeaturevisorModule {
     private BiFunction<Evaluation, EvaluateOptions, Evaluation> afterEvaluation;
     private volatile BiConsumer<Evaluation, ObserveEvaluationOptions> observeEvaluation;
     private Runnable close;
-    /** The instances' module lists this module is in, told when it starts or stops observing. Guarded by this. */
-    private List<ModulesManager> managers;
+    /**
+     * The module lists of the instances this module is added to, told when it starts or stops
+     * observing. Weak, since a module can outlive an instance nobody closed, kept in a static
+     * field say, and must not keep it and its datafile alive. Guarded by {@link #lock}.
+     */
+    private List<WeakReference<ModulesManager>> managers;
+    private final Object lock = new Object();
 
     public FeaturevisorModule(String name) {
         this.name = name;
@@ -44,16 +51,22 @@ public class FeaturevisorModule {
 
     /**
      * Sees every evaluation the caller gets, errors included, once each, after
-     * {@code afterEvaluation}. It cannot change the answer: read the evaluation, never change
+     * {@code afterEvaluation}. The evaluation is the caller's own, so read it and never change
      * it. An exception it throws is reported once per module and datafile revision as
      * {@code module_observer_error}, and the modules after it still observe. It can be set
      * after the module is added.
      */
     public void setObserveEvaluation(BiConsumer<Evaluation, ObserveEvaluationOptions> value) {
-        List<ModulesManager> told;
-        synchronized (this) {
+        List<ModulesManager> told = new ArrayList<>();
+        synchronized (lock) {
             this.observeEvaluation = value;
-            told = managers == null ? List.of() : new ArrayList<>(managers);
+            if (managers != null) {
+                for (Iterator<WeakReference<ModulesManager>> each = managers.iterator(); each.hasNext();) {
+                    ModulesManager manager = each.next().get();
+                    if (manager == null) each.remove();
+                    else told.add(manager);
+                }
+            }
         }
         for (ModulesManager manager : told) manager.refreshObservers();
     }
@@ -90,12 +103,24 @@ public class FeaturevisorModule {
     }
 
     /** Joins an instance's module list, which then keeps its observers current with this module's. */
-    synchronized void joined(ModulesManager manager) {
-        if (managers == null) managers = new ArrayList<>(1);
-        managers.add(manager);
+    void joined(ModulesManager manager) {
+        synchronized (lock) {
+            if (managers == null) managers = new ArrayList<>(1);
+            managers.removeIf(each -> each.get() == null);
+            managers.add(new WeakReference<>(manager));
+        }
     }
 
-    synchronized void left(ModulesManager manager) {
-        if (managers != null) managers.remove(manager);
+    void left(ModulesManager manager) {
+        synchronized (lock) {
+            if (managers == null) return;
+            for (Iterator<WeakReference<ModulesManager>> each = managers.iterator(); each.hasNext();) {
+                ModulesManager joined = each.next().get();
+                if (joined == null || joined == manager) {
+                    each.remove();
+                    if (joined == manager) return;
+                }
+            }
+        }
     }
 }

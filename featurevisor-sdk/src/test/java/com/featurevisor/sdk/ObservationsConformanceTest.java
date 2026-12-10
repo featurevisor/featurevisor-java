@@ -234,7 +234,10 @@ class ObservationsConformanceTest {
         }
         if (!keys.isEmpty()) {
             Map<String, Object> context = new LinkedHashMap<>();
-            for (String key : keys) context.put(key, options.getContext().get(key));
+            // A key the context lacks stays absent, never null.
+            for (String key : keys) {
+                if (options.getContext().containsKey(key)) context.put(key, options.getContext().get(key));
+            }
             record.put("context", context);
         }
         return record;
@@ -242,7 +245,7 @@ class ObservationsConformanceTest {
 
     /** What each module part of the fixture may hold, so a part or a key this runner does not know fails the case. */
     private static final Map<String, Set<String>> MODULE_PARTS = Map.of(
-        "beforeEvaluation", Set.of("context", "throwFor"),
+        "beforeEvaluation", Set.of("context", "throwFor", "featureKey"),
         "afterEvaluation", Set.of("type", "set"),
         "observeEvaluation", Set.of("throws"));
 
@@ -268,17 +271,25 @@ class ObservationsConformanceTest {
             Map<String, Object> added = before.has("context") ? JSON.convertValue(before.get("context"), Map.class) : null;
             JsonNode throwFor = before.get("throwFor");
             if (throwFor != null) knownKeys(throwFor, Set.of("type", "key"), "throwFor key");
+            // A map from a feature key to the one to evaluate instead.
+            Map<String, String> redirects = before.has("featureKey") ? JSON.convertValue(before.get("featureKey"), Map.class) : Map.of();
             module.beforeEvaluation(options -> {
+                String featureKey = options.getFeatureKey();
                 if (throwFor != null) {
-                    String key = options.getFeatureKey() != null ? options.getFeatureKey() : options.getKey();
+                    String key = featureKey != null ? featureKey : options.getKey();
                     if (throwFor.get("type").asText().equals(options.getType()) && throwFor.get("key").asText().equals(key)) {
                         throw new IllegalStateException("module failed");
                     }
                 }
-                if (added == null) return options;
-                Map<String, Object> context = new HashMap<>(options.getContext());
-                context.putAll(added);
-                return options.copy().context(context);
+                EvaluateOptions next = options;
+                if (added != null) {
+                    Map<String, Object> context = new HashMap<>(next.getContext());
+                    context.putAll(added);
+                    next = next.copy().context(context);
+                }
+                String redirect = featureKey != null ? redirects.get(featureKey) : null;
+                if (redirect != null) next = next.copy().featureKey(redirect);
+                return next;
             });
         }
         JsonNode after = spec.get("afterEvaluation");
