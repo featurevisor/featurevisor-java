@@ -1169,22 +1169,62 @@ class EvaluationContractTest {
     }
 
     @Test
-    void addsOneModuleOfANameWhenManyThreadsAddItAtOnceAndClosesTheRest() throws Exception {
-        Featurevisor f = setup().f;
+    void holdsAModulesNameWhileItsSetupRunsSoNothingAddedMeanwhileCanTakeIt() {
+        List<String> setups = new ArrayList<>();
+        List<String> diagnostics = new ArrayList<>();
+        AtomicReference<Featurevisor> instance = new AtomicReference<>();
+        Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
+            .datafileString(datafile("1"))
+            .logLevel(FeaturevisorLogLevel.ERROR)
+            .onDiagnostic(diagnostic -> {
+                diagnostics.add(diagnostic.getCode());
+                // A handler that adds a module of the name while its setup runs.
+                if ("custom".equals(diagnostic.getCode())) {
+                    instance.get().addModule(new FeaturevisorModule("only").setup(ignored -> setups.add("handler")));
+                }
+            }));
+        instance.set(f);
+        Runnable remove = f.addModule(new FeaturevisorModule("only").setup(api -> {
+            setups.add("first");
+            f.addModule(new FeaturevisorModule("only").setup(ignored -> setups.add("second")));
+            api.reportDiagnostic(new FeaturevisorDiagnostic()
+                .level(FeaturevisorLogLevel.ERROR)
+                .code("custom")
+                .message("custom"));
+        }));
+
+        assertEquals(List.of("first"), setups);
+        assertEquals(List.of("duplicate_module", "custom", "duplicate_module"), diagnostics);
+        assertTrue(remove != null);
+    }
+
+    @Test
+    void addsOneModuleOfANameWhenManyThreadsAddItAtOnceAndSetsUpOnlyThatOne() throws Exception {
+        Setup setup = setup();
+        Featurevisor f = setup.f;
         int threads = 8;
+        int rounds = 50;
         java.util.concurrent.atomic.AtomicInteger setUp = new java.util.concurrent.atomic.AtomicInteger();
         java.util.concurrent.atomic.AtomicInteger closed = new java.util.concurrent.atomic.AtomicInteger();
         java.util.concurrent.CyclicBarrier barrier = new java.util.concurrent.CyclicBarrier(threads);
         ExecutorService pool = Executors.newFixedThreadPool(threads);
         List<Future<Runnable>> added = new ArrayList<>();
         try {
-            for (int round = 0; round < 50; round++) {
+            for (int round = 0; round < rounds; round++) {
                 added.clear();
                 for (int index = 0; index < threads; index++) {
                     added.add(pool.submit(() -> {
                         barrier.await(10, TimeUnit.SECONDS);
                         return f.addModule(new FeaturevisorModule("same")
-                            .setup(ignored -> setUp.incrementAndGet())
+                            .setup(ignored -> {
+                                setUp.incrementAndGet();
+                                // Long enough for the other threads to reach the name while it runs.
+                                try {
+                                    Thread.sleep(1);
+                                } catch (InterruptedException interrupted) {
+                                    Thread.currentThread().interrupt();
+                                }
+                            })
                             .close(closed::incrementAndGet));
                     }));
                 }
@@ -1199,8 +1239,10 @@ class EvaluationContractTest {
         } finally {
             pool.shutdownNow();
         }
-        // Every module whose setup ran was closed: the one added, when removed, and the rest at once.
-        assertEquals(setUp.get(), closed.get());
+        // The name is held while one setup runs, so the rest are refused before theirs.
+        assertEquals(rounds, setUp.get());
+        assertEquals(rounds, closed.get());
+        assertEquals(rounds * (threads - 1), setup.count("duplicate_module"));
     }
 
     @Test

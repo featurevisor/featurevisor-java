@@ -38,6 +38,12 @@ final class ModulesManager {
     private volatile Membership membership = Membership.EMPTY;
     /** Serializes every change to the membership, so names are checked with the change they allow. */
     private final Object lock = new Object();
+    /**
+     * Names of modules whose setup is running, held from the name's check until setup returns
+     * or fails, so a module of the name added meanwhile, by that setup, a diagnostic handler or
+     * another thread, is refused before its own setup runs. Guarded by {@link #lock}.
+     */
+    private final java.util.Set<String> namesInSetup = new java.util.HashSet<>();
     private final FeaturevisorDiagnosticReporter diagnosticReporter;
     private final FeaturevisorModuleApiFactory moduleApiFactory;
     private final java.util.function.Consumer<FeaturevisorModule> clearModuleDiagnosticSubscriptions;
@@ -101,7 +107,15 @@ final class ModulesManager {
         }
 
         String name = module.getName();
-        if (nameTaken(membership, name)) {
+        boolean named = name != null && !name.isBlank();
+        boolean taken = false;
+        synchronized (lock) {
+            if (named) {
+                taken = namesInSetup.contains(name) || nameTaken(membership, name);
+                if (!taken) namesInSetup.add(name);
+            }
+        }
+        if (taken) {
             reportDuplicate(name);
             return null;
         }
@@ -110,6 +124,7 @@ final class ModulesManager {
             try {
                 module.getSetup().accept(moduleApiFactory.create(module));
             } catch (Throwable error) {
+                releaseName(name);
                 if (clearModuleDiagnosticSubscriptions != null) {
                     clearModuleDiagnosticSubscriptions.accept(module);
                 }
@@ -124,28 +139,23 @@ final class ModulesManager {
             }
         }
 
-        boolean added = false;
         synchronized (lock) {
-            // Checked again with the change, since another thread may have added the name meanwhile.
+            // The name was held since its check, so nothing has taken it meanwhile.
+            if (named) namesInSetup.remove(name);
             Membership current = membership;
-            if (!nameTaken(current, name)) {
-                List<FeaturevisorModule> modules = new ArrayList<>(current.modules);
-                modules.add(module);
-                module.joined(this);
-                membership = Membership.of(modules, current.revision + 1);
-                added = true;
-            }
-        }
-        if (!added) {
-            // Its setup ran, so what it set up is undone, as when setup fails.
-            if (clearModuleDiagnosticSubscriptions != null) {
-                clearModuleDiagnosticSubscriptions.accept(module);
-            }
-            closeModule(module);
-            reportDuplicate(name);
-            return null;
+            List<FeaturevisorModule> modules = new ArrayList<>(current.modules);
+            modules.add(module);
+            module.joined(this);
+            membership = Membership.of(modules, current.revision + 1);
         }
         return () -> remove(module);
+    }
+
+    private void releaseName(String name) {
+        if (name == null || name.isBlank()) return;
+        synchronized (lock) {
+            namesInSetup.remove(name);
+        }
     }
 
     private static boolean nameTaken(Membership current, String name) {
