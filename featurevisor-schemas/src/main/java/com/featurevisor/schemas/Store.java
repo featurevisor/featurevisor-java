@@ -48,7 +48,7 @@ final class Store implements Resolver {
     /** How many times the SDK instance's context or sticky values have changed, counted from the first view. */
     private final java.util.concurrent.atomic.AtomicLong contextChanges = new java.util.concurrent.atomic.AtomicLong();
     private final List<FeaturevisorUnsubscribe> contextListeners = new ArrayList<>();
-    private boolean watching;
+    private volatile boolean watching;
 
     /** SDK instances whose schemas module holds the package's name, which only one module on an instance can. */
     private static final Map<Featurevisor, Boolean> NAMED = Collections.synchronizedMap(new WeakHashMap<>());
@@ -364,14 +364,15 @@ final class Store implements Resolver {
      * makes the SDK work out what changed.
      */
     long contextVersion() {
-        synchronized (contextListeners) {
+        // The lock is for the first call alone, since every view asks on every member.
+        if (!watching) synchronized (contextListeners) {
             if (!watching) {
-                watching = true;
                 for (FeaturevisorEventName event : new FeaturevisorEventName[] {
                     FeaturevisorEventName.CONTEXT_SET, FeaturevisorEventName.STICKY_FEATURES_SET,
                     FeaturevisorEventName.STICKY_VARIABLES_SET }) {
                     contextListeners.add(f.on(event, details -> contextChanges.incrementAndGet()));
                 }
+                watching = true;
             }
         }
         return contextChanges.get();
@@ -549,7 +550,9 @@ final class Store implements Resolver {
 
     /** A map's value for a key, or {@link ConditionReader#ABSENT} for a key it lacks and for anything but a map. */
     static Object childValue(Object value, String key) {
-        return value instanceof Map && ((Map<?, ?>) value).containsKey(key) ? ((Map<?, ?>) value).get(key) : ConditionReader.ABSENT;
+        if (!(value instanceof Map)) return ConditionReader.ABSENT;
+        Object found = ((Map<?, ?>) value).get(key);
+        return found != null || ((Map<?, ?>) value).containsKey(key) ? found : ConditionReader.ABSENT;
     }
 
     private static boolean hasField(Map<String, Object> node, String key) {

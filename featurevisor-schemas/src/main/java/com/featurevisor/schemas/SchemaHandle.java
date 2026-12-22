@@ -57,14 +57,16 @@ public final class SchemaHandle {
     /** What every handle of a view shares, until the datafile or the context changes. */
     private static final class ViewShared {
         final Object entry;
-        final String version;
+        final long context;
+        final String revision;
         final Views.Adjusted adjusted = new Views.Adjusted();
         /** The values as the rules read them, once a handle has asked. */
         volatile Object[] read;
 
-        ViewShared(Object entry, String version) {
+        ViewShared(Object entry, long context, String revision) {
             this.entry = entry;
-            this.version = version;
+            this.context = context;
+            this.revision = revision;
         }
     }
 
@@ -177,7 +179,7 @@ public final class SchemaHandle {
     private final String path;
     private final HandleOptions options;
     private final View view;
-    private final Map<String, SchemaHandle> handles = new ConcurrentHashMap<>();
+    private volatile Map<String, SchemaHandle> handles;
     private volatile Memo memo;
     private volatile Remembered remembered;
 
@@ -758,6 +760,13 @@ public final class SchemaHandle {
     }
 
     private SchemaHandle handle(String id, Supplier<List<Paths.Step>> more) {
+        Map<String, SchemaHandle> handles = this.handles;
+        if (handles == null) {
+            synchronized (this) {
+                if (this.handles == null) this.handles = new ConcurrentHashMap<>();
+                handles = this.handles;
+            }
+        }
         SchemaHandle field = handles.get(id);
         if (field == null) {
             List<Paths.Step> next = new ArrayList<>(steps);
@@ -788,13 +797,13 @@ public final class SchemaHandle {
     // What the rules describe
 
     /** What a view's handles share, made again once the datafile or the context has changed. */
-    private ViewShared sharedOf(View view) {
+    private ViewShared sharedOf(View view, Object entry) {
         Store store = context.store;
-        Object entry = store.entry(key);
-        String version = store.contextVersion() + " " + store.api.getRevision();
+        long changes = store.contextVersion();
+        String revision = store.api.getRevision();
         ViewShared shared = view.shared;
-        if (shared == null || shared.entry != entry || !shared.version.equals(version)) {
-            shared = new ViewShared(entry, version);
+        if (shared == null || shared.entry != entry || shared.context != changes || !java.util.Objects.equals(shared.revision, revision)) {
+            shared = new ViewShared(entry, changes, revision);
             view.shared = shared;
         }
         return shared;
@@ -803,8 +812,8 @@ public final class SchemaHandle {
     /** A view's values as its rules read them, read once for all its handles. */
     private Object valuesOf(View view, Object root, Views.Adjust adjust) {
         Store store = context.store;
-        if (!factsOf(store.entry(key)).readsInput()) return view.values;
-        ViewShared shared = sharedOf(view);
+        if (!factsOf(root).readsInput()) return view.values;
+        ViewShared shared = sharedOf(view, root);
         Object[] read = shared.read;
         if (read == null) {
             read = new Object[] {readView(root, view.values, new Reading(adjust, store), view.from)};
@@ -818,13 +827,13 @@ public final class SchemaHandle {
      * whether the object it sits in requires it. With {@code open}, it keeps every variant, whichever
      * one the view's values say.
      */
-    private Described describe(View view, boolean reads, boolean open) {
+    private Described describe(View view, boolean reads, boolean open, Object entry) {
         Store store = context.store;
-        Resolver.Resolved root = store.resolve(key);
-        if (root == null) return null;
+        if (entry == null) return null;
+        Object rootNode = entry;
         if (view == null) {
-            Store.Walk walk = plainWalk(factsOf(root.node));
-            Store.Location field = Store.locate(store, root.node, steps, List.of(), List.of(), walk);
+            Store.Walk walk = plainWalk(factsOf(rootNode));
+            Store.Location field = Store.locate(store, rootNode, steps, List.of(), List.of(), walk);
             if (field == null) return null;
             if (!reads && walk == null) return new Described(field.node, field.required, field.excluded, ConditionReader.ABSENT);
             Views.Adjust adjust = walk != null ? walk.adjust : (node, value) -> node;
@@ -837,9 +846,9 @@ public final class SchemaHandle {
         }
         // A view's mutations match in the schema's evaluation, with the view's context.
         return store.read(key, view.context, scope -> {
-            Views.Adjust adjust = Views.adjustOnce(Views.adjuster(store, scope), sharedOf(view).adjusted);
-            Store.Location field = Store.locate(store, root.node, steps, List.of(), List.of(),
-                new Store.Walk(valuesOf(view, root.node, adjust), view.from, adjust));
+            Views.Adjust adjust = Views.adjustOnce(Views.adjuster(store, scope), sharedOf(view, rootNode).adjusted);
+            Store.Location field = Store.locate(store, rootNode, steps, List.of(), List.of(),
+                new Store.Walk(valuesOf(view, rootNode, adjust), view.from, adjust));
             if (field == null) return null;
             Keywords.Reader read = reads ? scope.reader() != null ? scope.reader() : NOTHING_READ : null;
             return new Described(Views.resolveTree(field.node, field.value, adjust, store, read, field.around, open || field.open,
@@ -879,7 +888,7 @@ public final class SchemaHandle {
         if (made == null) {
             Object[] described = current.described;
             if (described == null && describes) {
-                described = new Object[] {describe(view, reads, false)};
+                described = new Object[] {describe(view, reads, false, entry)};
                 current.described = described;
             }
             made = make.apply(described == null ? null : (Described) described[0]);
@@ -930,7 +939,7 @@ public final class SchemaHandle {
             if (root == null) return Progress.NONE;
             return store.read(key, view == null ? null : view.context, scope -> {
                 Views.Adjust matching = Views.adjuster(store, scope);
-                Views.Adjust adjust = view != null ? Views.adjustOnce(matching, sharedOf(view).adjusted) : matching;
+                Views.Adjust adjust = view != null ? Views.adjustOnce(matching, sharedOf(view, root.node).adjusted) : matching;
                 Store.Walk walk = view == null ? null : new Store.Walk(valuesOf(view, root.node, adjust), view.from, adjust);
                 Store.Location field = Store.locate(store, root.node, steps, List.of(), List.of(), walk);
                 if (field == null) return Progress.NONE;
@@ -1131,7 +1140,7 @@ public final class SchemaHandle {
     public Object fromFormData(Map<String, List<String>> data) {
         // The data says which variant it is, whatever a view's values do.
         Object node = derive("form", described -> {
-            Described form = describe(view, context.store.facts(key).readsValues(), true);
+            Described form = describe(view, context.store.facts(key).readsValues(), true, context.store.entry(key));
             return form == null ? null : form.node;
         }, null);
         return FormData.read(node, data, context.store);
