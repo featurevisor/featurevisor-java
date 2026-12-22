@@ -809,9 +809,12 @@ final class Views {
             if (!((Map<?, ?>) value).containsKey(name)) missing.add(path);
         }
         if (properties != null) {
-            for (Map.Entry<String, Object> entry : properties.entrySet()) {
-                if (((Map<?, ?>) value).containsKey(entry.getKey())) {
-                    progressIn(entry.getValue(), joinRead(at, entry.getKey()), ((Map<?, ?>) value).get(entry.getKey()), followed,
+            // In name order, which every SDK can follow whatever its maps keep.
+            List<String> names = new ArrayList<>(properties.keySet());
+            names.sort(Derived::compareNames);
+            for (String name : names) {
+                if (((Map<?, ?>) value).containsKey(name)) {
+                    progressIn(properties.get(name), joinRead(at, name), ((Map<?, ?>) value).get(name), followed,
                         adjust, resolve, required, missing);
                 }
             }

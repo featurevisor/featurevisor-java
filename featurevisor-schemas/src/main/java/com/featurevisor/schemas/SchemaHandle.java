@@ -147,14 +147,14 @@ public final class SchemaHandle {
         final String revision;
         /** How many times the context or sticky values had changed, for a view or a schema whose keywords read them. */
         final Long contextVersion;
-        final Described described;
+        /** What the handle describes, worked out when a member first needs it. */
+        volatile Object[] described;
         final Map<String, Object> made = new ConcurrentHashMap<>();
 
-        Memo(Object entry, String revision, Long contextVersion, Described described) {
+        Memo(Object entry, String revision, Long contextVersion) {
             this.entry = entry;
             this.revision = revision;
             this.contextVersion = contextVersion;
-            this.described = described;
         }
     }
 
@@ -854,6 +854,15 @@ public final class SchemaHandle {
      */
     @SuppressWarnings("unchecked")
     private <T> T derive(String kind, Function<Described, T> make, T otherwise) {
+        return derive(kind, make, otherwise, true);
+    }
+
+    /**
+     * With {@code describes} false, the member reads the schema as written, so what a view describes is
+     * never worked out for it.
+     */
+    @SuppressWarnings("unchecked")
+    private <T> T derive(String kind, Function<Described, T> make, T otherwise, boolean describes) {
         Store store = context.store;
         Object entry = store.entry(key);
         if (entry == null) return otherwise;
@@ -863,12 +872,17 @@ public final class SchemaHandle {
         Memo current = memo;
         if (current == null || current.entry != entry || !java.util.Objects.equals(current.revision, revision)
                 || !java.util.Objects.equals(current.contextVersion, contextVersion)) {
-            current = new Memo(entry, revision, contextVersion, describe(view, reads, false));
+            current = new Memo(entry, revision, contextVersion);
             memo = current;
         }
         Object made = current.made.get(kind);
         if (made == null) {
-            made = make.apply(current.described);
+            Object[] described = current.described;
+            if (described == null && describes) {
+                described = new Object[] {describe(view, reads, false)};
+                current.described = described;
+            }
+            made = make.apply(described == null ? null : (Described) described[0]);
             if (made == null) made = NULL;
             Object existing = current.made.putIfAbsent(kind, made);
             if (existing != null) made = existing;
@@ -885,7 +899,7 @@ public final class SchemaHandle {
 
     /** The fields, relative to this handle, that its mutations' and issues' conditions read. */
     public List<String> getReads() {
-        return derive("reads", described -> Collections.unmodifiableList(Views.readsOf(written(), context.store)), List.of());
+        return derive("reads", described -> Collections.unmodifiableList(Views.readsOf(written(), context.store)), List.of(), false);
     }
 
     /**
@@ -895,7 +909,7 @@ public final class SchemaHandle {
      * row's path, such as {@code items.2.room}, gives that row's fields, {@code items.2.price}.
      */
     public List<String> getDependents(String path) {
-        Map<String, List<String>> index = derive("dependents", described -> Views.dependentsOf(written(), context.store), null);
+        Map<String, List<String>> index = derive("dependents", described -> Views.dependentsOf(written(), context.store), null, false);
         Views.Canonical read = Views.canonicalRead(Paths.parse(path));
         List<String> found = index == null ? null : index.get(read.path);
         List<String> placed = new ArrayList<>();
@@ -922,7 +936,7 @@ public final class SchemaHandle {
                 if (field == null) return Progress.NONE;
                 return Views.progressOf(field.node, view != null ? field.value : new LinkedHashMap<String, Object>(), adjust, store);
             });
-        }, Progress.NONE);
+        }, Progress.NONE, false);
     }
 
     /** Whether the field does not apply now, itself or with one it sits in: not judged, and not sent. */

@@ -71,7 +71,7 @@ final class Variants {
         if (branches.size() < 2 || branches.size() != nodes.size()) return null;
         // In name order, so every SDK finds the same one. Lint refuses a second.
         List<String> keys = new ArrayList<>(fieldsOf(branches.get(0)).keySet());
-        Collections.sort(keys);
+        keys.sort(Derived::compareNames);
         for (String key : keys) {
             List<Object> values = new ArrayList<>();
             for (Map<String, Object> branch : branches) values.add(constantAt(branch, key, resolve));
@@ -94,6 +94,8 @@ final class Variants {
         if (!(node.get("oneOf") instanceof List)) return null;
         List<Object> nodes = new ArrayList<>();
         for (Object branch : (List<?>) node.get("oneOf")) nodes.add(Engine.followNode(branch, resolve));
+        // A branch that is the node itself would be a variant of itself without end, which lint refuses.
+        for (Object each : nodes) if (each == node) return null;
         Identity key = new Identity(node);
         Known known = resolve.variants().get(key);
         boolean fresh = known != null && known.nodes.size() == nodes.size();

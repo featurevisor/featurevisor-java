@@ -582,11 +582,15 @@ final class Store implements Resolver {
             dependentOn = null;
             // The node's messages, then those of each schema it references, at the same depth.
             List<String> seen = new ArrayList<>();
+            // A nullable branch can lead back to the node it is in, which no path goes through.
+            List<Object> passed = new ArrayList<>();
             Object resolved = adjust != null ? adjust.apply(node, value) : node;
             Map<String, Object> current;
             while (true) {
                 current = Json.map(resolved);
                 if (current == null) return null;
+                for (Object each : passed) if (each == current) return null;
+                passed.add(current);
                 Map<String, Object> messages = Json.map(current.get("messages"));
                 if (messages != null) scopes.add(new Messages.Scope(messages, mpath.size()));
                 String key = Json.string(current.get("schema"));

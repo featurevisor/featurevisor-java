@@ -133,24 +133,39 @@ final class Json {
      * any other object, such as a request record, through Jackson.
      */
     static Object plain(Object value) {
-        if (isPlain(value, 0)) return value;
-        return convert(value);
+        if (isPlain(value)) return value;
+        try {
+            return convert(value);
+        } catch (StackOverflowError tooDeep) {
+            throw new IllegalArgumentException("The value is nested too deeply to read", tooDeep);
+        }
     }
 
-    private static boolean isPlain(Object value, int depth) {
-        if (value == null || value instanceof String || value instanceof Boolean || value instanceof Number) return true;
-        if (depth > 256) return false;
-        if (value instanceof List) {
-            for (Object item : (List<?>) value) if (!isPlain(item, depth + 1)) return false;
-            return true;
-        }
-        if (value instanceof Map) {
-            for (Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {
-                if (!(entry.getKey() instanceof String) || !isPlain(entry.getValue(), depth + 1)) return false;
+    /** How deep a value may nest before it is no longer read, which a value that holds itself reaches. */
+    private static final int MAX_DEPTH = 100_000;
+
+    /** Whether a value is made of maps with text keys, lists and primitives, which needs no stack however deep it is. */
+    private static boolean isPlain(Object root) {
+        java.util.ArrayDeque<Object[]> pending = new java.util.ArrayDeque<>();
+        pending.push(new Object[] {root, 0});
+        while (!pending.isEmpty()) {
+            Object[] next = pending.pop();
+            Object value = next[0];
+            int depth = (Integer) next[1];
+            if (value == null || value instanceof String || value instanceof Boolean || value instanceof Number) continue;
+            if (depth > MAX_DEPTH) return false;
+            if (value instanceof List) {
+                for (Object item : (List<?>) value) pending.push(new Object[] {item, depth + 1});
+            } else if (value instanceof Map) {
+                for (Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {
+                    if (!(entry.getKey() instanceof String)) return false;
+                    pending.push(new Object[] {entry.getValue(), depth + 1});
+                }
+            } else {
+                return false;
             }
-            return true;
         }
-        return false;
+        return true;
     }
 
     private static Object convert(Object value) {

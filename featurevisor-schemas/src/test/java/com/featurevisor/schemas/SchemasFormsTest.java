@@ -215,4 +215,49 @@ class SchemasFormsTest {
         assertEquals("refineError", result.getIssues().get(0).getCode());
         assertEquals(List.of("schema_keyword_unsupported"), codes);
     }
+
+    @Test
+    void aPathThatLeadsBackToWhereItStartedNamesNoField() {
+        String schemas = "{\"root\":{\"hash\":\"r\",\"type\":\"object\",\"properties\":{\"x\":{\"schema\":\"a\"}}},"
+            + "\"a\":{\"hash\":\"a\",\"oneOf\":[{\"schema\":\"a\"},{\"const\":null}]}}";
+        Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
+            .datafileString(datafileOf("1", schemas)).logLevel(FeaturevisorLogLevel.FATAL));
+        ValidationResult result = Schemas.create(f).get("root").field("x.y").validate(1);
+        assertEquals("schemaNotFound", result.getIssues().get(0).getCode());
+    }
+
+    @Test
+    void aOneOfThatIsABranchOfItselfEnds() {
+        String schemas = "{\"loop\":{\"hash\":\"l\",\"oneOf\":[{\"schema\":\"loop\"},"
+            + "{\"type\":\"object\",\"properties\":{\"k\":{\"const\":\"a\"}}}]}}";
+        Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
+            .datafileString(datafileOf("1", schemas)).logLevel(FeaturevisorLogLevel.FATAL));
+        Schemas s = Schemas.create(f);
+        // It has no variants, so it answers as any oneOf does, and ends.
+        assertTrue(s.get("loop").validate(map("k", "a")).isValid());
+        assertEquals(List.of(), s.get("loop").withInput(map("k", "a")).getFields());
+    }
+
+    @Test
+    void aValueNestedTwentyThousandLevelsDeepDoesNotRunTheStackOut() {
+        String schemas = "{\"s\":{\"hash\":\"s\",\"type\":\"array\",\"uniqueItems\":true}}";
+        Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
+            .datafileString(datafileOf("1", schemas)).logLevel(FeaturevisorLogLevel.FATAL));
+        List<Object> deep = new ArrayList<>();
+        for (int level = 0; level < 20_000; level++) deep = new ArrayList<>(List.of(deep));
+        ValidationResult result = Schemas.create(f).get("s").validate(List.of(deep, deep));
+        assertEquals("uniqueItems", result.getIssues().get(0).getCode());
+    }
+
+    @Test
+    void aTitleOfWhiteSpaceIsNoTitle() {
+        assertEquals("Value at \"n\" must be an integer (got string).", titled("\" \\u00A0\"", "n"));
+    }
+
+    private static String titled(String title, String field) {
+        String schemas = "{\"s\":{\"hash\":\"s\",\"type\":\"object\",\"properties\":{\"n\":{\"type\":\"integer\",\"annotations\":{\"title\":" + title + "}}}}}";
+        Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
+            .datafileString(datafileOf("1", schemas)).logLevel(FeaturevisorLogLevel.FATAL));
+        return Schemas.create(f).validate("s", map(field, "x")).getIssues().get(0).getMessage();
+    }
 }

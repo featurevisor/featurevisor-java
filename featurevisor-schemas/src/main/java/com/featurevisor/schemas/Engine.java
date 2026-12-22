@@ -164,8 +164,13 @@ final class Engine {
 
     /** A node's {@code title} annotation, through the schema it references. */
     static String titleOf(Object node, Resolver resolve) {
-        Map<String, Object> annotations = annotationsOf(node, resolve);
-        return annotations == null ? null : Json.string(annotations.get("title"));
+        return ownTitle(annotationsOf(node, resolve));
+    }
+
+    /** A title, which text that is empty or all white space is not. */
+    private static String ownTitle(Map<String, Object> annotations) {
+        String title = annotations == null ? null : Json.string(annotations.get("title"));
+        return title == null || Reading.trim(title).isEmpty() ? null : title;
     }
 
     /** What an {@code enum}'s {@code options} annotation says about one value, keyed by the value, or its JSON text. */
@@ -213,9 +218,10 @@ final class Engine {
 
     static Map<String, Object> resolveNode(Object node, Resolver resolve, Object value) {
         Map<String, Object> resolved = followNode(node, resolve);
-        // A variant can have variants of its own.
-        for (Map<String, Object> variant = resolved; variant != null;
-                variant = resolved == null ? null : Variants.variantFor(resolved, value, resolve)) {
+        // A variant can have variants of its own, though never more than a value can nest.
+        int depth = 0;
+        for (Map<String, Object> variant = resolved; variant != null && depth < MAX_REFERENCE_DEPTH;
+                variant = resolved == null ? null : Variants.variantFor(resolved, value, resolve), depth++) {
             resolved = variant;
         }
         return resolved;
@@ -472,18 +478,24 @@ final class Engine {
      */
     static String textOf(Object value) {
         StringBuilder out = new StringBuilder();
-        writeText(out, value);
+        writeText(out, value, 0);
         return out.toString();
     }
 
-    private static void writeText(StringBuilder out, Object value) {
-        if (value instanceof List) {
+    /** How deep {@link #textOf} reads a value. */
+    private static final int MAX_TEXT_DEPTH = 1024;
+
+    private static void writeText(StringBuilder out, Object value, int depth) {
+        // Deeper than any schema reads, two values are the same, so a hostile one cannot run the stack out.
+        if (depth > MAX_TEXT_DEPTH) {
+            out.append('\u2026');
+        } else if (value instanceof List) {
             out.append('[');
             boolean first = true;
             for (Object item : (List<?>) value) {
                 if (!first) out.append(',');
                 first = false;
-                writeText(out, item);
+                writeText(out, item, depth + 1);
             }
             out.append(']');
         } else if (value instanceof Map) {
@@ -496,7 +508,7 @@ final class Engine {
                 if (!first) out.append(',');
                 first = false;
                 out.append(Json.stringify(key)).append(':');
-                writeText(out, ((Map<?, ?>) value).get(key));
+                writeText(out, ((Map<?, ?>) value).get(key), depth + 1);
             }
             out.append('}');
         } else if (value instanceof Number) {
@@ -552,10 +564,14 @@ final class Engine {
         }
         Map<String, Object> dependent = Json.map(node.get("dependentRequired"));
         if (dependent != null) {
-            for (Map.Entry<String, Object> entry : dependent.entrySet()) {
-                if (!(entry.getValue() instanceof List) || !Json.has(value, entry.getKey())) continue;
-                for (Object key : (List<?>) entry.getValue()) {
-                    if (!keys.containsKey(String.valueOf(key))) keys.put(String.valueOf(key), entry.getKey());
+            // In name order, so a key two others bring names the same one in every SDK.
+            List<String> triggers = new ArrayList<>(dependent.keySet());
+            triggers.sort(Derived::compareNames);
+            for (String trigger : triggers) {
+                Object brings = dependent.get(trigger);
+                if (!(brings instanceof List) || !Json.has(value, trigger)) continue;
+                for (Object key : (List<?>) brings) {
+                    if (!keys.containsKey(String.valueOf(key))) keys.put(String.valueOf(key), trigger);
                 }
             }
         }
@@ -816,7 +832,8 @@ final class Engine {
     /** Conditions as a tree, since datafiles can carry them as JSON text, as features' are. */
     private static Object conditionTree(Object conditions) {
         if (!(conditions instanceof String)) return conditions;
-        String text = (String) conditions;
+        // As the SDK reads it, white space may come first.
+        String text = Reading.trim((String) conditions);
         if (text.isEmpty() || "{[\"".indexOf(text.charAt(0)) == -1) return conditions;
         try {
             return JSON.readValue(text, Object.class);
@@ -1339,7 +1356,7 @@ final class Engine {
         Validator rules = node.get("issues") instanceof List && !((List<?>) node.get("issues")).isEmpty()
             ? compileIssues(node, own, resolve) : own;
         Map<String, Object> messages = Json.map(node.get("messages"));
-        String title = Json.string(Json.get(node.get("annotations"), "title"));
+        String title = ownTitle(Json.map(node.get("annotations")));
         if (messages == null && title == null) return rules;
         return (input, run, at) -> {
             List<Messages.Scope> scopes = at.scopes;
