@@ -19,6 +19,8 @@ final class Position {
     private List<String> mpath;
     List<Messages.Scope> scopes;
     String title;
+    /** For a value of an open object, its key, which every issue about the value carries in its params. */
+    String valueKey;
     /** For a list's item without a title of its own, the list's, which its issues carry instead. */
     String listTitle;
     /** The message an {@code issues} entry words its issue by. */
@@ -66,6 +68,7 @@ final class Position {
         step.scopes = scopes;
         step.title = null;
         step.listTitle = null;
+        step.valueKey = "*".equals(mkey) ? String.valueOf(key) : null;
         return step;
     }
 

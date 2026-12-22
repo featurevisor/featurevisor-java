@@ -349,4 +349,79 @@ class BuiltDatafileTest {
             assertEquals(Members.canonical(each.get("value")), Members.canonical(handle.fromFormData(each.get("body").asText(), context)), each.toString());
         }
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void readsAndValidatesFormsByTheValue() throws Exception {
+        JsonNode section = fixture().get("byValue");
+        for (JsonNode each : section.get("forms")) {
+            Schemas schemas = schemasOf(section.get("datafile"), Map.of());
+            SchemaHandle handle = schemas.get(each.get("schema").asText());
+            if (each.has("input")) handle = handle.withInput(JSON.convertValue(each.get("input"), Object.class));
+            Object read = handle.fromFormData(each.get("body").asText());
+            assertEquals(Members.canonical(each.get("value")), Members.canonical(read), each.toString());
+            SchemaResult result = schemas.get(each.get("schema").asText()).validate(read);
+            assertEquals(Members.canonical(each.get("issues")), Members.canonical(JSON.convertValue(result.getIssues(), Object.class)), each.toString());
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void describesFieldsByTheValue() throws Exception {
+        JsonNode section = fixture().get("byValue");
+        for (JsonNode each : section.get("fields")) {
+            Map<String, Object> context = JSON.convertValue(each.get("context"), Map.class);
+            Schemas schemas = schemasOf(section.get("datafile"), context);
+            SchemaHandle handle = schemas.get(each.get("schema").asText());
+            if (each.has("input")) handle = handle.withInput(JSON.convertValue(each.get("input"), Object.class));
+            String field = each.get("field").asText();
+            if (!field.isEmpty()) handle = handle.field(field);
+            String at = each.toString();
+            assertEquals(each.get("path").asText(), handle.getPath(), at);
+            assertEquals(each.get("renderAs").isNull() ? null : each.get("renderAs").asText(),
+                handle.getRenderAs() == null ? null : handle.getRenderAs().getValue(), at);
+            assertEquals(Members.canonical(each.get("constraints")), Members.canonical(Members.constraintsOf(handle)), at + " constraints");
+            assertEquals(Members.canonical(each.get("annotations")), Members.canonical(handle.getAnnotations()), at + " annotations");
+            assertEquals(Members.canonical(each.get("reads")), Members.canonical(handle.getReads()), at + " reads");
+            Map<String, Object> dependents = new LinkedHashMap<>();
+            for (String read : handle.getReads()) dependents.put(read, handle.getDependents(read));
+            assertEquals(Members.canonical(each.get("dependents")), Members.canonical(dependents), at + " dependents");
+            assertEquals(Members.canonical(each.get("progress")), Members.canonical(Members.progress(handle.getProgress())), at + " progress");
+            if (each.has("value")) {
+                SchemaResult result = handle.validate(JSON.convertValue(each.get("value"), Object.class));
+                assertEquals(Members.canonical(each.get("issues")), Members.canonical(JSON.convertValue(result.getIssues(), Object.class)), at + " issues");
+            }
+        }
+    }
+
+    @Test
+    void startsFromASavedRecordByTheValue() throws Exception {
+        JsonNode section = fixture().get("byValue");
+        Schemas schemas = schemasOf(section.get("datafile"), Map.of());
+        for (JsonNode each : section.get("starts")) {
+            Object saved = JSON.convertValue(each.get("saved"), Object.class);
+            assertEquals(Members.canonical(each.get("startingValues")), Members.canonical(schemas.get(each.get("schema").asText()).startingValues(saved)), each.toString());
+        }
+    }
+
+    @Test
+    void followsADatafileThatKeepsItsRevision() throws Exception {
+        JsonNode section = fixture().get("keptRevision");
+        JsonNode steps = section.get("steps");
+        Map<String, Object> context = JSON.convertValue(section.get("context"), Map.class);
+        Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
+            .datafileString(JSON.writeValueAsString(steps.get(0).get("datafile"))).context(context).logLevel(FeaturevisorLogLevel.FATAL));
+        Schemas schemas = Schemas.create(f);
+        SchemaHandle handle = schemas.get(section.get("schema").asText());
+        String before = handle.getVersion();
+        for (JsonNode step : steps) {
+            f.setDatafile(JSON.writeValueAsString(step.get("datafile")), true);
+            String version = handle.getVersion();
+            assertEquals(step.get("versionChanged").asBoolean(), !version.equals(before), step.toString());
+            before = version;
+            assertEquals(Members.canonical(step.get("constraints")), Members.canonical(Members.constraintsOf(handle)), step.toString());
+            SchemaResult result = handle.validate(JSON.convertValue(section.get("value"), Object.class));
+            assertEquals(Members.canonical(step.get("issues")), Members.canonical(JSON.convertValue(result.getIssues(), Object.class)), step.toString());
+        }
+    }
 }

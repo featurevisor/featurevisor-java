@@ -837,6 +837,8 @@ Jackson writes it as JavaScript's issue is:
 }
 ```
 
+An issue about a value of an object that allows any key carries the value's key as `params.key`, never over a `key` the issue has of its own, so a message can say `{key} is too long`.
+
 Validation reports every issue it finds, so a form can mark every field at once. This message is the schema's own, from its [messages](https://featurevisor.com/docs/schemas/#word-the-issues). An issue the schema does not word has a default message in English. It names the path and what it found, such as `Value at "displayName" must be at most 40 characters long (got 41).`, or the field's [title](https://featurevisor.com/docs/schemas/annotations/#title-the-fields) where it has one, `Display name must be at most 40 characters long.`, with the title in `title` in the params too. An issue whose rule a [mutation](https://featurevisor.com/docs/schemas/mutations/) set names it in `getMutation()`, which Jackson leaves out when no mutation did.
 
 | Code                                   | Raised when                                                                          | Params                                                                                                           |
@@ -929,7 +931,7 @@ A handle is stable and reads the current datafile whenever it is used, so keep o
 | `getHash()`                                          | Text the build writes, which changes with the schema or what its conditions read                    |
 | `getKey()`, `getPath()`, `getName()`                 | The schema's key, and the field's path and own name                                                 |
 
-`field` takes a field name as form libraries write it: `address.city`, `items.0.name` or `items[0].name`, and `items[].name` for every item alike. A key that holds a dot is quoted in brackets, `labels["member.joined"]`, as form data names it too. It follows references, and goes into a nullable object and the [branches one field tells apart](https://featurevisor.com/docs/schemas/#tell-objects-apart). It stops at any other `oneOf`. A field's handle reports issues with paths relative to the field, and a path the schema lacks fails closed with `schemaNotFound`.
+`field` takes a field name as form libraries write it: `address.city`, `items.0.name` or `items[0].name`, and `items[].name` for every item alike. A list's row is `field(index)` too, so `signUp.field("invites").field(1)` is the same field as `field("invites.1")`, and an index that is not a whole number from 0 to 999999999 throws an `IllegalArgumentException`. A key a path would read otherwise, one with a dot or a bracket in it, an empty key, `*`, or digits that read as a row's index, is quoted in brackets as JSON quotes text, `labels["member.joined"]` or `labels["2024"]`, as form data names it too. Every path a handle writes quotes such a key the same way: its `getPath()`, an issue's `getField()` and `params.field`, the keys of flattened issues, `getReads`, `getDependents`, `getProgress` and an object's constraints and options, so each reads back through `field` as the same field. A form's messages take the quoted path. It follows references, and goes into a nullable object and the [branches one field tells apart](https://featurevisor.com/docs/schemas/#tell-objects-apart). It stops at any other `oneOf`. A field's handle reports issues with paths relative to the field, and a path the schema lacks fails closed with `schemaNotFound`.
 
 Form libraries validate an empty field by passing no value, and Java has none apart from `null`. So a field's handle reads `null` as the rules read it, as missing, as [Count an empty input as missing](https://featurevisor.com/docs/schemas/#count-an-empty-input-as-missing) says, unless the field says `blank: value`. `signUp.field("taxId").validate(null)` passes, `signUp.field("displayName").validate(null)` reports `required`, since `signUp` requires a display name, and `signUp.field("password").validate(null)` reports `type`, since its `blank: value` keeps null as a value, which is not text. `SchemaHandle.ABSENT` says there is no value at all, as JavaScript's `undefined` does, and a field fails with it only if it is required, as a key that is missing does.
 
@@ -1012,6 +1014,8 @@ signUp.getFields().stream().map(SchemaHandle::getPath).collect(Collectors.toList
 
 The three fields `order` lists come first, and the rest follow in name order by code point, as in every SDK.
 
+An object whose annotations say `readOnly: true`, its own, beside a reference or from a mutation, makes every field inside it read only too: their `getAnnotations()` say `readOnly: true`, whatever their own say.
+
 Each field from `getFields()` is the handle `field` gives, with its own `getName()` and its `getPath()`, the name form libraries and issues all use. An object field's fields follow its own [`order`](https://featurevisor.com/docs/schemas/annotations/#order-nested-fields), a referenced schema's included, and a handle from `withInput` follows the mutations that [change it](https://featurevisor.com/docs/schemas/annotations/#change-the-order-by-condition). A field or schema the datafile lacks has no annotations. [Schema annotations](https://featurevisor.com/docs/schemas/annotations/) writes them.
 
 ### Start a form
@@ -1032,7 +1036,7 @@ signUp.startingValues(saved);
 ```
 
 - A key the schema does not have is left out, such as the record's `id`, since it would fail the whole form.
-- An object the object around it does not require starts only from a saved record, never from the defaults inside it, so a form never starts an optional group, such as a co-applicant, that nobody asked for.
+- An object the object around it does not require starts only from a saved record, never from the defaults inside it, so a form never starts an optional group, such as a co-applicant, that nobody asked for. A saved optional group that holds no value at all, such as `{}` or only blank text where its fields say `blank: absent`, as a form keeps a group nobody opened, is one nothing was saved for, so a restored draft validates as it did. A group that holds only the value of an excluded field keeps it.
 - A field saved as `null` starts empty, never from its default, so nobody's cleared answer comes back. A record that is `null` itself is no record, and starts from the defaults. Java cannot tell a record with no value from one saved as `null`, so `startingValues(null)` starts with no record.
 - A default follows the [mutations](https://featurevisor.com/docs/schemas/mutations/) that match, in the context and for the values the form starts with. Pass a context second for another context.
 - `signUp.field("invites[]").startingValues()` is what a new row of a list starts with.
@@ -1121,7 +1125,7 @@ signUp.getDependents("email");           // [confirmEmail, displayName]
 signUp.getDependents("invites.2.admin"); // [invites.2.name]
 ```
 
-On a handle with [checks in code](#check-in-code) or [option sources](#options-from-your-application), what each says it `reads` is in `getReads()` too, and has the field it checks among its dependents, so a city looked up by country is looked up again when the country changes.
+On a handle with [checks in code](#check-in-code) or [option sources](#options-from-your-application), what each says it `reads` is in `getReads()` too, and has the field it checks among its dependents, so a city looked up by country is looked up again when the country changes. A check reads every row its reads name, so its field keeps `[]`: a unique email checked at `invites[].email` and reading it makes `invites[].email` a dependent of each row's email, and the form validates the other rows again.
 
 The rules can change while a form is open too. `getVersion()` changes when the same value could validate otherwise: with a datafile that changes the schema, and with what its rules read from the context or the sticky values, such as a limit your application fetched late. A change nothing reads, such as a locale, keeps it, and it holds no attribute's value, only a digest of what was read. Validate again when it does:
 
@@ -1195,9 +1199,9 @@ SchemaResult result = signUp.validate(value);
 ```
 
 - A check gets the value at its path, and a `CheckInfo` with the context and the input, where `info.read("country")` reads another field, a convenience of this SDK. Both are as the rules [read them](https://featurevisor.com/docs/schemas/#read-what-people-enter), so a check never sees an empty or excluded field. The input is the whole value, except in a field's handle outside a [view](#follow-the-values-typed-so-far) taken at the schema's root, where it is the field's value. It returns `true` when the value passes, or `false` when it fails. `Refinement.withParams` takes a check that answers a `CheckResult`, `CheckResult.fail(Map.of("name", name))`, a failure whose params its message fills, such as `{name} is taken`, now or as a stage with `Refinement.asyncWithParams`.
-- It runs after the schema's rules, and only when nothing at or inside its path has an issue already, so a name that is too short never reaches your database. Checks on one field run in the order given, lookups first, and stop at the first that fails, waiting for one that answers later, so a typo a checksum finds is never sent to the API the next check asks.
+- It runs after the schema's rules, and only for a field the value's rules have now, under the mutations that match, so none runs for a field of a variant the context does not offer. It runs only when nothing at or inside its path has an issue already, so a name that is too short never reaches your database. Checks on one field run in the order given, lookups first, and stop at the first that fails, waiting for one that answers later, so a typo a checksum finds is never sent to the API the next check asks.
 - Without a path, the check gets the whole value, and runs only when the value has no issue at all. `reads` names other fields whose issues hold it back too, such as `items` for a check of an order's total.
-- Its issue has code `refine` and the `refine` param `"nameAvailable"`, with the params it gave and the field's title, which its own params never replace. A check that throws gives `refineError`, and validation fails closed, with a [`schema_check_error`](#schema-diagnostics) diagnostic that carries the error.
+- Its issue has code `refine` and the `refine` param `"nameAvailable"`, with the params it gave and the field's title, which its own params never replace. A check that throws gives `refineError`, and validation fails closed, with a [`schema_check_error`](#schema-diagnostics) diagnostic that carries the error. So does a check whose params are not JSON values, such as a `Date` or an object of your own class, since issues carry JSON values only, and the error names the param.
 - `Refinement.async` takes a check returning a `CompletionStage`. `validate` waits for it, and `validateAsync` returns a `CompletableFuture` instead. Cancelling that future stops waiting for the checks. It does not reach the work your application started. An error before a check runs, such as one your `translate` throws, fails the future, as a check's own failure does.
 
 A check runs once for every row or value its path reaches, and an asynchronous validation makes those calls at the same time, so a list of 1,000 rows makes 1,000 calls at once. A check that calls your API can keep its answers by value, or limit how many calls it makes at a time.
@@ -1255,7 +1259,7 @@ SchemaResult result = signUp.validate(read);
 | Form data                                      | Value                                    |
 | ---------------------------------------------- | ---------------------------------------- |
 | Names such as `address.city` or `items.0.name` | Nested maps and lists                        |
-| A key with a dot, as `labels["member.joined"]` | That key, quoted in brackets                 |
+| A quoted key, as `labels["member.joined"]`     | That key, a dot or digits in it too          |
 | A name given several times, or `tags[]`        | A list, for a list field                     |
 | An empty string                                | Missing, or `null` for a nullable field      |
 | A sign and digits in an `integer` field        | A number, and any other text stays text      |
@@ -1270,7 +1274,9 @@ SchemaResult result = signUp.validate(read);
 | A row whose inputs were all empty              | `{}`, so every row posted stays              |
 | An empty item named by its index, `tags.1`     | `""`, so the items after it keep their place |
 
-Unchecked boxes and empty required lists read this way at every depth, even inside an object no input names. An optional object no input names is filled in only when that is all it requires, so an optional address that needs a city stays absent rather than failing. Text a field cannot take, such as `yes` for a boolean, stays text, and validation reports its `type`. So does `55.000` in an integer field, which a Dutch reader writes for fifty five thousand, rather than becoming 55.
+Unchecked boxes and empty required lists read this way at every depth, even inside an object no input names. Only a box reads a missing answer as `false`: a question whose choices are `true` and `false` stays missing until someone answers it. An optional object no input names stays absent, whatever it requires, as a form that never touched it leaves it, so an optional address that needs a city stays absent rather than failing.
+
+Each name is read as validating walks to its field, under the [mutations](https://featurevisor.com/docs/schemas/mutations/) the value read so far brings. A row and the value of an object that allows any key read under the mutations their own value brings, a field several variants share is read by the variant the value chooses, so an account number `0042` stays text for a bank and becomes 42 for a card, and a key an open object allows is read as text. The form is read again under what it read until a reading comes back that it has read before, starting from the handle's own place with no input. Text a field cannot take, such as `yes` for a boolean, stays text, and validation reports its `type`. So does `55.000` in an integer field, which a Dutch reader writes for fifty five thousand, rather than becoming 55.
 
 A list's rows come in index order and are numbered from 0, so a form that removed a row reads the rest in order, and every row it posts stays, whatever its index.
 
@@ -1294,7 +1300,7 @@ JavaScript also has `formAction`, which answers a form posted to a server action
 
 ### Listen for changes
 
-Code without hooks renders again from `subscribe`, which calls back when a new datafile changes the schema, and returns a `FeaturevisorUnsubscribe` that stops it. A change to a schema it references counts. So does a change to a segment, flag or global variable its conditions read, such as `paying` or `strictNames`, since a schema's [`hash`](#get-a-handle) covers them:
+Code without hooks renders again from `subscribe`, which calls back when the handle's [`getVersion()`](#validate-again-at-the-right-time) changes, and returns a `FeaturevisorUnsubscribe` that stops it. A new datafile that changes the schema counts, and so does a change to a schema it references, or to a segment, flag or global variable its conditions read, such as `paying` or `strictNames`, since a schema's [`hash`](#get-a-handle) covers them, even in a datafile that keeps its revision. So does a change to the context or the sticky values its rules read, set by `f.setContext`, while one nothing reads, such as a locale, calls nothing:
 
 ```java
 SchemaHandle country = s.get("signUp").field("country");
@@ -1302,7 +1308,7 @@ SchemaHandle country = s.get("signUp").field("country");
 FeaturevisorUnsubscribe stop = country.subscribe(() -> render(country.getOptions()));
 ```
 
-A datafile that changes none of these calls nothing. `s.close()` stops every listener the instance started and removes its module from the Featurevisor instance.
+A change that touches none of these calls nothing. `s.close()` stops every listener the instance started and removes its module from the Featurevisor instance.
 
 ### Values in other shapes
 
@@ -1343,6 +1349,8 @@ A schemas instance reports through the same [diagnostics](#diagnostics), so a sc
 | `schema_read_skipped`        | `ifMissing: skip` let a value pass without its limit, at `DEBUG`                                                                                  |
 
 Each but the last fails the value closed, with the issue [Read the issues](#read-the-issues) lists for it. They are reported once until the next datafile, for each schema and what went wrong in it. `schema_read_skipped` is reported every time, so telemetry can count what passed without its limit. `details` holds `schemaKey` and what applies, such as `keyword`, `read`, `check` or `path`.
+
+A limit looked up by another field waits while that field has no value, null included, since the form is not filled in yet: the limit is left out and nothing is reported, unless its `ifMissing` gives a `value`, which is used. A key the table lacks without `ifMissing` still fails closed with `schema_read_missing`.
 
 ## Close
 
@@ -1434,7 +1442,7 @@ mvn -q -pl featurevisor-schemas exec:java -Dexec.mainClass=com.featurevisor.cli.
   -Dexec.args="test --project-directory-path=/path/to/featurevisor-project --only-failures"
 ```
 
-Running from `featurevisor-schemas` puts the [schemas](#schemas) artifact beside the SDK, so schema specs validate their values as the JavaScript CLI does. From `featurevisor-sdk` alone the other specs run as before, and each schema spec case fails asking for `featurevisor-schemas`. A schema assertion can give `stickyFeatures` and `stickyVariables`, which the flags and variables its conditions and limits read take in place of their own, and `expectedConstraints`, the [constraints](#read-constraints-and-choices) a field has for the value, such as `{ path: [taxId], required: true }` or `{ path: [invites], minItems: 2 }`. Only the members it names are compared, and one the handle lacks is absent, not defaulted. `expectedExcluded` lists the fields the view of the value leaves out, as paths, such as `[[taxId], [invites, 0, name]]`. Every field listed must be excluded and no other, in any order, and `[]` expects none. A spec that `featurevisor lint` refuses stops the run with that error, and no test runs.
+Running from `featurevisor-schemas` puts the [schemas](#schemas) artifact beside the SDK, so schema specs validate their values as the JavaScript CLI does. From `featurevisor-sdk` alone the other specs run as before, and each schema spec case fails asking for `featurevisor-schemas`. A schema assertion can give `stickyFeatures` and `stickyVariables`, which the flags and variables its conditions and limits read take in place of their own, and `expectedConstraints`, the [constraints](#read-constraints-and-choices) a field has for the value, such as `{ path: [taxId], required: true }` or `{ path: [invites], minItems: 2 }`. Only the members it names are compared, and one the handle lacks is absent, not defaulted. `expectedExcluded` lists the fields the view of the value leaves out, as paths, such as `[[taxId], [invites, 0, name]]`. Every field listed must be excluded and no other, in any order, and `[]` expects none. A spec that `featurevisor lint` refuses fails each of its cases with the refusals that belong to that case, the spec's own and those under its assertion, without building anything for it, and the other specs run. A path in `expectedConstraints` or `expectedExcluded` is a list of keys and indexes, so a key that holds a dot is a key.
 
 See [Testing](https://featurevisor.com/docs/testing/) for authoring specs and [Checks](https://featurevisor.com/docs/testing/#checks) for check syntax and operators.
 

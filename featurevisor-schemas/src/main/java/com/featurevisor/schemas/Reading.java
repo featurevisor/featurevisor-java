@@ -50,9 +50,17 @@ final class Reading {
         }
     }
 
+    /** Whether excluded fields, and those of variants the value is not, stay, so what is left out is only what holds no value, as a saved record is judged. */
+    private final boolean keepExcluded;
+
     Reading(Views.Adjust adjust, Resolver resolve) {
+        this(adjust, resolve, false);
+    }
+
+    Reading(Views.Adjust adjust, Resolver resolve, boolean keepExcluded) {
         this.adjust = adjust;
         this.resolve = resolve;
+        this.keepExcluded = keepExcluded;
     }
 
     /** Whether a value says nothing was entered: null, NaN, or text that is empty or all white space. */
@@ -159,7 +167,7 @@ final class Reading {
             Object given = entry.getValue();
             Object field = properties != null && properties.containsKey(key) ? properties.get(key) : additional;
             if (!(field instanceof Map)) continue;
-            boolean absent = isExcluded(field)
+            boolean absent = (!keepExcluded && isExcluded(field))
                 || (isBlank(given) && "absent".equals(Json.get(Engine.resolveNode(field, resolve), "blank")));
             Object found = absent ? null : read(field, given, depth);
             // An optional object left with no values, as a form's untouched group is, is not there.
@@ -183,7 +191,7 @@ final class Reading {
         Map<String, Object> variant = Variants.variantFor(node, value, resolve);
         if (variant != null) {
             // Fields of a variant the value is not are left over from another choice, as an excluded one is.
-            List<String> stray = Variants.strayFields(node, value, resolve);
+            List<String> stray = keepExcluded ? List.of() : Variants.strayFields(node, value, resolve);
             Object own = value;
             if (!stray.isEmpty()) {
                 Map<String, Object> copy = new LinkedHashMap<>(Json.map(value));

@@ -175,6 +175,14 @@ final class Keywords {
      * can use, unless the read says to skip the keyword or what to use instead. {@code null} counts as
      * no value, since no keyword takes it.
      */
+    /** Whether a source is a lookup keyed by a field of the object around, which has no value yet. */
+    private static boolean waitsForKey(Map<String, Object> source, Object around) {
+        if (!(source.get("lookup") instanceof Map) || !(source.get("key") instanceof Map)) return false;
+        Object input = ((Map<?, ?>) source.get("key")).get("input");
+        if (!(input instanceof String)) return false;
+        return noValue(Engine.readInput(around, (String) input));
+    }
+
     static Resolved resolveKeywords(Map<String, Object> node, List<String> names, Reader read, Object around) {
         Map<String, Object> rules = new LinkedHashMap<>(node);
         Resolved resolved = new Resolved(rules);
@@ -183,6 +191,13 @@ final class Keywords {
             Object value = readSource(source, read, around);
             if (noValue(value)) {
                 Object ifMissing = source.get("ifMissing");
+                // A form not filled in yet has no value for a field a lookup is keyed by, which is no fault of the
+                // schema's, so the limit waits for it, as an entry waits, and says nothing. A value ifMissing gives
+                // is what the author said to use without one.
+                if (!(ifMissing instanceof Map) && waitsForKey(source, around)) {
+                    rules.remove(keyword);
+                    continue;
+                }
                 if ("skip".equals(ifMissing)) {
                     resolved.skipped.add(new String[] {keyword, describeSource(source)});
                     rules.remove(keyword);

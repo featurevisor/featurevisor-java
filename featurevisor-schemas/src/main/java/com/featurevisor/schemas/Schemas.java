@@ -156,13 +156,21 @@ public final class Schemas implements AutoCloseable {
         return store.entry(key) != null;
     }
 
-    /** Calls back on every datafile the SDK instance accepts, until closed. */
+    /**
+     * Calls back on every datafile the SDK instance accepts, and every change of its context or sticky values,
+     * until closed.
+     */
     FeaturevisorUnsubscribe listen(Runnable callback) {
         FeaturevisorUnsubscribe[] stop = new FeaturevisorUnsubscribe[1];
-        FeaturevisorUnsubscribe subscription = store.f.on(FeaturevisorEventName.DATAFILE_SET, details -> callback.run());
+        List<FeaturevisorUnsubscribe> subscriptions = new java.util.ArrayList<>();
+        for (FeaturevisorEventName event : new FeaturevisorEventName[] {
+            FeaturevisorEventName.DATAFILE_SET, FeaturevisorEventName.CONTEXT_SET,
+            FeaturevisorEventName.STICKY_FEATURES_SET, FeaturevisorEventName.STICKY_VARIABLES_SET }) {
+            subscriptions.add(store.f.on(event, details -> callback.run()));
+        }
         stop[0] = () -> {
             listeners.remove(stop[0]);
-            subscription.unsubscribe();
+            for (FeaturevisorUnsubscribe each : subscriptions) each.unsubscribe();
         };
         listeners.add(stop[0]);
         return stop[0];

@@ -177,6 +177,8 @@ final class Store implements Resolver {
      */
     @Override
     public Validator compile(Object node) {
+        // The value of an open object that allows any value, which no rule judges.
+        if (node == ANY_VALUE) return Validator.NONE;
         if (!(node instanceof Map)) return Engine.compileNode(node, this);
         Identity key = new Identity(node);
         Validator validate = nodes.get(key);
@@ -236,10 +238,10 @@ final class Store implements Resolver {
             return found;
         }
 
-        /** Whether it has mutations, so its form data is read again under what it read. */
-        boolean holdsMutations() {
+        /** Whether it has mutations or variants, so its form data is read again under what it read. */
+        boolean readsFormAgain() {
             Boolean found = mutating;
-            if (found == null) mutating = found = Views.holdsMutations(entry, Store.this);
+            if (found == null) mutating = found = Views.readsFormAgain(entry, Store.this);
             return found;
         }
 
@@ -674,9 +676,17 @@ final class Store implements Resolver {
         final boolean excluded;
         /** Whether the path names no one value, outside a view or past {@code []} or {@code *}, so any variant can be there. */
         final boolean open;
+        /** Whether an object the field sits in is read only, which makes the field read only too. */
+        final boolean readOnly;
 
         Location(Object node, List<String> mpath, List<Messages.Scope> scopes, Object value, boolean required, String dependentOn,
                 Object around, boolean excluded, boolean open) {
+            this(node, mpath, scopes, value, required, dependentOn, around, excluded, open, false);
+        }
+
+        Location(Object node, List<String> mpath, List<Messages.Scope> scopes, Object value, boolean required, String dependentOn,
+                Object around, boolean excluded, boolean open, boolean readOnly) {
+            this.readOnly = readOnly;
             this.node = node;
             this.mpath = mpath;
             this.scopes = scopes;
@@ -719,6 +729,20 @@ final class Store implements Resolver {
         return found != null || ((Map<?, ?>) value).containsKey(key) ? found : ConditionReader.ABSENT;
     }
 
+    /** The value of an open object that allows any value, {@code additionalProperties: true}, which no rule judges. */
+    private static final Map<String, Object> ANY_VALUE = Collections.unmodifiableMap(new java.util.LinkedHashMap<>());
+
+    /**
+     * The node of an open object's values: its {@code additionalProperties} schema, or any value where it is
+     * {@code true}, though not in variants no value has chosen, whose {@code true} only says nobody can tell an
+     * extra key yet.
+     */
+    private static Object valuesNode(Map<String, Object> node) {
+        Object additional = node.get("additionalProperties");
+        if (additional instanceof Map) return additional;
+        return Boolean.TRUE.equals(additional) && !(node instanceof Variants.Unchosen) ? ANY_VALUE : null;
+    }
+
     private static boolean hasField(Map<String, Object> node, String key) {
         return node.get("properties") instanceof Map && ((Map<?, ?>) node.get("properties")).containsKey(key);
     }
@@ -742,6 +766,7 @@ final class Store implements Resolver {
         String dependentOn = null;
         Object around = null;
         boolean excluded = false;
+        boolean readOnly = false;
         boolean open = walk == null || walk.open;
         List<String> mpath = new ArrayList<>(startMpath);
         List<Messages.Scope> scopes = new ArrayList<>(startScopes);
@@ -757,6 +782,9 @@ final class Store implements Resolver {
             // A nullable branch can lead back to the node it is in, which no path goes through.
             List<Object> passed = new ArrayList<>();
             Object resolved = adjust != null ? adjust.apply(node, value) : node;
+            // An object that is read only makes every field inside it read only, as excluded reaches them.
+            readOnly = readOnly || Boolean.TRUE.equals(Json.get(Engine.annotationsOf(node, resolve), "readOnly"))
+                || Boolean.TRUE.equals(Json.get(Json.get(resolved, "annotations"), "readOnly"));
             Map<String, Object> current;
             while (true) {
                 current = Json.map(resolved);
@@ -806,8 +834,8 @@ final class Store implements Resolver {
                     // can say the field does not apply, and it is judged rather than let through.
                     excluded = excluded || (Boolean.TRUE.equals(Json.get(node, "excluded")) && (walk == null || index >= walk.from));
                     mpath.add(step.key);
-                } else if (current.get("additionalProperties") instanceof Map) {
-                    node = current.get("additionalProperties");
+                } else if (valuesNode(current) != null) {
+                    node = valuesNode(current);
                     mpath.add("*");
                 } else {
                     return null;
@@ -820,8 +848,8 @@ final class Store implements Resolver {
             }
 
             if (step.kind == Paths.Kind.VALUES) {
-                if (!(current.get("additionalProperties") instanceof Map)) return null;
-                node = current.get("additionalProperties");
+                if (valuesNode(current) == null) return null;
+                node = valuesNode(current);
                 mpath.add("*");
                 // `*` names no one value.
                 open = true;
@@ -843,6 +871,6 @@ final class Store implements Resolver {
             }
         }
 
-        return new Location(node, mpath, scopes, value, required, dependentOn, around, excluded, open);
+        return new Location(node, mpath, scopes, value, required, dependentOn, around, excluded, open, readOnly);
     }
 }

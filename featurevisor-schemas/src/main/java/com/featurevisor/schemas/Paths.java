@@ -71,6 +71,14 @@ final class Paths {
                 index++;
             } else if (character == '[') {
                 flush(key, steps);
+                if (index + 1 < path.length() && (path.charAt(index + 1) == '"' || path.charAt(index + 1) == '\'')) {
+                    Object[] quoted = readQuoted(path, index + 1);
+                    if (quoted != null) {
+                        steps.add(Step.key((String) quoted[0]));
+                        index = (Integer) quoted[1] + 1;
+                        continue;
+                    }
+                }
                 int end = path.indexOf(']', index);
                 String inside = end == -1 ? path.substring(index + 1) : path.substring(index + 1, end);
                 if (inside.isEmpty()) steps.add(Step.ITEMS);
@@ -105,26 +113,88 @@ final class Paths {
         key.setLength(0);
     }
 
-    /** A path as a field name with dots, such as {@code items.0.name}. */
-    static String format(List<?> path) {
-        StringBuilder text = new StringBuilder();
-        for (Object part : path) {
-            if (text.length() > 0) text.append('.');
-            text.append(part);
-        }
-        return text.toString();
+    /** Whether a key is written by a dot in a path, and not quoted: it holds no dot or bracket, is not empty, {@code *} or an index. */
+    static boolean readsAsKey(String key) {
+        return !key.isEmpty() && !key.equals("*") && !isIndex(key) && key.indexOf('.') < 0 && key.indexOf('[') < 0 && key.indexOf(']') < 0;
     }
 
-    /** A handle's path, such as {@code items[].name}. */
-    static String formatSteps(List<Step> steps) {
-        StringBuilder text = new StringBuilder();
-        for (Step step : steps) {
-            String part = String.valueOf(step.part());
-            // A list's items follow their list without a dot.
-            if (text.length() > 0 && !part.equals("[]")) text.append('.');
-            text.append(part);
+    /** A path with a key after it: by a dot, or quoted in brackets as JSON quotes text where a path would read the key otherwise. */
+    static String joinKey(String at, String key) {
+        if (!readsAsKey(key)) return at + "[" + Json.stringify(key) + "]";
+        return at.isEmpty() ? key : at + "." + key;
+    }
+
+    /** Two paths as one, the second written from where the first ends, which may start with a bracket. */
+    static String joinPaths(String at, String path) {
+        if (at.isEmpty() || path.isEmpty()) return at + path;
+        return path.charAt(0) == '[' ? at + path : at + "." + path;
+    }
+
+    /** A path of keys with dots, as conditions write the fields they read, put after a node's path, a key quoted where a path would read it otherwise. */
+    static String joinDots(String at, String path) {
+        if (path.isEmpty()) return at;
+        String joined = at;
+        for (String key : path.split("\\.", -1)) joined = joinKey(joined, key);
+        return joined;
+    }
+
+    /**
+     * A path as a field name with dots, such as {@code items.0.name}, the names forms give their inputs: indexes
+     * by dots, and keys quoted in brackets where a path would read them otherwise.
+     */
+    static String format(List<?> path) {
+        if (path.size() == 1 && path.get(0) instanceof String && readsAsKey((String) path.get(0))) return (String) path.get(0);
+        String text = "";
+        for (Object part : path) {
+            if (part instanceof Number) text = text.isEmpty() ? String.valueOf(part) : text + "." + part;
+            else text = joinKey(text, String.valueOf(part));
         }
-        return text.toString();
+        return text;
+    }
+
+    /**
+     * A handle's path, the one writer of paths: keys by dots, each quoted in brackets where a path would read it
+     * otherwise, such as {@code labels["member.joined"]}, indexes by dots, {@code []} for every item and
+     * {@code *} for every value.
+     */
+    static String formatSteps(List<Step> steps) {
+        String text = "";
+        for (Step step : steps) {
+            if (step.kind == Kind.KEY) text = joinKey(text, step.key);
+            else if (step.kind == Kind.INDEX) text = text.isEmpty() ? String.valueOf(step.index) : text + "." + step.index;
+            else if (step.kind == Kind.ITEMS) text += "[]";
+            else text = text.isEmpty() ? "*" : text + ".*";
+        }
+        return text;
+    }
+
+    /**
+     * The text of a key quoted in brackets, from the quote at {@code start}, and where the bracket after it closes,
+     * or null where no bracket follows the closing quote. A backslash escapes the next character, and double quotes
+     * read as JSON reads them.
+     */
+    private static Object[] readQuoted(String path, int start) {
+        char quote = path.charAt(start);
+        for (int index = start + 1; index < path.length(); index++) {
+            char each = path.charAt(index);
+            if (each == '\\') {
+                index++;
+                continue;
+            }
+            if (each != quote) continue;
+            if (index + 1 >= path.length() || path.charAt(index + 1) != ']') return null;
+            String inside = path.substring(start + 1, index);
+            String key = inside.replaceAll("\\\\(.)", "$1");
+            if (quote == '"') {
+                try {
+                    key = new com.fasterxml.jackson.databind.ObjectMapper().readValue("\"" + inside + "\"", String.class);
+                } catch (Exception unknown) {
+                    // An escape JSON does not know stands for the character after it.
+                }
+            }
+            return new Object[] {key, index + 1};
+        }
+        return null;
     }
 
     /** The message path of a field: keys, {@code []} for items and {@code *} for an open object's values. */

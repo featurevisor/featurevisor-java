@@ -63,15 +63,19 @@ final class Derived {
         return false;
     }
 
-    /** Whether a choice is between booleans, such as {@code const: true} for accepting terms. */
-    private static boolean isBooleanChoice(List<Object> values) {
+    /**
+     * Whether choices are a box to tick: booleans, null aside, with one answer, such as {@code const: true} for
+     * accepting terms. Two answers, {@code true} and {@code false}, are a yes or no question, which no unticked box
+     * can answer.
+     */
+    private static boolean isBox(List<Object> values) {
         if (values == null) return false;
         boolean some = false;
         for (Object value : values) {
             if (value instanceof Boolean) some = true;
             else if (value != null) return false;
         }
-        return some;
+        return some && !(values.contains(true) && values.contains(false));
     }
 
     /**
@@ -80,10 +84,10 @@ final class Derived {
      * chosen as an empty list, so each passes unless its rules say otherwise.
      */
     private static boolean emptyFails(Map<String, Object> rules, Resolver resolve) {
-        if ("boolean".equals(rules.get("type"))) return false;
         if ("array".equals(rules.get("type"))) return rules.get("minItems") instanceof Number && Json.number(rules.get("minItems")) > 0;
         List<Object> values = valuesOf(rules, resolve);
-        return !isBooleanChoice(values) || !values.contains(false);
+        if (values == null) return !"boolean".equals(rules.get("type"));
+        return !isBox(values) || !values.contains(false);
     }
 
     private static Integer integer(Object value) {
@@ -182,11 +186,11 @@ final class Derived {
         if (properties == null) return;
         List<?> required = node.get("required") instanceof List ? (List<?>) node.get("required") : List.of();
         for (Map.Entry<String, Object> entry : properties.entrySet()) {
-            String path = prefix + entry.getKey();
+            String path = Paths.joinKey(prefix, entry.getKey());
             T found = read.apply(entry.getValue(), required.contains(entry.getKey()));
             if (found != null) result.put(path, found);
             Map<String, Object> child = rulesOf(entry.getValue(), resolve);
-            if (isObjectNode(child)) walk(child, path + ".", resolve, read, result, seen);
+            if (isObjectNode(child)) walk(child, path, resolve, read, result, seen);
         }
     }
 
@@ -337,7 +341,7 @@ final class Derived {
 
     private static RenderAs renderAsOf(Map<String, Object> resolved, Resolver resolve, Seen seen) {
         if (resolved.get("enum") instanceof List || resolved.containsKey("const") || Engine.isConstList(resolved, resolve)) {
-            return isBooleanChoice(valuesOf(resolved, resolve)) ? RenderAs.BOOLEAN : RenderAs.SELECT;
+            return isBox(valuesOf(resolved, resolve)) ? RenderAs.BOOLEAN : RenderAs.SELECT;
         }
         if (resolved.get("oneOf") instanceof List) {
             // A nullable field is what its other branch is.

@@ -41,6 +41,8 @@ final class Engine {
         // The params are this issue's own, so the title goes in them.
         String title = at.title != null ? at.title : at.listTitle;
         if (title != null) params.put("title", title);
+        // An open object's value's key, so a message can name which, never over a key of the issue's own.
+        if (at.valueKey != null && !params.containsKey("key")) params.put("key", at.valueKey);
         String message = Messages.choose(code, params, at, run.sources(), ownMessage);
         run.issues.add(new SchemaIssue(message, new ArrayList<>(at.path()), code, params, run.schema, null));
     }
@@ -1062,9 +1064,14 @@ final class Engine {
             };
             Map<String, Object> node = current instanceof Map ? Json.map(current) : new LinkedHashMap<>();
             Variants.Found variants = Variants.variantsOf(node, resolve);
-            // Which variant it is, is always asked for, and a variant can ask for its own fields.
-            if (variants != null && variants.key.equals(key)) at.add("oneOf");
-            else if (!asks.test(node) && branchWith(node, asks) != null) {
+            // Which variant it is, is always asked for while there are variants, so only a change to which branches
+            // there are is about it, never one inside a branch. A variant can ask for its own fields.
+            if (variants != null && variants.key.equals(key)) {
+                at.add("oneOf");
+                at.add(ANY_BRANCH);
+                return false;
+            }
+            if (!asks.test(node) && branchWith(node, asks) != null) {
                 at.add("oneOf");
                 at.add(ANY_BRANCH);
                 at.addAll(list);
@@ -1086,6 +1093,8 @@ final class Engine {
      */
     private static boolean asksFor(Map<String, Object> operation, List<Object> rule, SchemaIssue issue) {
         if (!issue.getCode().equals("required")) return true;
+        // A change to which branches there are is about the field that tells them apart, whatever it does.
+        if (!rule.isEmpty() && ANY_BRANCH.equals(rule.get(rule.size() - 1))) return true;
         Object own = operation.get("own");
         Object key = issue.getParams().get("key");
         if (own instanceof List) return ((List<?>) own).contains(issue.getParams().get("dependentOn") != null

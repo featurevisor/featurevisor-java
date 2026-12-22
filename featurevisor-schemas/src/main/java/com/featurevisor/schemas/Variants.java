@@ -114,6 +114,11 @@ final class Variants {
         return known;
     }
 
+    /** The node of a variant no value has chosen yet, which takes any key only until one is chosen. */
+    static final class Unchosen extends LinkedHashMap<String, Object> {
+        private static final long serialVersionUID = 1L;
+    }
+
     /** The variants a node has, or null for one that has none. */
     static Found variantsOf(Map<String, Object> node, Resolver resolve) {
         Known known = knownOf(node, resolve);
@@ -172,7 +177,7 @@ final class Variants {
         List<Object> unique = new ArrayList<>();
         for (Object key : required) if (!unique.contains(key)) unique.add(key);
 
-        Map<String, Object> settled = new LinkedHashMap<>();
+        Map<String, Object> settled = index == -1 ? new Unchosen() : new LinkedHashMap<>();
         settled.put("type", "object");
         Map<String, Object> choice = new LinkedHashMap<>();
         choice.put(found.key, choiceOf(node, found, resolve));

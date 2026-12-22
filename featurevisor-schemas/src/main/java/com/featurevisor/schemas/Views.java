@@ -182,6 +182,12 @@ final class Views {
         return someNode(node, resolve, each -> each.get("issues") instanceof List && !((List<?>) each.get("issues")).isEmpty());
     }
 
+    /** Whether a schema has mutations or variants at any depth, through references, so how its form data reads depends on what was read. */
+    static boolean readsFormAgain(Object node, Resolver resolve) {
+        return someNode(node, resolve, each -> (each.get("mutations") instanceof List && !((List<?>) each.get("mutations")).isEmpty())
+            || Variants.variantsOf(each, resolve) != null);
+    }
+
     /** Whether a schema has mutations at any depth, through references, which can change how its form data reads. */
     static boolean holdsMutations(Object node, Resolver resolve) {
         return someNode(node, resolve, each -> each.get("mutations") instanceof List && !((List<?>) each.get("mutations")).isEmpty());
@@ -237,6 +243,11 @@ final class Views {
             }
             return false;
         });
+    }
+
+    /** The path of a node's child, as {@code forEachChild} names it: a key, its items or its values, or a branch at its own. */
+    private static String childPath(String at, String name, String many) {
+        return name != null ? Paths.joinKey(at, name) : "[]".equals(many) ? at + "[]" : many != null ? Paths.joinPaths(at, "*") : at;
     }
 
     private interface ChildMap {
@@ -509,15 +520,9 @@ final class Views {
         return values;
     }
 
-    /** A field path joined as {@link #readsOf} writes them: dots between keys, and {@code []} after a list. */
-    private static String joinRead(String at, String path) {
-        return at.isEmpty() ? path : at + "." + path;
-    }
-
     /** A path relative to a node, which may be the node's own or start at its items, joined to the node's. */
     private static String placed(String at, String path) {
-        if (path.isEmpty()) return at;
-        return path.charAt(0) == '[' ? at + path : joinRead(at, path);
+        return Paths.joinPaths(at, path);
     }
 
     /**
@@ -536,12 +541,12 @@ final class Views {
     private static void readsIn(Object value, String at, List<String> seen, String owner, Resolver resolve, List<String> reads) {
         Map<String, Object> current = Json.map(value);
         if (current == null) return;
-        Joiner join = path -> joinRead(at, path);
+        Joiner join = path -> Paths.joinDots(at, path);
         // A lookup's key is a field beside this one, which nothing names from the field itself.
         if (owner != null) {
             for (String keyword : Keywords.readKeywords(current)) {
                 Keywords.inputsOfSource(current.get(keyword), path -> {
-                    String read = joinRead(owner, path);
+                    String read = Paths.joinDots(owner, path);
                     if (!reads.contains(read)) reads.add(read);
                 });
             }
@@ -560,11 +565,11 @@ final class Views {
         }
         // What tells variants apart is read, to know which fields there are.
         Variants.Found variants = Variants.variantsOf(current, resolve);
-        if (variants != null && !reads.contains(join.of(variants.key))) reads.add(join.of(variants.key));
+        if (variants != null && !reads.contains(Paths.joinKey(at, variants.key))) reads.add(Paths.joinKey(at, variants.key));
         // A key that brings others is read, to know whether they are required.
         if (current.get("dependentRequired") instanceof Map) {
             for (Object trigger : ((Map<?, ?>) current.get("dependentRequired")).keySet()) {
-                if (!reads.contains(join.of((String) trigger))) reads.add(join.of((String) trigger));
+                if (!reads.contains(Paths.joinKey(at, (String) trigger))) reads.add(Paths.joinKey(at, (String) trigger));
             }
         }
         String key = Json.string(current.get("schema"));
@@ -574,7 +579,7 @@ final class Views {
             readsIn(Engine.referenceOf(current, resolve), at, inside, owner, resolve, reads);
         }
         forEachChild(current, (child, name, many) -> {
-            String path = name != null ? join.of(name) : "[]".equals(many) ? at + "[]" : many != null ? join.of(many) : at;
+            String path = childPath(at, name, many);
             readsIn(child, path, seen, name != null || "*".equals(many) ? at : owner, resolve, reads);
             return child;
         });
@@ -644,7 +649,7 @@ final class Views {
             Object part = path.get(index);
             if ("properties".equals(part) && next instanceof String) {
                 owner = at;
-                at = placed(at, (String) next);
+                at = Paths.joinKey(at, (String) next);
                 before = Json.get(Json.get(before, "properties"), (String) next);
                 index += 2;
             } else if ("items".equals(part)) {
@@ -742,7 +747,7 @@ final class Views {
                 }
             }
             List<String> fields = new ArrayList<>();
-            for (String name : names) fields.add(placed(written.at, name));
+            for (String name : names) fields.add(Paths.joinKey(written.at, name));
             return fields;
         }
         return written.at.isEmpty() ? List.of() : List.of(written.at);
@@ -860,7 +865,7 @@ final class Views {
             return;
         }
         forEachChild(node, (child, name, many) -> {
-            String path = name != null ? joinRead(at, name) : "[]".equals(many) ? at + "[]" : many != null ? joinRead(at, many) : at;
+            String path = childPath(at, name, many);
             if ((name != null || many != null) && !found.contains(path)) found.add(path);
             inside(child, path, seen, resolve, found);
             return child;
@@ -880,13 +885,13 @@ final class Views {
             return;
         }
         forEachChild(node, (child, name, many) -> {
-            String path = name != null ? joinRead(at, name) : "[]".equals(many) ? at + "[]" : many != null ? joinRead(at, many) : at;
+            String path = childPath(at, name, many);
             if (name != null && holdsObjectField(child, resolve)) {
                 List<String> own = new ArrayList<>();
                 ownFields(child, seen, own, resolve);
                 List<String> found = new ArrayList<>();
                 inside(child, path, seen, resolve, found);
-                for (String read : found) for (String field : own) add.accept(read, joinRead(path, field));
+                for (String read : found) for (String field : own) add.accept(read, Paths.joinKey(path, field));
             }
             optionals(child, path, seen, resolve, add);
             return child;
@@ -903,10 +908,10 @@ final class Views {
             Map<String, List<String>> index, BiConsumer<String, String> add, List<Entry> entries, List<Hide> hides) {
         Map<String, Object> current = Json.map(value);
         if (current == null) return;
-        Joiner join = path -> joinRead(at, path);
+        Joiner join = path -> Paths.joinDots(at, path);
         if (owner != null) {
             for (String keyword : Keywords.readKeywords(current)) {
-                Keywords.inputsOfSource(current.get(keyword), path -> add.accept(joinRead(owner, path), at));
+                Keywords.inputsOfSource(current.get(keyword), path -> add.accept(Paths.joinDots(owner, path), at));
             }
         }
         List<Write> writes = writesOf(current, resolve);
@@ -950,11 +955,11 @@ final class Views {
         // Choosing another variant takes away the fields of the one before.
         Variants.Found variants = Variants.variantsOf(current, resolve);
         if (variants != null) {
-            String by = join.of(variants.key);
+            String by = Paths.joinKey(at, variants.key);
             for (Variants.Branch branch : variants.branches) {
                 for (String name : Json.map(branch.node.get("properties")).keySet()) {
-                    add.accept(by, join.of(name));
-                    if (!name.equals(variants.key)) hides.add(new Hide(by, join.of(name)));
+                    add.accept(by, Paths.joinKey(at, name));
+                    if (!name.equals(variants.key)) hides.add(new Hide(by, Paths.joinKey(at, name)));
                 }
             }
         }
@@ -962,7 +967,7 @@ final class Views {
             for (Map.Entry<?, ?> trigger : ((Map<?, ?>) current.get("dependentRequired")).entrySet()) {
                 List<String> names = new ArrayList<>();
                 namesIn(trigger.getValue(), names);
-                for (String name : names) add.accept(join.of((String) trigger.getKey()), join.of(name));
+                for (String name : names) add.accept(Paths.joinKey(at, (String) trigger.getKey()), Paths.joinKey(at, name));
             }
         }
         String key = Json.string(current.get("schema"));
@@ -972,7 +977,7 @@ final class Views {
             dependentsIn(Engine.referenceOf(current, resolve), at, inside, owner, resolve, index, add, entries, hides);
         }
         forEachChild(current, (child, name, many) -> {
-            String path = name != null ? join.of(name) : "[]".equals(many) ? at + "[]" : many != null ? join.of(many) : at;
+            String path = childPath(at, name, many);
             dependentsIn(child, path, seen, name != null || "*".equals(many) ? at : owner, resolve, index, add, entries, hides);
             return child;
         });
@@ -993,8 +998,8 @@ final class Views {
         String path = "";
         List<Integer> indexes = new ArrayList<>();
         for (Paths.Step step : steps) {
-            if (step.kind == Paths.Kind.KEY) path = joinRead(path, step.key);
-            else if (step.kind == Paths.Kind.VALUES) path = joinRead(path, "*");
+            if (step.kind == Paths.Kind.KEY) path = Paths.joinKey(path, step.key);
+            else if (step.kind == Paths.Kind.VALUES) path = Paths.joinPaths(path, "*");
             else {
                 path = path + "[]";
                 if (step.kind == Paths.Kind.INDEX) indexes.add(step.index);
@@ -1009,21 +1014,32 @@ final class Views {
      * {@code items.2.room} is {@code items.2.price}. A list they do not share keeps {@code []}.
      */
     static String placeIndexes(String dependent, String changed, List<Integer> indexes) {
-        String[] parts = dependent.split("\\[\\]", -1);
-        String[] changedParts = changed.split("\\[\\]", -1);
-        StringBuilder out = new StringBuilder(parts[0]);
-        for (int list = 1; list < parts.length; list++) {
-            // The same list in both, reached by the same fields, and an index the change names.
-            boolean shared = list - 1 < indexes.size()
-                && String.join("[]", Arrays.copyOfRange(parts, 0, list)).equals(String.join("[]", Arrays.copyOfRange(changedParts, 0, Math.min(list, changedParts.length))));
-            if (!shared) {
-                out.append("[]").append(String.join("[]", Arrays.copyOfRange(parts, list, parts.length)));
-                return out.toString();
+        List<Paths.Step> steps = Paths.parse(dependent);
+        List<Paths.Step> changedSteps = Paths.parse(changed);
+        List<Paths.Step> placed = new ArrayList<>();
+        int list = 0;
+        boolean unshared = false;
+        for (int at = 0; at < steps.size(); at++) {
+            Paths.Step step = steps.get(at);
+            if (step.kind != Paths.Kind.ITEMS || unshared) {
+                placed.add(step);
+                continue;
             }
-            if (out.length() > 0) out.append('.');
-            out.append(indexes.get(list - 1)).append(parts[list]);
+            // The same list in both, reached by the same fields, and an index the change names.
+            boolean shared = list < indexes.size();
+            for (int index = 0; shared && index <= at; index++) shared = sameStep(steps.get(index), index < changedSteps.size() ? changedSteps.get(index) : null);
+            if (!shared) {
+                unshared = true;
+                placed.add(step);
+                continue;
+            }
+            placed.add(Paths.Step.index(indexes.get(list++)));
         }
-        return out.toString();
+        return Paths.formatSteps(placed);
+    }
+
+    private static boolean sameStep(Paths.Step step, Paths.Step other) {
+        return other != null && step.kind == other.kind && (step.kind != Paths.Kind.KEY || step.key.equals(other.key));
     }
 
     /**
@@ -1031,10 +1047,10 @@ final class Views {
      * mutations applied for the value at it, inside the objects and rows the value holds, and those of
      * them without a value. A field with no key is absent, as validation reads it.
      */
-    static SchemaProgress progressOf(Object node, Object value, Adjust adjust, Resolver resolve) {
+    static SchemaProgress progressOf(Object node, Object value, Adjust adjust, Resolver resolve, Keywords.Reader read) {
         List<String> required = new ArrayList<>();
         List<String> missing = new ArrayList<>();
-        progressIn(node, "", value, new ArrayList<>(), adjust, resolve, required, missing);
+        progressIn(node, "", value, new ArrayList<>(), adjust, resolve, read, required, missing);
         return new SchemaProgress(required, missing);
     }
 
@@ -1056,7 +1072,7 @@ final class Views {
         return false;
     }
 
-    private static void progressIn(Object current, String at, Object value, List<String> seen, Adjust adjust, Resolver resolve,
+    private static void progressIn(Object current, String at, Object value, List<String> seen, Adjust adjust, Resolver resolve, Keywords.Reader read,
             List<String> required, List<String> missing) {
         Object resolved = adjust.apply(current, value);
         List<String> followed = new ArrayList<>(seen);
@@ -1072,7 +1088,7 @@ final class Views {
             Object branch = Variants.variantFor(node, value, resolve);
             if (branch == null && node.get("oneOf") instanceof List) branch = Engine.soleBranch(node, value, resolve);
             if (branch != null) {
-                progressIn(branch, at, value, followed, adjust, resolve, required, missing);
+                progressIn(branch, at, value, followed, adjust, resolve, read, required, missing);
                 return;
             }
         }
@@ -1081,7 +1097,7 @@ final class Views {
             if (!node.containsKey("items")) return;
             List<?> list = (List<?>) value;
             for (int index = 0; index < list.size(); index++) {
-                progressIn(node.get("items"), joinRead(at, String.valueOf(index)), list.get(index), followed, adjust, resolve,
+                progressIn(node.get("items"), Paths.joinPaths(at, String.valueOf(index)), list.get(index), followed, adjust, resolve, read,
                     required, missing);
             }
             return;
@@ -1093,11 +1109,14 @@ final class Views {
             Object field = properties == null ? null : properties.get(name);
             // An object is no field to fill: its own required fields are, below.
             if (Boolean.TRUE.equals(Json.get(field, "excluded")) || Reading.holdsObject(field, resolve)) continue;
-            String path = joinRead(at, name);
+            String path = Paths.joinKey(at, name);
             Object given = ((Map<?, ?>) value).containsKey(name) ? ((Map<?, ?>) value).get(name) : NOT_GIVEN;
             required.add(path);
             // A list with nothing in it is missing, and so is a value that is no longer one of the field's choices.
-            if (given == NOT_GIVEN || (given instanceof List && ((List<?>) given).isEmpty()) || !isChoice(field, given, resolve)) missing.add(path);
+            // The choices it has now, such as those a lookup by another field gives.
+            Object choices = read != null && field instanceof Map && !Keywords.readKeywords(Json.map(field)).isEmpty()
+                ? Keywords.describeKeywords(Json.map(field), read, value) : field;
+            if (given == NOT_GIVEN || (given instanceof List && ((List<?>) given).isEmpty()) || !isChoice(choices, given, resolve)) missing.add(path);
         }
         if (properties != null) {
             // In name order, which every SDK can follow whatever its maps keep.
@@ -1106,10 +1125,10 @@ final class Views {
             for (String name : names) {
                 Object field = properties.get(name);
                 if (((Map<?, ?>) value).containsKey(name)) {
-                    progressIn(field, joinRead(at, name), ((Map<?, ?>) value).get(name), followed, adjust, resolve, required, missing);
+                    progressIn(field, Paths.joinKey(at, name), ((Map<?, ?>) value).get(name), followed, adjust, resolve, read, required, missing);
                 } else if (keys.containsKey(name) && !Boolean.TRUE.equals(Json.get(field, "excluded")) && Reading.holdsObject(field, resolve)) {
                     // A required object nothing was entered for counts what it asks for.
-                    progressIn(field, joinRead(at, name), new LinkedHashMap<String, Object>(), followed, adjust, resolve, required, missing);
+                    progressIn(field, Paths.joinKey(at, name), new LinkedHashMap<String, Object>(), followed, adjust, resolve, read, required, missing);
                 }
             }
         }

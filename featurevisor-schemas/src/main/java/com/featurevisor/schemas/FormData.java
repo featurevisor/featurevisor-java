@@ -153,15 +153,90 @@ final class FormData {
     }
 
     /** Keeps the row of objects an empty input sits in, so a row whose inputs were all empty is still posted. */
-    private static void keepRow(Map<String, Object> root, List<Paths.Step> steps, Object node, Resolver resolve) {
+    private static void keepRow(Map<String, Object> root, List<Paths.Step> steps, java.util.function.Function<List<Paths.Step>, Store.Location> find,
+            Resolver resolve) {
         for (int end = steps.size() - 1; end >= 0; end--) {
             if (steps.get(end).kind != Paths.Kind.INDEX) continue;
             List<Paths.Step> row = steps.subList(0, end + 1);
-            Store.Location located = Store.locate(resolve, node, row, List.of(), List.of(), null);
-            if (located != null && Derived.isObjectNode(Engine.resolveNode(located.node, resolve))) {
+            Store.Location located = find.apply(row);
+            Map<String, Object> rules = located == null ? null : Engine.resolveNode(located.node, resolve);
+            // A row that can be null is the object of its other branch.
+            if (rules != null && Derived.isObjectNode(Derived.nonNullBranch(rules, resolve))) {
                 setAt(root, row, new LinkedHashMap<String, Object>(), true);
                 return;
             }
+        }
+    }
+
+    /** Where each row a reading kept sits once its list is numbered from 0, by the index it was posted under, so the next reading finds each row's value. */
+    static final class Places {
+        Map<String, Places> keys;
+        List<Integer> order;
+        Map<Integer, Places> at;
+    }
+
+    /** The places of a reading's rows, before its lists are numbered from 0. */
+    private static Places placesOf(Object value) {
+        if (value instanceof Rows) {
+            Places places = new Places();
+            places.order = new ArrayList<>();
+            places.at = new java.util.HashMap<>();
+            for (Map.Entry<Integer, Object> row : ((Rows) value).byIndex.entrySet()) {
+                places.order.add(row.getKey());
+                Places inner = placesOf(row.getValue());
+                if (inner != null) places.at.put(row.getKey(), inner);
+            }
+            return places;
+        }
+        if (!(value instanceof Map)) return null;
+        Places places = null;
+        for (Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {
+            Places inner = placesOf(entry.getValue());
+            if (inner == null) continue;
+            if (places == null) {
+                places = new Places();
+                places.keys = new java.util.HashMap<>();
+            }
+            places.keys.put(String.valueOf(entry.getKey()), inner);
+        }
+        return places;
+    }
+
+    /**
+     * A name's steps with each index as the place its row has in the last reading, whose rows are numbered from 0,
+     * so the row's value is found. A row the last reading did not keep has no value, and reads as any row does.
+     */
+    private static List<Paths.Step> placedSteps(List<Paths.Step> steps, Places places) {
+        Places at = places;
+        List<Paths.Step> placed = new ArrayList<>();
+        for (Paths.Step step : steps) {
+            if (step.kind == Paths.Kind.KEY) {
+                at = at != null && at.keys != null ? at.keys.get(step.key) : null;
+                placed.add(step);
+                continue;
+            }
+            if (step.kind != Paths.Kind.INDEX) {
+                at = null;
+                placed.add(step);
+                continue;
+            }
+            boolean rows = at != null && at.order != null;
+            int position = rows ? at.order.indexOf(step.index) : -1;
+            at = rows ? at.at.get(step.index) : null;
+            if (position == -1) placed.add(Paths.Step.ITEMS);
+            else placed.add(position == step.index ? step : Paths.Step.index(position));
+        }
+        return placed;
+    }
+
+    /** What a reading gives: the value, and where its rows sit, for reading again. */
+    static final class FormReading {
+        final Object value;
+        final Places rows;
+
+        FormReading(Object value, Places rows) {
+            this.value = value;
+            this.rows = rows;
         }
     }
 
@@ -171,27 +246,41 @@ final class FormData {
     }
 
     /**
-     * Settles a value read from a form by its schema. A row of objects no input named reads as
-     * {@code {}}, so every row keeps its index, while other lists close their gaps. An unchecked box
-     * reads as {@code false}, and a required list with nothing chosen as {@code []}, since neither sends
-     * anything. That holds at every depth, so an object nothing was sent for holds them too, unless it is
-     * one of the objects around it, as in a schema that references itself. An optional one is filled only
-     * when that is all it requires, so one that needs a text field stays absent. {@code above} names those
-     * objects: a schema by its hash, which a view's copies keep, and any other object by itself.
+     * The rules a node has for a value: with the mutations that match it applied, through references, the variant
+     * the value chooses and a nullable one's other branch, as validating walks them.
+     */
+    private static Map<String, Object> rulesFor(Object node, Object value, Resolver resolve, Views.Adjust adjust) {
+        Object current = adjust.apply(node, value);
+        for (int depth = 0; depth <= Engine.MAX_REFERENCE_DEPTH; depth++) {
+            Map<String, Object> map = Json.map(current);
+            if (map == null) return null;
+            Object next;
+            if (map.get("schema") instanceof String) next = Engine.referenceOf(map, resolve);
+            else {
+                next = Variants.variantFor(map, value, resolve);
+                if (next == null) next = Derived.nullableOf(map, resolve, value);
+            }
+            if (next == null) return map;
+            current = adjust.apply(next, value);
+        }
+        return null;
+    }
+
+    /**
+     * Settles a value read from a form by its schema. An unchecked box reads as {@code false}, and a required list
+     * with nothing chosen as {@code []}, since neither sends anything. That holds at every depth, so a required
+     * object nothing was sent for holds them too, unless it is one of the objects around it, as in a schema that
+     * references itself. An optional object nothing was sent for stays absent, whatever it requires, as a form that
+     * never touched it leaves it. {@code above} names those objects: a schema by its hash, which a view's copies
+     * keep, and any other object by itself.
      */
     @SuppressWarnings("unchecked")
-    private static Object settle(Object node, Object value, Resolver resolve, List<Object> above, boolean absent) {
-        Map<String, Object> resolved = Engine.resolveNode(node, resolve, value);
-        Map<String, Object> rules = resolved == null ? null : Derived.nonNullBranch(resolved, resolve, value);
+    private static Object settle(Object node, Object value, Resolver resolve, Views.Adjust adjust, List<Object> above, boolean absent) {
+        Map<String, Object> rules = rulesFor(node, value, resolve, adjust);
         if (value instanceof List) {
             Object items = rules != null && "array".equals(rules.get("type")) ? rules.get("items") : null;
-            boolean rows = Derived.isObjectNode(Engine.resolveNode(items, resolve));
             List<Object> list = new ArrayList<>();
-            for (Object item : (List<?>) value) {
-                if (item != ConditionReader.ABSENT || rows) {
-                    list.add(settle(items, item == ConditionReader.ABSENT ? new LinkedHashMap<String, Object>() : item, resolve, above, false));
-                }
-            }
+            for (Object item : (List<?>) value) list.add(settle(items, item, resolve, adjust, above, false));
             return list;
         }
         Object self = rules == null ? null : rules.get("hash") != null ? rules.get("hash") : rules;
@@ -203,24 +292,18 @@ final class FormData {
         List<?> required = rules.get("required") instanceof List ? (List<?>) rules.get("required") : List.of();
         for (String key : new ArrayList<>(object.keySet())) {
             Object child = properties.containsKey(key) ? properties.get(key) : rules.get("additionalProperties");
-            object.put(key, settle(child, object.get(key), resolve, inside, false));
+            object.put(key, settle(child, object.get(key), resolve, adjust, inside, false));
         }
         for (Map.Entry<String, Object> property : properties.entrySet()) {
             String key = property.getKey();
             if (object.containsKey(key)) continue;
             String type = fieldType(property.getValue(), resolve);
-            if ("boolean".equals(type)) object.put(key, false);
+            // Only a box reads unticked as false. A yes or no question nobody answered is missing.
+            if (Derived.renderAs(property.getValue(), resolve) == RenderAs.BOOLEAN) object.put(key, false);
             else if ("array".equals(type) && required.contains(key)) object.put(key, new ArrayList<>());
-            else if ("object".equals(type)) {
-                Map<String, Object> filled = (Map<String, Object>) settle(property.getValue(), new LinkedHashMap<String, Object>(), resolve, inside, true);
-                // An optional object is filled only when what it fills in is all it needs, so one with a
-                // required text field nobody sent stays absent rather than failing.
-                Map<String, Object> own = Engine.resolveNode(property.getValue(), resolve);
-                Map<String, Object> branch = own == null ? null : Derived.nonNullBranch(own, resolve);
-                Object needs = branch == null ? null : branch.get("required");
-                boolean all = true;
-                if (needs instanceof List) for (Object name : (List<?>) needs) all = all && filled.containsKey(String.valueOf(name));
-                if (!filled.isEmpty() && (required.contains(key) || !(needs instanceof List) || all)) object.put(key, filled);
+            else if ("object".equals(type) && required.contains(key)) {
+                Map<String, Object> filled = (Map<String, Object>) settle(property.getValue(), new LinkedHashMap<String, Object>(), resolve, adjust, inside, true);
+                if (!filled.isEmpty()) object.put(key, filled);
             }
         }
         return value;
@@ -318,8 +401,18 @@ final class FormData {
         return count;
     }
 
-    static Object readEntries(Object node, List<String[]> entries, Resolver resolve) {
+    static FormReading readEntries(Object node, List<String[]> entries, Resolver resolve, Object last, Views.Adjust adjust,
+            Places rows, Keywords.Reader read) {
         Map<String, Object> result = new LinkedHashMap<>();
+        // Each name is found as validating walks to it: every row and open value under the mutations its own value
+        // brings, and a variant's field by the variant the value chooses.
+        Store.Walk walk = new Store.Walk(last, 0, adjust);
+        java.util.function.Function<List<Paths.Step>, Store.Location> find = steps -> {
+            Store.Location found = Store.locate(resolve, node, placedSteps(steps, rows), List.of(), List.of(), walk);
+            if (found == null || read == null || !(found.node instanceof Map) || Keywords.readKeywords(Json.map(found.node)).isEmpty()) return found;
+            return new Store.Location(Keywords.describeKeywords(Json.map(found.node), read, found.around), found.mpath, found.scopes, found.value,
+                found.required, found.dependentOn, found.around, found.excluded, found.open);
+        };
 
         for (String[] entry : entries) {
             String raw = entry[1];
@@ -332,19 +425,19 @@ final class FormData {
             for (Paths.Step step : steps) unsafe = unsafe || (step.kind == Paths.Kind.KEY && UNSAFE_KEYS.contains(step.key));
             if (unsafe) continue;
 
-            Store.Location field = Store.locate(resolve, node, steps, List.of(), List.of(), null);
+            Store.Location field = find.apply(steps);
             if (field == null) continue;
 
             if (raw.isEmpty()) {
-                Paths.Step last = steps.get(steps.size() - 1);
+                Paths.Step lastStep = steps.get(steps.size() - 1);
                 // Clearing a nullable field is how a form sets it to null.
                 if (Derived.takesNull(field.node, resolve, new Seen()) && !"array".equals(fieldType(field.node, resolve))) {
                     setAt(result, steps, null, false);
-                } else if (last.kind == Paths.Kind.INDEX && !Derived.isObjectNode(Engine.resolveNode(field.node, resolve))) {
+                } else if (lastStep.kind == Paths.Kind.INDEX && !Derived.isObjectNode(Engine.resolveNode(field.node, resolve))) {
                     // A list's item is a value, so an empty one keeps its place.
                     setAt(result, steps, "", false);
                 } else {
-                    keepRow(result, steps, node, resolve);
+                    keepRow(result, steps, find, resolve);
                 }
                 continue;
             }
@@ -354,13 +447,14 @@ final class FormData {
             if (resolved != null && "array".equals(resolved.get("type")) && steps.get(steps.size() - 1).kind != Paths.Kind.ITEMS) {
                 steps = new ArrayList<>(steps);
                 steps.add(Paths.Step.ITEMS);
-                field = Store.locate(resolve, node, steps, List.of(), List.of(), null);
+                field = find.apply(steps);
                 if (field == null) continue;
             }
 
             setAt(result, steps, readText(raw, fieldType(field.node, resolve)), false);
         }
 
-        return settle(node, finish(result), resolve, new ArrayList<>(), false);
+        Places places = placesOf(result);
+        return new FormReading(settle(node, finish(result), resolve, adjust, new ArrayList<>(), false), places);
     }
 }
