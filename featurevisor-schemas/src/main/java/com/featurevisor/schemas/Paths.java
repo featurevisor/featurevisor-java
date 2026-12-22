@@ -1,10 +1,15 @@
 package com.featurevisor.schemas;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+
 import java.util.ArrayList;
 import java.util.List;
 
 /** Field paths as form libraries write them: {@code address.city}, {@code items.0.name}, {@code items[].name}, {@code labels.*}. */
 final class Paths {
+    /** Reads a key quoted in brackets as JSON reads text. */
+    private static final ObjectMapper JSON = new ObjectMapper();
+
     private Paths() {}
 
     enum Kind { KEY, INDEX, ITEMS, VALUES }
@@ -187,7 +192,7 @@ final class Paths {
             String key = inside.replaceAll("\\\\(.)", "$1");
             if (quote == '"') {
                 try {
-                    key = new com.fasterxml.jackson.databind.ObjectMapper().readValue("\"" + inside + "\"", String.class);
+                    key = JSON.readValue("\"" + inside + "\"", String.class);
                 } catch (Exception unknown) {
                     // An escape JSON does not know stands for the character after it.
                 }
