@@ -496,7 +496,10 @@ public class Featurevisor {
             String type = options.getType();
             String key = options.getKey();
             // The copy has this call's readers, in the same session.
-            EvaluateOptions dependencies = copy().readers(readers == null || readers.isEmpty() ? null : readers);
+            EvaluateOptions dependencies = copy();
+            // A reader can call the scope again, so what this call replaces is put back, not cleared.
+            Map<String, ConditionReader> previous = dependencies.getReaders();
+            dependencies.readers(readers == null || readers.isEmpty() ? null : readers);
             try {
                 Object parsed = conditions instanceof String && Normalize.stringified((String) conditions)
                     ? dependencies.getInstanceEvaluationDataProvider().parseConditionsIfStringified(conditions)
@@ -517,7 +520,7 @@ public class Featurevisor {
                 reportPackageError("matchConditions failed", type, key, thrown);
                 return false;
             } finally {
-                dependencies.readers(null);
+                dependencies.readers(previous);
             }
         }
 
@@ -527,7 +530,9 @@ public class Featurevisor {
             String type = options.getType();
             String key = options.getKey();
             // Readers answer a match's leaves only, so a read never goes through one.
-            EvaluateOptions dependencies = copy().readers(null);
+            EvaluateOptions dependencies = copy();
+            Map<String, ConditionReader> previous = dependencies.getReaders();
+            dependencies.readers(null);
             try {
                 Object value = Evaluate.read(source, dependencies);
                 session.throwIfFatal();
@@ -541,6 +546,8 @@ public class Featurevisor {
                 session.clearFatal();
                 reportPackageError("read failed", type, key, thrown);
                 return ConditionReader.ABSENT;
+            } finally {
+                dependencies.readers(previous);
             }
         }
     }

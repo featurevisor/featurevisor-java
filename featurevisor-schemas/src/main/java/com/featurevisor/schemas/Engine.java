@@ -325,7 +325,18 @@ final class Engine {
     }
 
     private static Validator compileOneOf(Map<String, Object> node, Resolver resolve) {
-        if (isConstList(node, resolve)) return compileConstList(node, resolve);
+        boolean inPlaceBranches = true;
+        for (Object branch : (List<?>) node.get("oneOf")) {
+            inPlaceBranches = inPlaceBranches && !(branch instanceof Map && ((Map<?, ?>) branch).get("schema") != null);
+        }
+        if (inPlaceBranches) return isConstList(node, resolve) ? compileConstList(node, resolve) : compileBranches(node, resolve);
+        // Whether branches that lead to other schemas are all constants is what those schemas say now, so it is asked at each call.
+        Validator constants = compileConstList(node, resolve);
+        Validator branches = compileBranches(node, resolve);
+        return (value, run, at) -> (isConstList(node, resolve) ? constants : branches).validate(value, run, at);
+    }
+
+    private static Validator compileBranches(Map<String, Object> node, Resolver resolve) {
         List<?> branchNodes = (List<?>) node.get("oneOf");
         List<Validator> branches = new ArrayList<>();
         for (Object branch : branchNodes) branches.add(compileNode(branch, resolve));

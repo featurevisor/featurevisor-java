@@ -45,7 +45,7 @@ final class Store implements Resolver {
     private final Set<String> reported = new java.util.HashSet<>();
     /** Keys a request names can be anything, so what is remembered is bounded, and told again past it. */
     private static final int MAX_REPORTED = 1024;
-    private String reportedRevision;
+    private int reportedRevision;
     private boolean reportedAny;
     /** How many times the SDK instance's context or sticky values have changed, counted from the first view. */
     private final java.util.concurrent.atomic.AtomicLong contextChanges = new java.util.concurrent.atomic.AtomicLong();
@@ -232,18 +232,20 @@ final class Store implements Resolver {
     }
 
     private final Map<String, Facts> facts = new ConcurrentHashMap<>();
+    private static final int MAX_FACTS = 1024;
     /** How many datafiles the SDK instance has accepted, so what is kept for one can tell it went stale. */
     final java.util.concurrent.atomic.AtomicInteger generation = new java.util.concurrent.atomic.AtomicInteger();
 
     /** The facts of the schema the datafile holds for a key, which are none for a key it lacks. */
     Facts facts(String key) {
+        Map<String, Object> entry = entry(key);
+        if (entry == null) return new Facts(null);
         Facts found = facts.get(key);
-        if (found == null) {
-            Map<String, Object> entry = entry(key);
-            if (entry == null) return new Facts(null);
+        // What was kept for another entry is stale, such as one a thread put in after a datafile cleared the facts.
+        if (found == null || found.entry != entry) {
             found = new Facts(entry);
-            Facts existing = facts.putIfAbsent(key, found);
-            if (existing != null) found = existing;
+            if (facts.size() >= MAX_FACTS) facts.clear();
+            facts.put(key, found);
         }
         return found;
     }
@@ -416,8 +418,9 @@ final class Store implements Resolver {
     /** Reports a diagnostic once per id and datafile revision. */
     private void once(String id, FeaturevisorDiagnostic diagnostic) {
         synchronized (reported) {
-            String revision = api.getRevision();
-            if (!reportedAny || !java.util.Objects.equals(revision, reportedRevision)) {
+            // The counter of datafiles set, since a datafile set again with the same revision is a new one.
+            int revision = generation.get();
+            if (!reportedAny || revision != reportedRevision) {
                 reportedAny = true;
                 reportedRevision = revision;
                 reported.clear();

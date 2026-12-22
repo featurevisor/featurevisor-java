@@ -288,12 +288,21 @@ final class FormData {
         return Character.digit(each, 16);
     }
 
+    /** How many dots and brackets a name has, which is one fewer than its steps at the least. */
+    private static int separators(String name) {
+        int count = 0;
+        for (int at = 0; at < name.length(); at++) if (name.charAt(at) == '.' || name.charAt(at) == '[') count++;
+        return count;
+    }
+
     private static Object read(Object node, List<String[]> entries, Resolver resolve) {
         Map<String, Object> result = new LinkedHashMap<>();
         Room room = new Room(entries.size());
 
         for (String[] entry : entries) {
             String raw = entry[1];
+            // A name with more steps than any form has is left out before it is parsed, so a long one costs nothing to keep.
+            if (entry[0].length() > Paths.MAX_KEPT_LENGTH && separators(entry[0]) >= MAX_STEPS) continue;
             List<Paths.Step> steps = Paths.parse(entry[0]);
             boolean beyond = false;
             for (Paths.Step step : steps) beyond = beyond || (step.kind == Paths.Kind.INDEX && step.index >= entries.size());

@@ -62,15 +62,16 @@ public final class SchemaHandle {
     private static final class ViewShared {
         final Object entry;
         final long context;
-        final String revision;
+        /** How many datafiles the instance had accepted, which moves on every one, whatever its revision says. */
+        final int generation;
         final Views.Adjusted adjusted = new Views.Adjusted();
         /** The values as the rules read them, once a handle has asked. */
         volatile Object[] read;
 
-        ViewShared(Object entry, long context, String revision) {
+        ViewShared(Object entry, long context, int generation) {
             this.entry = entry;
             this.context = context;
-            this.revision = revision;
+            this.generation = generation;
         }
     }
 
@@ -137,16 +138,16 @@ public final class SchemaHandle {
     /** The node, in a view resolved, and what members derived from it, until the datafile changes. */
     private static final class Memo {
         final Object entry;
-        final String revision;
+        final int generation;
         /** How many times the context or sticky values had changed, for a view or a schema whose keywords read them. */
         final Long contextVersion;
         /** What the handle describes, worked out when a member first needs it. */
         volatile Object[] described;
         final Map<String, Object> made = new ConcurrentHashMap<>();
 
-        Memo(Object entry, String revision, Long contextVersion) {
+        Memo(Object entry, int generation, Long contextVersion) {
             this.entry = entry;
-            this.revision = revision;
+            this.generation = generation;
             this.contextVersion = contextVersion;
         }
     }
@@ -260,13 +261,18 @@ public final class SchemaHandle {
         } catch (IllegalArgumentException unreadable) {
             return CompletableFuture.completedFuture(unreadable(value));
         }
-        // The rules answer in the schema's evaluation, and checks in code run after it.
-        Answered answered = answered(context, input);
-        Run run = answered.run;
-        Located located = answered.located;
-        List<Check> checks = located == null ? List.of() : checks();
-        if (checks.isEmpty()) return CompletableFuture.completedFuture(result(value, input, answered.read, run.issues));
-        return runChecks(value, input, answered.read, context, run, located, checks);
+        // The rules answer in the schema's evaluation, and checks in code run after it. What goes wrong before
+        // a check runs, such as a translator that throws, fails the future, as a check's own failure does.
+        try {
+            Answered answered = answered(context, input);
+            Run run = answered.run;
+            Located located = answered.located;
+            List<Check> checks = located == null ? List.of() : checks();
+            if (checks.isEmpty()) return CompletableFuture.completedFuture(result(value, input, answered.read, run.issues));
+            return runChecks(value, input, answered.read, context, run, located, checks);
+        } catch (RuntimeException | Error failed) {
+            return CompletableFuture.failedFuture(failed);
+        }
     }
 
     /** A value too deep to read, or with two keys that read alike, is no value a rule can judge, so it fails closed. */
@@ -521,13 +527,15 @@ public final class SchemaHandle {
         if (root == null) return null;
         Reading reading = run.reading;
         List<Paths.Step> inside = view == null ? List.of() : steps.subList(view.from, steps.size());
-        Object values = view == null ? null : readView(root.node, Views.place(view.values, inside, value), reading, view.from);
+        // A row far past the end of its list is not made, so a field path from a request costs what it names, and its value is read alone.
+        boolean placeable = view == null || Views.canPlace(view.values, inside);
+        Object values = view == null ? null : readView(root.node, placeable ? Views.place(view.values, inside, value) : view.values, reading, view.from);
         Store.Walk walk = view == null ? plainWalk(factsOf(root.node))
             : new Store.Walk(values, view.from, Views.adjuster(store, run.match, true));
         Store.Location field = Store.locate(store, root.node, steps, List.of(), List.of(), walk);
         if (field == null) return null;
         // A path that names one place in a view has been read there. Any other is read alone.
-        boolean placed = view != null;
+        boolean placed = view != null && placeable;
         for (Paths.Step step : inside) placed = placed && (step.kind == Paths.Kind.KEY || step.kind == Paths.Kind.INDEX);
         Object read = reading == null ? value : placed ? field.value : readAlone(field.node, value, reading);
         return new Located(store.compile(field.node), field, read, inRootView() ? values : read);
@@ -829,6 +837,8 @@ public final class SchemaHandle {
             next.addAll(more.get());
             field = new SchemaHandle(context, key, options, Collections.unmodifiableList(next), view);
             // A long lived handle can be asked for any row a request names, so what it keeps is bounded.
+            // A path a request names can be of any length, so only short ones are kept.
+            if (id.length() > Paths.MAX_KEPT_LENGTH) return field;
             if (handles.size() >= MAX_FIELD_HANDLES) handles.clear();
             SchemaHandle existing = handles.putIfAbsent(id, field);
             if (existing != null) field = existing;
@@ -858,10 +868,10 @@ public final class SchemaHandle {
     private ViewShared sharedOf(View view, Object entry) {
         Store store = context.store;
         long changes = store.contextVersion();
-        String revision = store.api.getRevision();
+        int generation = store.generation.get();
         ViewShared shared = view.shared;
-        if (shared == null || shared.entry != entry || shared.context != changes || !java.util.Objects.equals(shared.revision, revision)) {
-            shared = new ViewShared(entry, changes, revision);
+        if (shared == null || shared.entry != entry || shared.context != changes || shared.generation != generation) {
+            shared = new ViewShared(entry, changes, generation);
             view.shared = shared;
         }
         return shared;
@@ -933,13 +943,14 @@ public final class SchemaHandle {
         Store store = context.store;
         Object entry = store.entry(key);
         if (entry == null) return otherwise;
-        String revision = store.api.getRevision();
+        // The datafile counter, never the revision, which a datafile set again with the same text does not move.
+        int generation = store.generation.get();
         boolean reads = factsOf(entry).readsValues();
         Long contextVersion = view != null || reads ? store.contextVersion() : null;
         Memo current = memo;
-        if (current == null || current.entry != entry || !java.util.Objects.equals(current.revision, revision)
+        if (current == null || current.entry != entry || current.generation != generation
                 || !java.util.Objects.equals(current.contextVersion, contextVersion)) {
-            current = new Memo(entry, revision, contextVersion);
+            current = new Memo(entry, generation, contextVersion);
             memo = current;
         }
         Object made = current.made.get(kind);

@@ -39,6 +39,8 @@ final class Paths {
 
     /** The paths read so far, which a form names over and over, so a few thousand names a request makes cannot fill memory. */
     private static final int MAX_PARSED = 1024;
+    /** The longest path, in characters, that is kept. */
+    static final int MAX_KEPT_LENGTH = 256;
     private static final java.util.concurrent.ConcurrentHashMap<String, List<Step>> PARSED = new java.util.concurrent.ConcurrentHashMap<>();
 
     /**
@@ -47,6 +49,8 @@ final class Paths {
      */
     static List<Step> parse(String path) {
         if (path == null || path.isEmpty()) return List.of();
+        // A path a request names can be of any length, so only short ones, which forms are made of, are kept.
+        if (path.length() > MAX_KEPT_LENGTH) return java.util.Collections.unmodifiableList(read(path));
         List<Step> steps = PARSED.get(path);
         if (steps == null) {
             steps = java.util.Collections.unmodifiableList(read(path));

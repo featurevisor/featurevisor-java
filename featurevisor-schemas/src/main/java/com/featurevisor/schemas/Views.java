@@ -331,6 +331,26 @@ final class Views {
         });
     }
 
+    /** The most rows past the end of a list that a value is placed at. */
+    private static final int MAX_PLACED_GAP = 1024;
+
+    /** Whether a value can be placed at a path, which it cannot when a row is further past the end of its list than a form has gaps. */
+    static boolean canPlace(Object values, List<Paths.Step> steps) {
+        Object at = values;
+        for (Paths.Step step : steps) {
+            if (step.kind == Paths.Kind.INDEX) {
+                int size = at instanceof List ? ((List<?>) at).size() : 0;
+                if (step.index > size + MAX_PLACED_GAP) return false;
+                at = at instanceof List && step.index < size ? ((List<?>) at).get(step.index) : null;
+            } else if (step.kind == Paths.Kind.KEY) {
+                at = Json.get(at, step.key);
+            } else {
+                return true;
+            }
+        }
+        return true;
+    }
+
     /** A copy of values with a value at a path, so the fields around it read as they will. {@code []} and {@code *} name no one place. */
     static Object place(Object values, List<Paths.Step> steps, Object value) {
         if (steps.isEmpty()) return value;
