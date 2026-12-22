@@ -41,9 +41,6 @@ final class Store implements Resolver {
     private final Generations<Validator> nodes = new Generations<>();
     private final Generations<Variants.Known> variants = new Generations<>();
     private final Generations<Engine.Use> uses = new Generations<>();
-    /** What a schema's rules say of it, worked out once per datafile revision. */
-    private final Map<String, Boolean> facts = new ConcurrentHashMap<>();
-    private volatile String factsRevision;
     /** What was reported for the datafile of {@code reportedRevision}, dropped when the revision changes. */
     private final Set<String> reported = new java.util.HashSet<>();
     private String reportedRevision;
@@ -96,6 +93,9 @@ final class Store implements Resolver {
             nodes.next();
             variants.next();
             uses.next();
+            // What the new datafile says of a schema is worked out again, whichever schema it changed.
+            facts.clear();
+            generation++;
         });
     }
 
@@ -188,54 +188,76 @@ final class Store implements Resolver {
         return uses;
     }
 
-    /** What a schema's rules say of it, worked out once per datafile revision. */
-    private boolean fact(String name, String key, java.util.function.BiPredicate<Object, Resolver> work) {
-        String revision = api.getRevision();
-        if (!java.util.Objects.equals(revision, factsRevision)) {
-            facts.clear();
-            factsRevision = revision;
+    /** What a schema's rules say of it, each worked out when first asked for, once per datafile revision. */
+    final class Facts {
+        private final Object entry;
+        private volatile Boolean values;
+        private volatile Boolean input;
+        private volatile Boolean always;
+        private volatile Boolean follows;
+
+        private Facts(Object entry) {
+            this.entry = entry;
         }
-        String id = name + " " + key;
-        Boolean found = facts.get(id);
+
+        /** Whether the schema's keywords read values, at any node and through references, so its description follows the context. */
+        boolean readsValues() {
+            Boolean found = values;
+            if (found == null) values = found = Views.readsValues(entry, Store.this);
+            return found;
+        }
+
+        /** Whether it can read a value otherwise than as given: an excluded field, a blank one or trimmed text. */
+        boolean readsInput() {
+            Boolean found = input;
+            if (found == null) input = found = Reading.readsInput(entry, Store.this);
+            return found;
+        }
+
+        /** Whether it has mutations that always apply, which a handle outside a view describes it with. */
+        boolean alwaysChanges() {
+            Boolean found = always;
+            if (found == null) always = found = Views.alwaysChanges(entry, Store.this);
+            return found;
+        }
+
+        /** Whether what it says or accepts follows the context, through what its rules read. */
+        boolean followsContext() {
+            Boolean found = follows;
+            if (found == null) follows = found = Views.followsContext(entry, Store.this);
+            return found;
+        }
+    }
+
+    private final Map<String, Facts> facts = new ConcurrentHashMap<>();
+    /** How many datafiles the SDK instance has accepted, so what is kept for one can tell it went stale. */
+    volatile int generation;
+
+    /** The facts of the schema the datafile holds for a key, which are none for a key it lacks. */
+    Facts facts(String key) {
+        Facts found = facts.get(key);
         if (found == null) {
-            found = work.test(entry(key), this);
-            facts.put(id, found);
+            Map<String, Object> entry = entry(key);
+            if (entry == null) return new Facts(null);
+            found = new Facts(entry);
+            Facts existing = facts.putIfAbsent(key, found);
+            if (existing != null) found = existing;
         }
         return found;
-    }
-
-    /** Whether a schema's keywords read values, at any node and through references, so its description follows the context. */
-    boolean readsValues(String key) {
-        return fact("values", key, Views::readsValues);
-    }
-
-    /** Whether a schema can read a value otherwise than as given: an excluded field, a blank one or trimmed text. */
-    boolean readsInput(String key) {
-        return fact("input", key, Reading::readsInput);
-    }
-
-    /** Whether a schema has mutations that always apply, which a handle outside a view describes it with. */
-    boolean alwaysChanges(String key) {
-        return fact("always", key, Views::alwaysChanges);
-    }
-
-    /** Whether what a schema says or accepts follows the context, through what its rules read. */
-    boolean followsContext(String key) {
-        return fact("context", key, Views::followsContext);
     }
 
     /** The version, and with the context for a schema whose rules read it, for what renders with the schema. */
     Object contextualVersion(String key) {
         Object version = version(key);
         if (!(version instanceof String)) return version;
-        return followsContext(key) ? version + " " + contextVersion() : version;
+        return facts(key).followsContext() ? version + " " + contextVersion() : version;
     }
 
     /**
      * What a schema's package evaluation gives: its context, a matcher for its conditions, with
      * {@code input} leaves reading the value at the node, and a reader for what its keywords name.
      */
-    static final class Scope implements Matcher {
+    static final class Scope implements Matcher, Keywords.Reader {
         final Map<String, Object> context;
         private final PackageEvaluationScope evaluation;
         /** Set once a condition failed the schema's evaluation, after which nothing it answers counts. */
@@ -248,10 +270,11 @@ final class Store implements Resolver {
 
         /** What a keyword reads in the evaluation, or null for an evaluation that never began. */
         Keywords.Reader reader() {
-            return evaluation == null ? null : this::read;
+            return evaluation == null ? null : this;
         }
 
-        private Object read(Map<String, Object> source) {
+        @Override
+        public Object read(Map<String, Object> source) {
             try {
                 return evaluation.read(source);
             } catch (RuntimeException failure) {

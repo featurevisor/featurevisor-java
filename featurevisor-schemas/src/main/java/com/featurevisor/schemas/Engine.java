@@ -380,8 +380,8 @@ final class Engine {
 
     // Typed rules
 
-    /** A type's rules: {@code rules} is the node itself, or a copy whose keywords hold what they read. */
-    private interface Typed {
+    /** One type's rules: {@code rules} is the node itself, or a copy whose keywords hold what they read. */
+    private interface Part {
         void validate(Object value, Run run, Position at, Map<String, Object> rules);
     }
 
@@ -408,11 +408,7 @@ final class Engine {
         return value instanceof Number ? (Number) value : null;
     }
 
-    private static Validator own(Typed typed, Map<String, Object> node) {
-        return (value, run, at) -> typed.validate(value, run, at, node);
-    }
-
-    private static Typed compileString(Map<String, Object> node, Resolver resolve) {
+    private static Part compileString(Map<String, Object> node, Resolver resolve) {
         OfRules<Number[]> lengths = new OfRules<>(node, rules -> new Number[] {numberIn(rules, "minLength"), numberIn(rules, "maxLength")});
         Object format = node.get("format");
         String source = Json.string(node.get("pattern"));
@@ -451,7 +447,7 @@ final class Engine {
             numberIn(node, "exclusiveMaximum"), numberIn(node, "multipleOf")};
     }
 
-    private static Typed compileNumber(Map<String, Object> node) {
+    private static Part compileNumber(Map<String, Object> node) {
         OfRules<Number[]> numbers = new OfRules<>(node, Engine::numbersOf);
         return (value, run, at, rules) -> {
             Number[] each = numbers.of(rules);
@@ -517,7 +513,7 @@ final class Engine {
         return -1;
     }
 
-    private static Typed compileArray(Map<String, Object> node, Resolver resolve) {
+    private static Part compileArray(Map<String, Object> node, Resolver resolve) {
         OfRules<Number[]> counts = new OfRules<>(node, rules -> new Number[] {numberIn(rules, "minItems"), numberIn(rules, "maxItems")});
         Validator items = node.containsKey("items") ? compileNode(node.get("items"), resolve) : null;
         boolean unique = Boolean.TRUE.equals(node.get("uniqueItems"));
@@ -575,7 +571,8 @@ final class Engine {
             }
         }
         // Without `dependentRequired`, what an object requires is the same for every value.
-        Map<String, String> required = node.get("dependentRequired") instanceof Map ? null : requiredKeys(node, Collections.emptyMap());
+        String[] always = node.get("dependentRequired") instanceof Map ? null
+            : requiredKeys(node, Collections.emptyMap()).keySet().toArray(new String[0]);
         boolean hasAdditional = node.containsKey("additionalProperties");
         Object additional = node.get("additionalProperties");
         Validator compiledAdditional = additional instanceof Map ? compileNode(additional, resolve) : null;
@@ -586,15 +583,12 @@ final class Engine {
             Map<?, ?> object = (Map<?, ?>) value;
 
             // Each key the object requires must be there, whatever `properties` holds.
-            for (Map.Entry<String, String> entry : (required != null ? required : requiredKeys(node, object)).entrySet()) {
-                String key = entry.getKey();
-                if (object.containsKey(key)) continue;
-                Object field = properties == null ? null : properties.get(key);
-                // What does not apply is never asked for.
-                if (Boolean.TRUE.equals(Json.get(field, "excluded"))) continue;
-                // A missing key's issue is at the key, worded by the messages for that field, with its title.
-                report(run, missingField(append(at.path, key), append(at.mpath, key), at.scopes, field, resolve),
-                    "required", missingParams(key, entry.getValue()));
+            if (always != null) {
+                for (String key : always) if (!object.containsKey(key)) reportMissing(run, at, key, null, properties, resolve);
+            } else {
+                for (Map.Entry<String, String> entry : requiredKeys(node, object).entrySet()) {
+                    if (!object.containsKey(entry.getKey())) reportMissing(run, at, entry.getKey(), entry.getValue(), properties, resolve);
+                }
             }
 
             for (Map.Entry<?, ?> entry : object.entrySet()) {
@@ -607,17 +601,33 @@ final class Engine {
                     continue;
                 } else if (compiledAdditional != null) {
                     compiledAdditional.validate(child, run, new Position(append(at.path, key), append(at.mpath, "*"), at.scopes, null, null, object));
-                } else if (properties != null || closed) {
-                    // An extra key has no field of its own, so the object that rejects it words its issue, without a title.
-                    report(run, new Position(append(at.path, key), at.mpath, at.scopes, null),
-                        "additionalProperties", params("key", key));
-                } else if (!Json.isPrimitive(child)) {
-                    // Without `properties` or `additionalProperties`, an object is flat.
-                    report(run, new Position(append(at.path, key), at.mpath, at.scopes, null),
-                        "type", params("type", "primitive", "received", Json.kindOf(child)));
+                } else {
+                    rejectExtra(run, at, key, child, properties != null || closed);
                 }
             }
         };
+    }
+
+    /** A key the object has no field for, which is refused unless the object takes any key. */
+    private static void rejectExtra(Run run, Position at, String key, Object child, boolean refused) {
+        if (refused) {
+            // An extra key has no field of its own, so the object that rejects it words its issue, without a title.
+            report(run, new Position(append(at.path, key), at.mpath, at.scopes, null), "additionalProperties", params("key", key));
+        } else if (!Json.isPrimitive(child)) {
+            // Without `properties` or `additionalProperties`, an object is flat.
+            report(run, new Position(append(at.path, key), at.mpath, at.scopes, null),
+                "type", params("type", "primitive", "received", Json.kindOf(child)));
+        }
+    }
+
+    /** A required key the object lacks, unless it does not apply, reported at the key with the messages and title of its field. */
+    private static void reportMissing(Run run, Position at, String key, String dependentOn, Map<String, Object> properties,
+            Resolver resolve) {
+        Object field = properties == null ? null : properties.get(key);
+        // What does not apply is never asked for.
+        if (Boolean.TRUE.equals(Json.get(field, "excluded"))) return;
+        report(run, missingField(append(at.path, key), append(at.mpath, key), at.scopes, field, resolve), "required",
+            missingParams(key, dependentOn));
     }
 
     private static boolean typeMatches(String type, Object value) {
@@ -666,9 +676,8 @@ final class Engine {
         if (node.get("oneOf") instanceof List) return compileOneOf(node, resolve);
 
         Typed ofType = compileTyped(node, resolve);
-        Validator own = own(ofType, node);
         // A listed timestamp must still be one, so its typed rules run after the value matches.
-        Validator typed = "date-time".equals(node.get("format")) ? own : null;
+        Validator typed = "date-time".equals(node.get("format")) ? ofType : null;
 
         if (node.containsKey("const")) {
             Object constant = node.get("const");
@@ -709,7 +718,7 @@ final class Engine {
             return (value, run, at) -> listed(node, options, value, run, at, typed);
         }
 
-        return own;
+        return ofType;
     }
 
     /** Reports an {@code enum} issue for a value none of the options equal, and runs the typed rules for one that does. */
@@ -727,19 +736,39 @@ final class Engine {
         report(run, at, "enum", params);
     }
 
-    /** A node's rules by its type: the type itself, then the keywords that type takes. */
-    private static Typed compileTyped(Map<String, Object> node, Resolver resolve) {
-        String type = Json.string(node.get("type"));
-        // A type it does not know, such as `null` or any other name, fails every value.
-        boolean typed = node.containsKey("type");
-        boolean known = type != null && List.of("string", "integer", "number", "boolean", "array", "object").contains(type);
-        // With a type, only its own keywords can apply, so only they are compiled.
-        Typed string = type == null || type.equals("string") ? compileString(node, resolve) : null;
-        Typed number = type == null || type.equals("integer") || type.equals("number") ? compileNumber(node) : null;
-        Typed array = type == null || type.equals("array") ? compileArray(node, resolve) : null;
-        Validator object = type == null || type.equals("object") ? compileObject(node, resolve) : null;
+    /**
+     * A node's rules by its type: the type itself, then the keywords that type takes. It answers for the
+     * node as it is, and for a copy whose keywords hold what they read.
+     */
+    private static final class Typed implements Validator {
+        private final Map<String, Object> node;
+        private final String type;
+        private final boolean typed;
+        private final boolean known;
+        private final Part string;
+        private final Part number;
+        private final Part array;
+        private final Validator object;
 
-        return (value, run, at, rules) -> {
+        Typed(Map<String, Object> node, Resolver resolve) {
+            this.node = node;
+            this.type = Json.string(node.get("type"));
+            // A type it does not know, such as `null` or any other name, fails every value.
+            this.typed = node.containsKey("type");
+            this.known = type != null && List.of("string", "integer", "number", "boolean", "array", "object").contains(type);
+            // With a type, only its own keywords can apply, so only they are compiled.
+            this.string = type == null || type.equals("string") ? compileString(node, resolve) : null;
+            this.number = type == null || type.equals("integer") || type.equals("number") ? compileNumber(node) : null;
+            this.array = type == null || type.equals("array") ? compileArray(node, resolve) : null;
+            this.object = type == null || type.equals("object") ? compileObject(node, resolve) : null;
+        }
+
+        @Override
+        public void validate(Object value, Run run, Position at) {
+            validate(value, run, at, node);
+        }
+
+        void validate(Object value, Run run, Position at, Map<String, Object> rules) {
             if (typed && (!known || !typeMatches(type, value))) {
                 report(run, at, "type", params("type", node.get("type"), "received", Json.kindOf(value)));
                 return;
@@ -748,7 +777,11 @@ final class Engine {
             else if (value instanceof Number) { if (number != null) number.validate(value, run, at, rules); }
             else if (value instanceof List) { if (array != null) array.validate(value, run, at, rules); }
             else if (value instanceof Map) { if (object != null) object.validate(value, run, at); }
-        };
+        }
+    }
+
+    private static Typed compileTyped(Map<String, Object> node, Resolver resolve) {
+        return new Typed(node, resolve);
     }
 
     // Reading what conditions read

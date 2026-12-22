@@ -18,6 +18,8 @@ final class Run {
     int depth;
     /** Answers conditions in the schema's package evaluation, with the context its modules leave. */
     final Matcher match;
+    /** What the schema's rules say of it, for what is worked out once per datafile. */
+    Store.Facts facts;
     /** Reads what a keyword or an entry's param names, in the same evaluation. */
     Keywords.Reader read;
     /** How the value is read, for a schema that does not read every value as given. */
@@ -43,6 +45,7 @@ final class Run {
         trial.depth = depth;
         trial.read = read;
         trial.reading = reading;
+        trial.facts = facts;
         return trial;
     }
 
@@ -51,6 +54,7 @@ final class Run {
         Run copy = new Run(schema, new ArrayList<>(), sources, null, false, match);
         copy.read = read;
         copy.reading = reading;
+        copy.facts = facts;
         return copy;
     }
 }

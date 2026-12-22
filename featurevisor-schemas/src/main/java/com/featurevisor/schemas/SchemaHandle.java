@@ -158,6 +158,19 @@ public final class SchemaHandle {
         }
     }
 
+    /** What the datafile's rules say of the schema, kept with the entry and revision it was worked out for. */
+    private static final class Remembered {
+        final Object entry;
+        final int generation;
+        final Store.Facts facts;
+
+        Remembered(Object entry, int generation, Store.Facts facts) {
+            this.entry = entry;
+            this.generation = generation;
+            this.facts = facts;
+        }
+    }
+
     private final Context context;
     private final String key;
     private final List<Paths.Step> steps;
@@ -166,6 +179,7 @@ public final class SchemaHandle {
     private final View view;
     private final Map<String, SchemaHandle> handles = new ConcurrentHashMap<>();
     private volatile Memo memo;
+    private volatile Remembered remembered;
 
     SchemaHandle(Context context, String key, HandleOptions options) {
         this(context, key, options, List.of(), null);
@@ -274,7 +288,8 @@ public final class SchemaHandle {
      * conditions read the context they leave, for what answers nothing on its own.
      */
     private <T> T evaluated(Map<String, Object> given, Function<Run, T> body) {
-        return context.store.read(key, contextFor(given), scope -> body.apply(run(scope)));
+        Object entry = context.store.entry(key);
+        return context.store.read(key, contextFor(given), scope -> body.apply(run(scope, entry)));
     }
 
     /** The context a call evaluates with: a view's, with one given to the call merged over it. */
@@ -285,13 +300,24 @@ public final class SchemaHandle {
         return merged;
     }
 
-    private Run run(Store.Scope scope) {
+    /** The facts of the schema's entry, kept with this handle so a validation does not look them up. */
+    private Store.Facts factsOf(Object entry) {
+        Remembered current = remembered;
+        int generation = context.store.generation;
+        if (current != null && current.entry == entry && current.generation == generation) return current.facts;
+        Store.Facts facts = context.store.facts(key);
+        remembered = new Remembered(entry, generation, facts);
+        return facts;
+    }
+
+    private Run run(Store.Scope scope, Object entry) {
         Store store = context.store;
         MessageInfo info = new MessageInfo(() -> scope.context);
         Run run = new Run(key, new Messages.Sources(options == null ? null : options.getMessages(),
             context.options.getMessages(), info), context.options.getTranslator(), scope);
+        run.facts = factsOf(entry);
         run.read = scope.reader();
-        if (store.readsInput(key)) run.reading = new Reading(Views.adjuster(store, scope, true), store);
+        if (run.facts.readsInput()) run.reading = new Reading(Views.adjuster(store, scope, true), store);
         return run;
     }
 
@@ -313,7 +339,7 @@ public final class SchemaHandle {
         @Override
         public PackageAnswer apply(Store.Scope scope) {
             Resolver.Resolved root = context.store.resolve(key);
-            run = run(scope);
+            run = run(scope, root == null ? null : root.node);
             located = applyRules(value, run, root);
             if (located != null && run.reading != null) read = run.reading.settled(located.node, located.value);
             return answerOf(run, root);
@@ -348,7 +374,7 @@ public final class SchemaHandle {
         Answered answered = new Answered(value);
         Evaluation evaluation = context.store.evaluate(key, merged, answered);
         // A module that failed before the callback leaves no run.
-        if (answered.run == null) answered.run = run(new Store.Scope(merged != null ? merged : Map.of(), null));
+        if (answered.run == null) answered.run = run(new Store.Scope(merged != null ? merged : Map.of(), null), context.store.entry(key));
         Run run = answered.run;
         if ("valid".equals(evaluation.getReason())) {
             run.issues.clear();
@@ -424,9 +450,9 @@ public final class SchemaHandle {
     }
 
     /** How a handle outside a view walks: with the mutations that always apply, for a schema that has any. */
-    private Store.Walk plainWalk() {
+    private Store.Walk plainWalk(Store.Facts facts) {
         Store store = context.store;
-        return store.alwaysChanges(key) ? new Store.Walk(ConditionReader.ABSENT, 0, Views.always(store), true) : null;
+        return facts.alwaysChanges() ? new Store.Walk(ConditionReader.ABSENT, 0, Views.always(store), true) : null;
     }
 
     /**
@@ -439,7 +465,7 @@ public final class SchemaHandle {
         Reading reading = run.reading;
         List<Paths.Step> inside = view == null ? List.of() : steps.subList(view.from, steps.size());
         Object values = view == null ? null : readView(root.node, Views.place(view.values, inside, value), reading, view.from);
-        Store.Walk walk = view == null ? plainWalk()
+        Store.Walk walk = view == null ? plainWalk(run.facts)
             : new Store.Walk(values, view.from, Views.adjuster(store, run.match, true));
         Store.Location field = Store.locate(store, root.node, steps, List.of(), List.of(), walk);
         if (field == null) return null;
@@ -777,7 +803,7 @@ public final class SchemaHandle {
     /** A view's values as its rules read them, read once for all its handles. */
     private Object valuesOf(View view, Object root, Views.Adjust adjust) {
         Store store = context.store;
-        if (!store.readsInput(key)) return view.values;
+        if (!factsOf(store.entry(key)).readsInput()) return view.values;
         ViewShared shared = sharedOf(view);
         Object[] read = shared.read;
         if (read == null) {
@@ -797,7 +823,7 @@ public final class SchemaHandle {
         Resolver.Resolved root = store.resolve(key);
         if (root == null) return null;
         if (view == null) {
-            Store.Walk walk = plainWalk();
+            Store.Walk walk = plainWalk(factsOf(root.node));
             Store.Location field = Store.locate(store, root.node, steps, List.of(), List.of(), walk);
             if (field == null) return null;
             if (!reads && walk == null) return new Described(field.node, field.required, field.excluded, ConditionReader.ABSENT);
@@ -832,7 +858,7 @@ public final class SchemaHandle {
         Object entry = store.entry(key);
         if (entry == null) return otherwise;
         String revision = store.api.getRevision();
-        boolean reads = store.readsValues(key);
+        boolean reads = factsOf(entry).readsValues();
         Long contextVersion = view != null || reads ? store.contextVersion() : null;
         Memo current = memo;
         if (current == null || current.entry != entry || !java.util.Objects.equals(current.revision, revision)
@@ -926,7 +952,7 @@ public final class SchemaHandle {
         Object version = store.contextualVersion(key);
         if (!(version instanceof String)) return String.valueOf(store.api.getRevision());
         Map<String, Object> given = view == null ? null : view.context;
-        return given != null && store.followsContext(key) ? version + " " + Engine.textOf(given) : (String) version;
+        return given != null && store.facts(key).followsContext() ? version + " " + Engine.textOf(given) : (String) version;
     }
 
     /** Its annotations, over those of a schema its field references. */
@@ -1091,7 +1117,7 @@ public final class SchemaHandle {
     public Object fromFormData(Map<String, List<String>> data) {
         // The data says which variant it is, whatever a view's values do.
         Object node = derive("form", described -> {
-            Described form = describe(view, context.store.readsValues(key), true);
+            Described form = describe(view, context.store.facts(key).readsValues(), true);
             return form == null ? null : form.node;
         }, null);
         return FormData.read(node, data, context.store);
