@@ -395,6 +395,17 @@ class BuiltDatafileTest {
     }
 
     @Test
+    void listsTheDependentsOfAGroupAListAndARowByTheValue() throws Exception {
+        JsonNode section = fixture().get("byValue");
+        Schemas schemas = schemasOf(section.get("datafile"), Map.of());
+        for (JsonNode each : section.get("dependents")) {
+            String at = each.get("path").asText();
+            assertEquals(Members.canonical(each.get("dependents")),
+                Members.canonical(schemas.get(each.get("schema").asText()).getDependents(at)), each.toString());
+        }
+    }
+
+    @Test
     void startsFromASavedRecordByTheValue() throws Exception {
         JsonNode section = fixture().get("byValue");
         Schemas schemas = schemasOf(section.get("datafile"), Map.of());

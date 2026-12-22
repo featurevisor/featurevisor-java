@@ -787,15 +787,18 @@ final class Views {
         List<Entry> entries = new ArrayList<>();
         // The fields whose exclusion a field decides, by that field.
         List<Hide> hides = new ArrayList<>();
+        // The places whose `required` a mutation writes, and those it writes whole, which can change
+        // what an object always requires.
+        List<String> rewritten = new ArrayList<>();
         BiConsumer<String, String> add = (read, target) -> {
             if (target.isEmpty() || target.equals(read)) return;
             List<String> list = index.computeIfAbsent(read, key -> new ArrayList<>());
             if (!list.contains(target)) list.add(target);
         };
-        dependentsIn(node, "", new ArrayList<>(), null, resolve, index, add, entries, hides);
+        dependentsIn(node, "", new ArrayList<>(), null, resolve, index, add, entries, hides, rewritten);
         // An optional object left with no values once read is not there, so each field inside one decides
         // whether its own fields are asked for, at every depth.
-        optionals(node, "", new ArrayList<>(), resolve, add);
+        optionals(node, "", new ArrayList<>(), resolve, add, rewritten);
         // Entries judge no shape themselves, so one pass over what the rest can change is enough.
         List<Map.Entry<String, List<String>>> shaped = new ArrayList<>(index.entrySet());
         for (Entry entry : entries) {
@@ -872,7 +875,8 @@ final class Views {
         });
     }
 
-    private static void optionals(Object current, String at, List<String> seen, Resolver resolve, BiConsumer<String, String> add) {
+    private static void optionals(Object current, String at, List<String> seen, Resolver resolve, BiConsumer<String, String> add,
+            List<String> rewritten) {
         Map<String, Object> node = Json.map(current);
         if (node == null) return;
         if (node.get("schema") instanceof String) {
@@ -880,20 +884,24 @@ final class Views {
             if (!seen.contains(key)) {
                 List<String> deeper = new ArrayList<>(seen);
                 deeper.add(key);
-                optionals(Engine.referenceOf(node, resolve), at, deeper, resolve, add);
+                optionals(Engine.referenceOf(node, resolve), at, deeper, resolve, add, rewritten);
             }
             return;
         }
         forEachChild(node, (child, name, many) -> {
             String path = childPath(at, name, many);
-            if (name != null && holdsObjectField(child, resolve)) {
+            // An object the parent always requires is there whatever its fields hold, so they decide
+            // nothing about it, unless a mutation can change what the parent requires.
+            boolean always = node.get("required") instanceof List && ((List<?>) node.get("required")).contains(name)
+                && !rewritten.contains(at) && !Derived.takesNull(child, resolve, new Seen());
+            if (name != null && !always && holdsObjectField(child, resolve)) {
                 List<String> own = new ArrayList<>();
                 ownFields(child, seen, own, resolve);
                 List<String> found = new ArrayList<>();
                 inside(child, path, seen, resolve, found);
                 for (String read : found) for (String field : own) add.accept(read, Paths.joinKey(path, field));
             }
-            optionals(child, path, seen, resolve, add);
+            optionals(child, path, seen, resolve, add, rewritten);
             return child;
         });
     }
@@ -905,7 +913,8 @@ final class Views {
     }
 
     private static void dependentsIn(Object value, String at, List<String> seen, String owner, Resolver resolve,
-            Map<String, List<String>> index, BiConsumer<String, String> add, List<Entry> entries, List<Hide> hides) {
+            Map<String, List<String>> index, BiConsumer<String, String> add, List<Entry> entries, List<Hide> hides,
+            List<String> rewritten) {
         Map<String, Object> current = Json.map(value);
         if (current == null) return;
         Joiner join = path -> Paths.joinDots(at, path);
@@ -928,6 +937,7 @@ final class Views {
             List<String> fields = changedFields(write.operation, write.written, listed, resolve);
             // A field written whole is excluded, or not, as what is written says.
             boolean excludes = write.written.rest.isEmpty() || Json.get(write.written.part, "excluded") != null;
+            if (write.written.rest.isEmpty() || "required".equals(write.written.rest.get(0))) rewritten.add(placed(at, write.written.at));
             Engine.inputsOf(write.mutation.get("conditions"), path -> {
                 for (String field : fields) {
                     add.accept(join.of(path), placed(at, field));
@@ -936,7 +946,7 @@ final class Views {
             });
             // What it writes reads once the mutation matches, as what the node holds does.
             dependentsIn(write.written.part, placed(at, write.written.at), seen, ownerOf(at, write.written, owner), resolve,
-                index, add, entries, hides);
+                index, add, entries, hides, rewritten);
         }
         if (current.get("issues") instanceof List) {
             for (Object each : (List<?>) current.get("issues")) {
@@ -974,11 +984,11 @@ final class Views {
         if (key != null && !seen.contains(key)) {
             List<String> inside = new ArrayList<>(seen);
             inside.add(key);
-            dependentsIn(Engine.referenceOf(current, resolve), at, inside, owner, resolve, index, add, entries, hides);
+            dependentsIn(Engine.referenceOf(current, resolve), at, inside, owner, resolve, index, add, entries, hides, rewritten);
         }
         forEachChild(current, (child, name, many) -> {
             String path = childPath(at, name, many);
-            dependentsIn(child, path, seen, name != null || "*".equals(many) ? at : owner, resolve, index, add, entries, hides);
+            dependentsIn(child, path, seen, name != null || "*".equals(many) ? at : owner, resolve, index, add, entries, hides, rewritten);
             return child;
         });
     }

@@ -728,13 +728,34 @@ public final class SchemaHandle {
             checks.add(new Check(owner, kind, ownerSteps, reads));
             return;
         }
-        // A field's handle carries the checks at or inside it. One that reads other
-        // fields needs the whole input, which only a view from the schema's root holds.
-        if ((!reads.isEmpty() && !inRootView()) || ownerSteps.size() < steps.size()) return;
+        // A field's handle carries the checks at or inside it. One that reads other fields needs the
+        // whole input, which only a view from the schema's root holds, unless it reads only inside the
+        // field, where the issues it is matched against are.
+        boolean whole = inRootView();
+        if (ownerSteps.size() < steps.size()) return;
+        if (!whole) for (List<Paths.Step> read : reads) if (!startsWith(read, steps)) return;
         for (int index = 0; index < steps.size(); index++) {
             if (!reaches(ownerSteps.get(index), steps.get(index))) return;
         }
-        checks.add(new Check(owner, kind, ownerSteps.subList(steps.size(), ownerSteps.size()), reads));
+        List<List<Paths.Step>> inside = reads;
+        if (!whole && !reads.isEmpty()) {
+            inside = new ArrayList<>();
+            for (List<Paths.Step> read : reads) inside.add(read.subList(steps.size(), read.size()));
+        }
+        checks.add(new Check(owner, kind, ownerSteps.subList(steps.size(), ownerSteps.size()), inside));
+    }
+
+    /** Whether steps start with the given ones, each the same: a key with the same key, an index with the same index, {@code []} with {@code []}. */
+    static boolean startsWith(List<Paths.Step> steps, List<Paths.Step> start) {
+        if (steps.size() < start.size()) return false;
+        for (int at = 0; at < start.size(); at++) {
+            Paths.Step step = start.get(at);
+            Paths.Step other = steps.get(at);
+            if (step.kind != other.kind) return false;
+            if (step.kind == Paths.Kind.KEY && !step.key.equals(other.key)) return false;
+            if (step.kind == Paths.Kind.INDEX && step.index != other.index) return false;
+        }
+        return true;
     }
 
     private static final class Target {
@@ -1258,7 +1279,8 @@ public final class SchemaHandle {
      */
     public List<String> getDependents(String path) {
         Map<String, List<String>> index = derive("dependents", described -> Views.dependentsOf(written(), context.store), null, false);
-        Views.Canonical read = Views.canonicalRead(Paths.parse(path));
+        List<Paths.Step> own = Paths.parse(path);
+        Views.Canonical read = Views.canonicalRead(own);
         List<String> placed = new ArrayList<>();
         if (index != null && index.get(read.path) != null) {
             for (String dependent : index.get(read.path)) placed.add(Views.placeIndexes(dependent, read.path, read.indexes));
@@ -1266,12 +1288,49 @@ public final class SchemaHandle {
         // What a check in code or an option source reads makes its field one to validate again. A check reads every
         // row its reads name, so its field stays every row's, and one that reads its own field across rows, such as a
         // unique email, makes the other rows' fields dependents.
-        for (String[] checked : checkReads()) {
+        List<String[]> checks = checkReads();
+        for (String[] checked : checks) {
             if (checked[0].equals(read.path) && (!checked[1].equals(read.path) || checked[1].contains("[]")) && !placed.contains(checked[1])) {
                 placed.add(checked[1]);
             }
         }
+        // A change inside what a rule reads changes what it reads, so what reads around this field is a dependent
+        // too, the nearest first and never the whole value. Only the prefixes are looked up, not the whole index.
+        List<String> around = new ArrayList<>();
+        for (int length = own.size() - 1; length > 0; length--) {
+            String prefix = Views.canonicalRead(own.subList(0, length)).path;
+            if (index != null && index.get(prefix) != null) {
+                for (String dependent : index.get(prefix)) around.add(Views.placeIndexes(dependent, prefix, read.indexes));
+            }
+            for (String[] checked : checks) {
+                if (checked[0].equals(prefix) && (!checked[1].equals(prefix) || checked[1].contains("[]"))) around.add(checked[1]);
+            }
+        }
+        // A change here changes everything inside it, so what reads a field inside is a dependent too, except the
+        // fields at or inside this one, which validating it covers.
+        List<Paths.Step> canonical = Paths.parse(read.path);
+        List<String> inner = new ArrayList<>();
+        if (index != null) {
+            for (Map.Entry<String, List<String>> entry : index.entrySet()) {
+                if (within(entry.getKey(), read.path, canonical)) {
+                    for (String dependent : entry.getValue()) inner.add(Views.placeIndexes(dependent, entry.getKey(), read.indexes));
+                }
+            }
+        }
+        for (String[] checked : checks) {
+            if (within(checked[0], read.path, canonical) && (!checked[1].equals(checked[0]) || checked[1].contains("[]"))) inner.add(checked[1]);
+        }
+        for (List<String> group : List.of(around, inner)) {
+            for (String dependent : group) {
+                if (!startsWith(Paths.parse(dependent), own) && !placed.contains(dependent)) placed.add(dependent);
+            }
+        }
         return placed;
+    }
+
+    private static boolean within(String inner, String read, List<Paths.Step> canonical) {
+        return inner.length() > read.length() && inner.startsWith(read) && (inner.charAt(read.length()) == '.' || inner.charAt(read.length()) == '[')
+            && startsWith(Paths.parse(inner), canonical);
     }
 
     /**
