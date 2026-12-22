@@ -1,5 +1,6 @@
 package com.featurevisor.schemas;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.featurevisor.sdk.Featurevisor;
 import com.featurevisor.sdk.FeaturevisorEventName;
 import com.featurevisor.sdk.FeaturevisorUnsubscribe;
@@ -91,6 +92,23 @@ public final class Schemas implements AutoCloseable {
         return get(key).parse(value, context);
     }
 
+    /** The value as the rules read it, converted to a type, or a {@link SchemaValidationException}. */
+    public <T> T parse(String key, Object value, Class<T> type) {
+        return get(key).parse(value, type);
+    }
+
+    public <T> T parse(String key, Object value, Map<String, Object> context, Class<T> type) {
+        return get(key).parse(value, context, type);
+    }
+
+    public <T> T parse(String key, Object value, TypeReference<T> type) {
+        return get(key).parse(value, type);
+    }
+
+    public <T> T parse(String key, Object value, Map<String, Object> context, TypeReference<T> type) {
+        return get(key).parse(value, context, type);
+    }
+
     /**
      * Issues in the order a person reads the form, for an error summary or for focusing the first field
      * with an issue: issues about the whole value first, then by the handle's fields in their order, depth
@@ -101,6 +119,14 @@ public final class Schemas implements AutoCloseable {
      */
     public static List<SchemaIssue> orderIssues(List<SchemaIssue> issues, SchemaHandle handle) {
         return FlattenedIssues.order(issues, handle);
+    }
+
+    /**
+     * Any list of issues by field, for an error response: a result's and an application's own, as
+     * {@link SchemaIssue#of} makes them, after {@link #orderIssues}.
+     */
+    public static FlattenedIssues flatten(List<? extends SchemaIssue> issues) {
+        return FlattenedIssues.of(issues);
     }
 
     /** The keys of the schemas the datafile carries. */

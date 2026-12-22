@@ -1,5 +1,7 @@
 package com.featurevisor.schemas;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -8,8 +10,11 @@ import java.util.Objects;
 /**
  * The HTML validation attributes a field's rules imply, such as
  * {@code required} and {@code maxlength}, for a template to render on its input.
- * Each is null when the rules do not set it.
+ * Each is null when the rules do not set it. Jackson writes it as JavaScript's {@code FieldConstraints},
+ * {@code required}, {@code minLength}, {@code maxLength}, {@code min}, {@code max}, {@code step} and
+ * {@code multiple}, leaving out what is unset.
  */
+@JsonInclude(JsonInclude.Include.NON_NULL)
 public final class FieldConstraints {
     static final FieldConstraints NONE = new FieldConstraints(false, null, null, null, null, null, false);
 
@@ -32,6 +37,7 @@ public final class FieldConstraints {
     }
 
     /** Whether an input left empty fails the rules. */
+    @JsonInclude(JsonInclude.Include.NON_DEFAULT)
     public boolean isRequired() { return required; }
     public Integer getMinLength() { return minLength; }
     public Integer getMaxLength() { return maxLength; }
@@ -40,9 +46,11 @@ public final class FieldConstraints {
     /** 1 for an integer. */
     public Number getStep() { return step; }
     /** Whether the field is a list, as a multiple select is. */
+    @JsonInclude(JsonInclude.Include.NON_DEFAULT)
     public boolean isMultiple() { return multiple; }
 
     /** The constraints as HTML attributes, such as {@code required} and {@code maxlength}, only those set. */
+    @JsonIgnore
     public Map<String, Object> toAttributes() {
         Map<String, Object> attributes = new LinkedHashMap<>();
         if (required) attributes.put("required", true);

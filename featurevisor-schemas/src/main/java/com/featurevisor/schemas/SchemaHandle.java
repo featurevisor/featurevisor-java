@@ -1,5 +1,6 @@
 package com.featurevisor.schemas;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.featurevisor.sdk.ConditionReader;
 import com.featurevisor.sdk.Evaluation;
 import com.featurevisor.sdk.FeaturevisorUnsubscribe;
@@ -273,9 +274,30 @@ public final class SchemaHandle {
         return validate(value, context).isValid();
     }
 
+    /**
+     * The value as the rules read it, converted to a type with Jackson, so a handler gets its own class, whether
+     * the rules changed the value or not. A {@link SchemaValidationException} with the issues found when it
+     * does not pass, and an {@link IllegalArgumentException} when the value cannot become the type.
+     */
+    public <T> T parse(Object value, Class<T> type) {
+        return parse(value, (Map<String, Object>) null, type);
+    }
+
+    public <T> T parse(Object value, Map<String, Object> context, Class<T> type) {
+        return Json.convert(parse(value, context), type);
+    }
+
+    public <T> T parse(Object value, TypeReference<T> type) {
+        return parse(value, (Map<String, Object>) null, type);
+    }
+
+    public <T> T parse(Object value, Map<String, Object> context, TypeReference<T> type) {
+        return Json.convert(parse(value, context), type);
+    }
+
     /** The value as the rules read it, or a {@link SchemaValidationException} with the issues found. */
     public Object parse(Object value) {
-        return parse(value, null);
+        return parse(value, (Map<String, Object>) null);
     }
 
     public Object parse(Object value, Map<String, Object> context) {
@@ -1137,13 +1159,22 @@ public final class SchemaHandle {
      * absent, or null for a nullable field, numbers and booleans are read from their text, and names the
      * schema does not describe are left out.
      */
-    public Object fromFormData(Map<String, List<String>> data) {
+    public Object fromFormData(Map<String, ?> data) {
+        return FormData.read(formNode(), data, context.store);
+    }
+
+    /** A raw {@code application/x-www-form-urlencoded} body, such as a request's, read in the order it was posted. */
+    public Object fromFormData(String body) {
+        return FormData.read(formNode(), body, context.store);
+    }
+
+    private Object formNode() {
         // The data says which variant it is, whatever a view's values do.
         Object node = derive("form", described -> {
             Described form = describe(view, context.store.facts(key).readsValues(), true, context.store.entry(key));
             return form == null ? null : form.node;
         }, null);
-        return FormData.read(node, data, context.store);
+        return node;
     }
 
     // Option sources

@@ -821,6 +821,8 @@ Validation reports every issue it finds, so a form can mark every field at once.
 | `refineError`                          | A check in code throws, a limit has no value, or the schema itself cannot be applied | `refine`, for a check in code                                                                                    |
 | `schemaNotFound`                       | The datafile has no such schema or field                                             | `schema`, and `field`                                                                                            |
 
+`IssueCode` holds the codes as constants, such as `IssueCode.REQUIRED`, so a branch on one cannot be mistyped. They are plain strings, so a code of your own, such as `taken`, works as well.
+
 A `required` issue's path is the missing key's, and an `additionalProperties` issue's is the extra key's, so a form shows both beside the field they are about.
 
 A `format` is one of three: `date`, such as `2026-01-31`, `date-time` and `semver`. Any other shape of text, such as an email address, is a `pattern` your project writes.
@@ -834,6 +836,19 @@ List<SchemaIssue> ordered = Schemas.orderIssues(result.getIssues(), signUp);
 
 String first = ordered.get(0).getField(); // displayName
 ```
+
+A server merges the issues of a schema with its own, such as an email a unique index refuses. `SchemaIssue.of(path, code, message)` builds one, and `Schemas.flatten` groups any list of issues by field, in the shape the browser reads:
+
+```java
+SchemaIssue taken = SchemaIssue.of(List.of("email"), "taken", "That email is registered");
+
+List<SchemaIssue> all = new ArrayList<>(result.getIssues());
+all.add(taken);
+
+FlattenedIssues body = Schemas.flatten(Schemas.orderIssues(all, signUp));
+```
+
+Jackson writes the issues, `FlattenedIssues`, `FieldConstraints`, `SchemaOption` and `Progress` as JavaScript's types are, so a front end reads `{"formErrors": [...], "fieldErrors": {...}}`, and an issue as `{"message", "path", "code", "params", "schema", "mutation"?}` with `mutation` left out when no mutation set the rule.
 
 ### Get a handle
 
@@ -1121,7 +1136,7 @@ ValidationResult result = signUp.validate(read);
 | A row of objects with every input empty        | `{}`, so later rows keep their indices   |
 | An index not below the number of entries       | Left out                                 |
 
-Unchecked boxes and empty required lists read this way at every depth, even inside an object no input names. An optional object no input names is filled in only when that is all it requires, so an optional address that needs a city stays absent rather than failing. Text a field cannot take, such as `yes` for a boolean, stays text, and validation reports its `type`. An index must be below the number of entries the form data holds, so one field cannot build a list of thousands. A `Map` groups the texts of one name together, so a name posted twice keeps its texts in the order they came, whatever came between.
+Unchecked boxes and empty required lists read this way at every depth, even inside an object no input names. An optional object no input names is filled in only when that is all it requires, so an optional address that needs a city stays absent rather than failing. Text a field cannot take, such as `yes` for a boolean, stays text, and validation reports its `type`. An index must be below the number of entries the form data holds, so one field cannot build a list of thousands. A `Map` groups the texts of one name together, so a name posted twice keeps its texts in the order they came, whatever came between. The map's values can be lists or arrays, so a servlet's `getParameterMap()`, a `Map<String, String[]>`, goes in as it is. A raw `application/x-www-form-urlencoded` body goes in as a string, `signUp.fromFormData(body)`, and keeps the order it was posted in.
 
 ### Validate on the server
 
@@ -1140,6 +1155,15 @@ public ResponseEntity<?> signUp(@RequestBody Map<String, Object> body) {
 ```
 
 The handler gets [what was checked](https://featurevisor.com/docs/schemas/#send-what-was-checked), without any field the schema leaves out, whatever the request sent.
+
+To get your own class instead of a map, give `parse` the type. It validates, then converts what was checked with Jackson, so the class is what you get whether the rules changed the value or not:
+
+```java
+SignUp request = s.parse("signUp", body, SignUp.class);
+List<Row> rows = s.parse("rows", body, new TypeReference<List<Row>>() {});
+```
+
+A value that cannot become the type throws an `IllegalArgumentException`.
 
 A rule changed in your project reaches the browser and the server at their next datafile, so the two never disagree.
 

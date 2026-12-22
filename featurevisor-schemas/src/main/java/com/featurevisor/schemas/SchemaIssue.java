@@ -1,11 +1,20 @@
 package com.featurevisor.schemas;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonPropertyOrder;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
-/** One problem with a value, with what an application needs to word it. */
+/**
+ * One problem with a value, with what an application needs to word it. Jackson writes it as JavaScript's
+ * issue is, {@code {"message", "path", "code", "params", "schema", "mutation"?}}.
+ */
+@JsonPropertyOrder({"message", "path", "code", "params", "schema", "mutation"})
 public final class SchemaIssue {
     private final String message;
     private final List<Object> path;
@@ -39,10 +48,21 @@ public final class SchemaIssue {
     public String getSchema() { return schema; }
 
     /** The key of the mutation that set or changed the rule, or null when none did. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     public String getMutation() { return mutation; }
 
     /** The path as a field name with dots, such as {@code items.0.name}. */
+    @JsonIgnore
     public String getField() { return Paths.format(path); }
+
+    /**
+     * An issue of the application's own, such as {@code "That email is registered"} from a unique index, to
+     * merge with a result's, {@link Schemas#orderIssues order} and {@link Schemas#flatten flatten}. Its schema
+     * is empty and its params are.
+     */
+    public static SchemaIssue of(List<?> path, String code, String message) {
+        return new SchemaIssue(message, new ArrayList<Object>(path), code, new LinkedHashMap<>(), "", null);
+    }
 
     SchemaIssue withMessage(String text) {
         return new SchemaIssue(text, path, code, params, schema, mutation);

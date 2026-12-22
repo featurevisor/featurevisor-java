@@ -16,7 +16,7 @@ public final class FlattenedIssues {
         this.fieldErrors = Collections.unmodifiableMap(fieldErrors);
     }
 
-    static FlattenedIssues of(List<SchemaIssue> issues) {
+    static FlattenedIssues of(List<? extends SchemaIssue> issues) {
         List<String> form = new ArrayList<>();
         Map<String, List<String>> fields = new LinkedHashMap<>();
         for (SchemaIssue issue : issues) {
@@ -92,4 +92,22 @@ public final class FlattenedIssues {
 
     /** Messages by field name with dots, such as {@code displayName} or {@code items.0.name}. */
     public Map<String, List<String>> getFieldErrors() { return fieldErrors; }
+
+    @Override
+    public boolean equals(Object other) {
+        return other instanceof FlattenedIssues && formErrors.equals(((FlattenedIssues) other).formErrors)
+            && fieldErrors.equals(((FlattenedIssues) other).fieldErrors);
+    }
+
+    @Override
+    public int hashCode() { return 31 * formErrors.hashCode() + fieldErrors.hashCode(); }
+
+    /** As JSON, {@code {"formErrors":[...],"fieldErrors":{...}}}, which is what Jackson writes for it. */
+    @Override
+    public String toString() {
+        Map<String, Object> both = new LinkedHashMap<>();
+        both.put("formErrors", formErrors);
+        both.put("fieldErrors", fieldErrors);
+        return Json.stringify(both);
+    }
 }

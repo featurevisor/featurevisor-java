@@ -1,12 +1,14 @@
 package com.featurevisor.schemas;
 
+import com.fasterxml.jackson.annotation.JsonValue;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
  * A choice a field allows, as its value with what the schema says about it,
- * such as its {@code title}, or one an option source found.
+ * such as its {@code title}, or one an option source found. Jackson writes it as
+ * JavaScript's option, {@code {"value", "title"?, ...}}.
  */
 public final class SchemaOption {
     private final Object value;
@@ -33,6 +35,7 @@ public final class SchemaOption {
     public Object get(String field) { return fields.get(field); }
 
     /** The value and everything said about it, {@code value} first. */
+    @JsonValue
     public Map<String, Object> asMap() { return fields; }
 
     @Override

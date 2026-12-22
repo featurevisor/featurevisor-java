@@ -224,13 +224,64 @@ final class FormData {
      * the number of entries is left out, and so is one that would leave the lists more gaps than that
      * number, since no form sends either.
      */
-    static Object read(Object node, Map<String, List<String>> data, Resolver resolve) {
-        Map<String, Object> result = new LinkedHashMap<>();
+    static Object read(Object node, Map<String, ?> data, Resolver resolve) {
         List<String[]> entries = new ArrayList<>();
-        for (Map.Entry<String, List<String>> entry : data.entrySet()) {
-            if (entry.getValue() == null) continue;
-            for (String text : entry.getValue()) entries.add(new String[] {entry.getKey(), text == null ? "" : text});
+        for (Map.Entry<String, ?> entry : data.entrySet()) {
+            Object texts = entry.getValue();
+            if (texts == null) continue;
+            if (texts instanceof Iterable) {
+                for (Object text : (Iterable<?>) texts) entries.add(new String[] {entry.getKey(), text == null ? "" : text.toString()});
+            } else if (texts instanceof Object[]) {
+                for (Object text : (Object[]) texts) entries.add(new String[] {entry.getKey(), text == null ? "" : text.toString()});
+            } else {
+                entries.add(new String[] {entry.getKey(), texts.toString()});
+            }
         }
+        return read(node, entries, resolve);
+    }
+
+    /** A raw {@code application/x-www-form-urlencoded} body, read in the order it was posted. */
+    static Object read(Object node, String body, Resolver resolve) {
+        List<String[]> entries = new ArrayList<>();
+        if (body != null) {
+            for (String pair : body.split("&")) {
+                if (pair.isEmpty()) continue;
+                int equals = pair.indexOf('=');
+                entries.add(equals < 0 ? new String[] {decode(pair), ""} : new String[] {decode(pair.substring(0, equals)), decode(pair.substring(equals + 1))});
+            }
+        }
+        return read(node, entries, resolve);
+    }
+
+    /** Percent decoding as a browser's {@code URLSearchParams} does: {@code +} is a space, and a bad escape stays as written. */
+    private static String decode(String text) {
+        if (text.indexOf('%') < 0 && text.indexOf('+') < 0) return text;
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream(text.length());
+        for (int index = 0; index < text.length(); index++) {
+            char each = text.charAt(index);
+            if (each == '+') bytes.write(' ');
+            else if (each == '%' && index + 2 < text.length() && hex(text.charAt(index + 1)) >= 0 && hex(text.charAt(index + 2)) >= 0) {
+                bytes.write(hex(text.charAt(index + 1)) * 16 + hex(text.charAt(index + 2)));
+                index += 2;
+            } else {
+                byte[] utf8 = String.valueOf(each).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                // A surrogate pair is written whole.
+                if (Character.isHighSurrogate(each) && index + 1 < text.length()) {
+                    utf8 = text.substring(index, index + 2).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    index++;
+                }
+                bytes.write(utf8, 0, utf8.length);
+            }
+        }
+        return new String(bytes.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    private static int hex(char each) {
+        return Character.digit(each, 16);
+    }
+
+    private static Object read(Object node, List<String[]> entries, Resolver resolve) {
+        Map<String, Object> result = new LinkedHashMap<>();
         Room room = new Room(entries.size());
 
         for (String[] entry : entries) {
