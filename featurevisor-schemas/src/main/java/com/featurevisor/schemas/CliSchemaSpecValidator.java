@@ -38,11 +38,10 @@ public final class CliSchemaSpecValidator implements SchemaSpecValidator {
         if (steps.isEmpty()) return view.getRenderAs() == RenderAs.OBJECT ? new LinkedHashMap<>() : described(view.getConstraints());
         Object last = steps.get(steps.size() - 1);
         if (last instanceof Number) return new LinkedHashMap<>();
+        // Walked by keys and indexes, never by a path joined with dots, so a key that holds one is a key.
         SchemaHandle parent = view;
-        if (steps.size() > 1) {
-            StringBuilder field = new StringBuilder();
-            for (Object step : steps.subList(0, steps.size() - 1)) field.append(field.length() == 0 ? "" : ".").append(step);
-            parent = view.field(field.toString());
+        for (Object step : steps.subList(0, steps.size() - 1)) {
+            parent = step instanceof Number ? parent.field(((Number) step).intValue()) : parent.child(String.valueOf(step));
         }
         Object found = parent.getRenderAs() == RenderAs.OBJECT ? byField(parent).get(String.valueOf(last)) : null;
         return found instanceof Map ? Json.map(found) : new LinkedHashMap<>();
@@ -93,7 +92,7 @@ public final class CliSchemaSpecValidator implements SchemaSpecValidator {
                 if (!(row instanceof Map || row instanceof List)) continue;
                 List<Object> at = new ArrayList<>(path);
                 at.add(index);
-                excludedIn(handle.field(String.valueOf(index)), row, at, found);
+                excludedIn(handle.field(index), row, at, found);
             }
         }
     }

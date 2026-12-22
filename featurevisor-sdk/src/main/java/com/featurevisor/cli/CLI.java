@@ -1451,7 +1451,10 @@ public class CLI implements java.util.concurrent.Callable<Integer> {
                 List<Map<String, Object>> refused = assertions.isEmpty() ? List.of(new LinkedHashMap<>()) : assertions;
                 int refusedIndex = 0;
                 for (Map<String, Object> assertion : refused) {
-                    TestResult result = refusedResult(metadata, refusal, type, refusedIndex);
+                    // Each case carries the refusals that belong to it, and one without any takes the spec's all.
+                    Object own = assertion.get("_case") instanceof Map ? ((Map<?, ?>) assertion.get("_case")).get("refusal") : null;
+                    List<Map<String, Object>> owned = own instanceof List ? refusalOf(Map.of("refusal", own)) : List.of();
+                    TestResult result = refusedResult(metadata, owned.isEmpty() ? refusal : owned, type, refusedIndex);
                     cases.add(reportCase(type, assertion, refusedIndex, reportSet, result));
                     refusedIndex++;
                 }
