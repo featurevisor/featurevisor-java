@@ -18,7 +18,13 @@ public final class ValidationResult {
     /** The issues found, empty when the value passes. */
     public List<SchemaIssue> getIssues() { return issues; }
 
-    /** The value as it was given, whether or not it passed. */
+    /**
+     * The value to send or store when it passed: the value as the rules read it, without fields that are
+     * excluded or blank, and with text trimmed where the schema says, so nothing in it went unchecked. A
+     * value they read as it is comes back as it was given, a request object included, and one they change
+     * comes back as the maps and lists the package works with, never changing the one given. The value as
+     * it was given when it did not pass.
+     */
     public Object getValue() { return value; }
 
     /** The issues by field, for showing them next to inputs or in an error response. */

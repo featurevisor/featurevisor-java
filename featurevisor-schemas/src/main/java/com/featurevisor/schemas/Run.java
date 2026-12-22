@@ -18,6 +18,10 @@ final class Run {
     int depth;
     /** Answers conditions in the schema's package evaluation, with the context its modules leave. */
     final Matcher match;
+    /** Reads what a keyword or an entry's param names, in the same evaluation. */
+    Keywords.Reader read;
+    /** How the value is read, for a schema that does not read every value as given. */
+    Reading reading;
 
     Run(String schema, Messages.Sources sources, IssueTranslator translate, Matcher match) {
         this(schema, new ArrayList<>(), sources, translate, false, match);
@@ -37,11 +41,16 @@ final class Run {
     Run trial() {
         Run trial = new Run(schema, new ArrayList<>(), sources, translate, true, match);
         trial.depth = depth;
+        trial.read = read;
+        trial.reading = reading;
         return trial;
     }
 
     /** The same run without the translator, for knowing which fields have issues. */
     Run untranslated() {
-        return new Run(schema, new ArrayList<>(), sources, null, false, match);
+        Run copy = new Run(schema, new ArrayList<>(), sources, null, false, match);
+        copy.read = read;
+        copy.reading = reading;
+        return copy;
     }
 }

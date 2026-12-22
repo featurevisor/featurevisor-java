@@ -1,0 +1,170 @@
+package com.featurevisor.schemas;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.featurevisor.sdk.Featurevisor;
+import com.featurevisor.sdk.FeaturevisorLogLevel;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.Test;
+
+/** What reading a form's input does that the shared fixtures cannot hold: Java's own types, threads and sizes. */
+class SchemasFormsTest {
+    private static final String SCHEMAS = "{"
+        + "\"signUp\":{\"hash\":\"s1\",\"type\":\"object\","
+        + "  \"properties\":{"
+        + "    \"name\":{\"type\":\"string\",\"trim\":true,\"blank\":\"absent\",\"minLength\":2},"
+        + "    \"age\":{\"type\":\"number\",\"blank\":\"absent\",\"minimum\":18},"
+        + "    \"code\":{\"type\":\"string\",\"excluded\":true},"
+        + "    \"id\":{\"type\":\"integer\"},"
+        + "    \"tags\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"uniqueItems\":true},"
+        + "    \"checkIn\":{\"type\":\"string\",\"format\":\"date\"}"
+        + "  },"
+        + "  \"required\":[\"name\"]},"
+        + "\"plain\":{\"hash\":\"p1\",\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}},\"required\":[\"name\"]}"
+        + "}";
+
+    private static Schemas schemas() {
+        String datafile = "{\"schemaVersion\":\"4\",\"revision\":\"1\",\"segments\":{},\"features\":{},\"variables\":{},\"schemas\":" + SCHEMAS + "}";
+        return Schemas.create(Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
+            .datafileString(datafile).logLevel(FeaturevisorLogLevel.FATAL)));
+    }
+
+    private static Map<String, Object> map(Object... pairs) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        for (int index = 0; index < pairs.length; index += 2) map.put((String) pairs[index], pairs[index + 1]);
+        return map;
+    }
+
+    public static final class Request {
+        private final String name;
+
+        Request(String name) {
+            this.name = name;
+        }
+
+        public String getName() { return name; }
+    }
+
+    @Test
+    void aNumberThatIsNotOneIsAbsentWhereBlankSaysSo() {
+        Schemas schemas = schemas();
+        Map<String, Object> value = map("name", "Ada", "age", Double.NaN);
+        assertTrue(schemas.get("signUp").validate(value).isValid());
+        assertEquals(map("name", "Ada"), schemas.get("signUp").withInput(value).getPayload());
+        // Without that, it is a number that is not finite.
+        assertEquals("type", schemas.get("signUp").validate(map("name", "Ada", "id", Double.NaN)).getIssues().get(0).getCode());
+    }
+
+    @Test
+    void whiteSpaceIsJavaScriptsAndNotJavas() {
+        Schemas schemas = schemas();
+        // U+FEFF and U+00A0 are white space to JavaScript and U+0085 is not.
+        assertEquals(map("name", "Ada"), schemas.get("signUp").parse(map("name", "﻿ Ada ﻿")));
+        assertEquals(map("name", "\u0085Ada"), schemas.get("signUp").parse(map("name", "\u0085Ada")));
+        // Text left empty is a value unless blank says otherwise, and here blank does.
+        assertEquals("required", schemas.get("signUp").validate(map("name", "﻿ ")).getIssues().get(0).getCode());
+    }
+
+    @Test
+    void aValueTheRulesReadAsItIsComesBackAsGivenAndOneTheyChangeDoesNot() {
+        Schemas schemas = schemas();
+        Request request = new Request("Ada");
+        assertSame(request, schemas.get("plain").validate(request).getValue());
+        Map<String, Object> plain = map("name", "Ada");
+        assertSame(plain, schemas.get("signUp").validate(plain).getValue());
+
+        Map<String, Object> given = map("name", " Ada ", "code", "x", "age", "");
+        Map<String, Object> before = new LinkedHashMap<>(given);
+        Object read = schemas.get("signUp").parse(given);
+        assertEquals(map("name", "Ada"), read);
+        assertNotSame(given, read);
+        // The value given never changes.
+        assertEquals(before, given);
+    }
+
+    @Test
+    void textANumberCannotHoldStaysText() {
+        Schemas schemas = schemas();
+        Map<String, List<String>> data = new LinkedHashMap<>();
+        data.put("name", List.of("Ada"));
+        data.put("id", List.of("12345678901234567890"));
+        Object read = schemas.get("signUp").fromFormData(data);
+        assertEquals("12345678901234567890", ((Map<?, ?>) read).get("id"));
+        data.put("id", List.of("42"));
+        assertEquals(42L, ((Map<?, ?>) schemas.get("signUp").fromFormData(data)).get("id"));
+    }
+
+    @Test
+    void aLongListIsCheckedForRepeatsInOnePass() {
+        Schemas schemas = schemas();
+        List<Object> tags = new ArrayList<>();
+        for (int index = 0; index < 200_000; index++) tags.add("tag-" + index);
+        long started = System.nanoTime();
+        assertTrue(schemas.get("signUp").validate(map("name", "Ada", "tags", tags)).isValid());
+        tags.add("tag-7");
+        ValidationResult repeated = schemas.get("signUp").validate(map("name", "Ada", "tags", tags));
+        assertEquals(List.of("tags"), repeated.getIssues().get(0).getPath());
+        assertEquals(200_000, repeated.getIssues().get(0).getParams().get("index"));
+        assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) < 5_000);
+    }
+
+    @Test
+    void handlesSharedBetweenThreadsAnswerAlike() throws Exception {
+        Schemas schemas = schemas();
+        SchemaHandle handle = schemas.get("signUp");
+        ExecutorService pool = Executors.newFixedThreadPool(8);
+        try {
+            List<Future<String>> answers = new ArrayList<>();
+            for (int thread = 0; thread < 64; thread++) {
+                int at = thread;
+                answers.add(pool.submit(() -> {
+                    Map<String, Object> value = map("name", " Ada " + at % 2 + " ", "code", "x", "age", "");
+                    SchemaHandle view = handle.withInput(value);
+                    ValidationResult result = handle.validate(value);
+                    return result.getValue() + " " + view.getPayload() + " " + view.getProgress() + " " + view.field("code").isExcluded()
+                        + " " + handle.startingValues(value) + " " + handle.getDependents("name");
+                }));
+            }
+            List<String> seen = new ArrayList<>();
+            for (Future<String> answer : answers) seen.add(answer.get(30, TimeUnit.SECONDS));
+            assertEquals(2, seen.stream().distinct().count());
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void ordersIssuesAsTheFormIsRead() {
+        Schemas schemas = schemas();
+        SchemaHandle handle = schemas.get("signUp");
+        Map<String, Object> value = map("age", 3, "extra", 1, "tags", List.of("a", "a"), "id", 1.5);
+        SchemaHandle view = handle.withInput(value);
+        List<Object> order = new ArrayList<>();
+        for (SchemaIssue issue : Schemas.orderIssues(handle.validate(value).getIssues(), view)) order.add(issue.getPath());
+        // Fields with no `order` come in name order, and a key the schema does not describe last.
+        assertEquals(List.of(List.of("age"), List.of("id"), List.of("name"), List.of("tags"), List.of("extra")), order);
+    }
+
+    @Test
+    void saysWhatChangesWithTheRules() {
+        Schemas schemas = schemas();
+        SchemaHandle handle = schemas.get("signUp");
+        assertEquals("s1", handle.getHash());
+        assertNull(schemas.get("missing").getHash());
+        assertFalse(handle.getVersion().isEmpty());
+        assertEquals(handle.getVersion(), schemas.get("signUp").getVersion());
+        assertEquals(RenderAs.DATE, handle.field("checkIn").getRenderAs());
+    }
+}

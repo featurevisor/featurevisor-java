@@ -62,16 +62,53 @@ class BuiltDatafileTest {
                 if (issue.getMutation() != null) plain.put("mutation", issue.getMutation());
                 actual.add(plain);
             }
-            assertEquals(canonical(testCase.get("issues")), canonical(actual), schema + " " + testCase.get("value") + " " + context);
+            assertEquals(Members.canonical(testCase.get("issues")), Members.canonical(actual), schema + " " + testCase.get("value") + " " + context);
         }
+    }
+
+    private static Map<String, Object> map(Object... pairs) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        for (int index = 0; index < pairs.length; index += 2) map.put((String) pairs[index], pairs[index + 1]);
+        return map;
+    }
+
+    /** A handle's members as the fixture records them. */
+    private static Map<String, Object> describe(SchemaHandle handle) {
+        Map<String, Object> described = new LinkedHashMap<>();
+        described.put("path", handle.getPath());
+        described.put("fieldKeys", handle.getFieldKeys());
+        described.put("constraints", Members.constraintsOf(handle));
+        described.put("options", Members.optionsOf(handle));
+        described.put("renderAs", handle.getRenderAs() == null ? null : handle.getRenderAs().getValue());
+        described.put("reads", handle.getReads());
+        described.put("annotations", handle.getAnnotations());
+        described.put("hash", handle.getHash());
+        described.put("excluded", handle.isExcluded());
+        described.put("startingValues", handle.startingValues());
+        described.put("payload", handle.getPayload());
+        Map<String, Object> dependents = new LinkedHashMap<>();
+        for (String read : handle.getReads()) dependents.put(read, handle.getDependents(read));
+        described.put("dependents", dependents);
+        described.put("progress", Members.progress(handle.getProgress()));
+        return described;
     }
 
     @Test
     void describesFieldsAsJavaScriptDoes() throws Exception {
         JsonNode expected = fixture().get("members");
-        Schemas schemas = Schemas.create(instance(Map.of()));
-        SchemaHandle signUp = schemas.get("signUp");
-        SchemaHandle business = signUp.withInput(Map.of("accountType", "business"));
+        Schemas s = Schemas.create(instance(Map.of()));
+        SchemaHandle signUp = s.get("signUp");
+        SchemaHandle business = signUp.withInput(map("accountType", "business"));
+        SchemaHandle order = s.get("order");
+        SchemaHandle dutchOrder = order.withInput(map("country", "nl", "payment", "giftCard"), map("country", "nl", "depositLimit", 500));
+        SchemaHandle bank = s.get("payment").withInput(map("method", "bank", "amount", 5000, "cardToken", "a"));
+        SchemaHandle moving = s.get("household").withInput(map("moving", true));
+        SchemaHandle membership = s.get("membership").withInput(map("accountType", "personal", "companyName", "Acme",
+            "nickname", "", "seats", null, "password", "", "billing", map("city", 5), "guests", List.of(map("email", " "))));
+        SchemaHandle memberBusiness = s.get("membership").withInput(map("accountType", "business", "companyName", " Acme ",
+            "nickname", "  ", "billing", map("country", "nl"), "guests", List.of(map("email", " "))));
+        SchemaHandle booking = s.get("booking");
+        SchemaHandle bookingStreet = booking.withInput(map("street", "Markt", "guests", List.of(map("idType", "passport"), map())));
         Map<String, SchemaHandle> handles = new LinkedHashMap<>();
         handles.put("signUp", signUp);
         handles.put("accountType", signUp.field("accountType"));
@@ -80,73 +117,79 @@ class BuiltDatafileTest {
         handles.put("businessTaxId", business.field("taxId"));
         handles.put("newsletter", signUp.field("newsletter"));
         handles.put("businessNewsletter", business.field("newsletter"));
-        handles.put("profile", schemas.get("profile"));
         handles.put("business", business);
-        handles.put("checkout", schemas.get("checkout"));
-        handles.put("register", schemas.get("register"));
+        handles.put("checkout", s.get("checkout"));
+        handles.put("register", s.get("register"));
+        handles.put("profile", s.get("profile"));
+        handles.put("delivery", s.get("delivery"));
+        handles.put("deliveryExpress", s.get("delivery").withInput(map("country", "nl", "express", true)));
+        handles.put("payment", s.get("payment"));
+        handles.put("paymentIban", s.get("payment").field("iban"));
+        handles.put("paymentBank", bank);
+        handles.put("paymentBankMethod", bank.field("method"));
+        handles.put("household", s.get("household"));
+        handles.put("householdHoliday", s.get("household").field("holiday"));
+        handles.put("householdMoving", moving);
+        handles.put("membership", membership);
+        handles.put("membershipCompany", membership.field("companyName"));
+        handles.put("membershipBusiness", memberBusiness);
+        handles.put("membershipBusinessCompany", memberBusiness.field("companyName"));
+        handles.put("membershipGuest", memberBusiness.field("guests.0"));
+        handles.put("booking", booking);
+        handles.put("bookingCheckIn", booking.field("checkIn"));
+        handles.put("bookingStreet", bookingStreet);
+        handles.put("bookingStreetCity", bookingStreet.field("city"));
+        handles.put("bookingStreetGuest", bookingStreet.field("guests.0"));
+        handles.put("subscription", s.get("subscription"));
+        handles.put("subscriptionReader", s.get("subscription").field("readers[]"));
+        handles.put("subscriptionNotify", s.get("subscription").field("notify"));
+        handles.put("order", order);
+        handles.put("dutchOrder", dutchOrder);
+        handles.put("dutchOrderKind", dutchOrder.field("documentKind"));
+        // Every member the fixture records is checked, and the fixture records every handle.
+        assertEquals(Members.canonical(names(expected)), Members.canonical(new ArrayList<>(handles.keySet())));
         for (Map.Entry<String, SchemaHandle> entry : handles.entrySet()) {
-            SchemaHandle handle = entry.getValue();
+            Map<String, Object> described = describe(entry.getValue());
             JsonNode wanted = expected.get(entry.getKey());
-            String name = entry.getKey();
-            boolean object = handle.getRenderAs() == RenderAs.OBJECT;
-            assertEquals(wanted.get("path").asText(), handle.getPath(), name);
-            assertEquals(canonical(wanted.get("fieldKeys")), canonical(handle.getFieldKeys()), name + " fieldKeys");
-            assertEquals(canonical(wanted.get("renderAs")), canonical(handle.getRenderAs() == null ? null : handle.getRenderAs().getValue()), name + " renderAs");
-            assertEquals(canonical(wanted.get("reads")), canonical(handle.getReads()), name + " reads");
-            assertEquals(canonical(wanted.get("annotations")), canonical(handle.getAnnotations()), name + " annotations");
-            Object constraints;
-            Object options;
-            if (object) {
-                Map<String, Object> byField = new LinkedHashMap<>();
-                handle.getFieldConstraints().forEach((field, value) -> byField.put(field, constraintsOf(value)));
-                constraints = byField;
-                Map<String, Object> choices = new LinkedHashMap<>();
-                handle.getFieldOptions().forEach((field, list) -> choices.put(field, optionsOf(list)));
-                options = choices;
-            } else {
-                constraints = constraintsOf(handle.getConstraints());
-                options = optionsOf(handle.getOptions());
+            for (String member : names(wanted)) {
+                assertEquals(Members.canonical(wanted.get(member)), Members.canonical(described.get(member)), entry.getKey() + " " + member);
             }
-            assertEquals(canonical(wanted.get("constraints")), canonical(constraints), name + " constraints");
-            assertEquals(canonical(wanted.get("options")), canonical(options), name + " options");
         }
     }
 
-    private static Map<String, Object> constraintsOf(FieldConstraints constraints) {
-        Map<String, Object> map = new LinkedHashMap<>();
-        if (constraints.isRequired()) map.put("required", true);
-        if (constraints.getMinLength() != null) map.put("minLength", constraints.getMinLength());
-        if (constraints.getMaxLength() != null) map.put("maxLength", constraints.getMaxLength());
-        if (constraints.getMin() != null) map.put("min", constraints.getMin());
-        if (constraints.getMax() != null) map.put("max", constraints.getMax());
-        if (constraints.getStep() != null) map.put("step", constraints.getStep());
-        if (constraints.isMultiple()) map.put("multiple", true);
-        return map;
+    private static List<String> names(JsonNode node) {
+        List<String> names = new ArrayList<>();
+        node.fieldNames().forEachRemaining(names::add);
+        return names;
     }
 
-    private static List<Object> optionsOf(List<SchemaOption> options) {
-        List<Object> list = new ArrayList<>();
-        for (SchemaOption option : options) list.add(option.asMap());
-        return list;
-    }
-
-    /** JSON text with keys sorted and numbers as JavaScript writes them, so values compare by what they mean. */
-    private static String canonical(Object value) {
-        Object plain = value instanceof JsonNode ? JSON.convertValue(value, Object.class) : value;
-        return Json.stringify(sorted(plain));
-    }
-
-    private static Object sorted(Object value) {
-        if (value instanceof Map) {
-            Map<String, Object> sorted = new java.util.TreeMap<>();
-            ((Map<?, ?>) value).forEach((key, item) -> sorted.put(String.valueOf(key), sorted(item)));
-            return sorted;
+    @Test
+    @SuppressWarnings("unchecked")
+    void startsAFormAsJavaScriptDoes() throws Exception {
+        for (JsonNode start : fixture().get("starts")) {
+            Schemas schemas = Schemas.create(instance(Map.of()));
+            Object saved = start.has("saved") ? JSON.convertValue(start.get("saved"), Object.class) : null;
+            Object copy = canonicalCopy(saved);
+            Map<String, Object> context = JSON.convertValue(start.get("context"), Map.class);
+            Object started = schemas.get(start.get("schema").asText()).startingValues(saved, context);
+            assertEquals(Members.canonical(start.get("startingValues")), Members.canonical(started), start.toString());
+            // What it is given stays as it was.
+            assertEquals(Members.canonical(copy), Members.canonical(saved));
         }
-        if (value instanceof List) {
-            List<Object> list = new ArrayList<>();
-            for (Object item : (List<?>) value) list.add(sorted(item));
-            return list;
+    }
+
+    private static Object canonicalCopy(Object value) {
+        return value == null ? null : JSON.convertValue(JSON.valueToTree(value), Object.class);
+    }
+
+    @Test
+    void readsFormDataAsJavaScriptDoes() throws Exception {
+        for (JsonNode form : fixture().get("forms")) {
+            Schemas schemas = Schemas.create(instance(Map.of()));
+            Map<String, List<String>> data = new LinkedHashMap<>();
+            for (JsonNode pair : form.get("data")) data.computeIfAbsent(pair.get(0).asText(), name -> new ArrayList<>()).add(pair.get(1).asText());
+            Object read = schemas.get(form.get("schema").asText()).fromFormData(data);
+            assertEquals(Members.canonical(form.get("value")), Members.canonical(read), form.toString());
         }
-        return value;
     }
 }

@@ -98,8 +98,9 @@ class SchemasTest {
         SchemaValidationException error = assertThrows(SchemaValidationException.class,
             () -> schemas.parse("signUp", Map.of("password", "x")));
         assertEquals("signUp", error.getSchema());
-        assertEquals("signUp: 2 issues. Value at \"username\" is required.", error.getMessage());
-        assertEquals(List.of("Value at \"username\" is required."), error.flatten().getFieldErrors().get("username"));
+        // A titled field words its own issue.
+        assertEquals("signUp: 2 issues. Username is required.", error.getMessage());
+        assertEquals(List.of("Username is required."), error.flatten().getFieldErrors().get("username"));
         assertEquals(List.of("Value at \"password\" must be at least 8 characters long (got 1)."),
             error.flatten().getFieldErrors().get("password"));
     }

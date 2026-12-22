@@ -3,6 +3,7 @@ package com.featurevisor.schemas;
 /** What a field's rules say it renders as, for choosing an input. */
 public enum RenderAs {
     TEXT("text"),
+    DATE("date"),
     DATE_TIME("date-time"),
     VERSION("version"),
     NUMBER("number"),

@@ -20,8 +20,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * }</pre>
  */
 public final class Schemas implements AutoCloseable {
-    /** The first featurevisor-java release whose modules can read datafile sections, which this package needs. */
-    static final String FIRST_RELEASE = "5.1.0";
+    /** The first featurevisor-java release whose modules answer package evaluations and read values, which this package needs. */
+    static final String FIRST_RELEASE = "5.4.0";
 
     private final Store store;
     private final SchemaHandle.Context context;
@@ -89,6 +89,18 @@ public final class Schemas implements AutoCloseable {
 
     public Object parse(String key, Object value, Map<String, Object> context) {
         return get(key).parse(value, context);
+    }
+
+    /**
+     * Issues in the order a person reads the form, for an error summary or for focusing the first field
+     * with an issue: issues about the whole value first, then by the handle's fields in their order, depth
+     * first, rows by index, with a key the schema does not describe after those it does. Give it the
+     * handle {@code withInput} makes for the value, when mutations or a choice bring some of the fields.
+     * Issues at one place keep the order they came in. Validation itself promises no order, since each
+     * platform walks a value in its own.
+     */
+    public static List<SchemaIssue> orderIssues(List<SchemaIssue> issues, SchemaHandle handle) {
+        return FlattenedIssues.order(issues, handle);
     }
 
     /** The keys of the schemas the datafile carries. */

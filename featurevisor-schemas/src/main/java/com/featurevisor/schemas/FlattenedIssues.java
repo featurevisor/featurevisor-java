@@ -27,6 +27,66 @@ public final class FlattenedIssues {
         return new FlattenedIssues(form, fields);
     }
 
+    /** Issues in the order of the form: see {@link Schemas#orderIssues}. */
+    static List<SchemaIssue> order(List<SchemaIssue> issues, SchemaHandle handle) {
+        Map<SchemaHandle, List<String>> names = new java.util.IdentityHashMap<>();
+        List<Object[]> ranked = new ArrayList<>();
+        for (int index = 0; index < issues.size(); index++) {
+            ranked.add(new Object[] {issues.get(index), index, rank(issues.get(index), handle, names)});
+        }
+        ranked.sort((first, second) -> {
+            List<Long> one = rankOf(first);
+            List<Long> other = rankOf(second);
+            int length = Math.min(one.size(), other.size());
+            for (int index = 0; index < length; index++) {
+                if (!one.get(index).equals(other.get(index))) return Long.compare(one.get(index), other.get(index));
+            }
+            // A place before the places inside it, and otherwise the order they came in.
+            return one.size() != other.size() ? Integer.compare(one.size(), other.size()) : Integer.compare((Integer) first[1], (Integer) second[1]);
+        });
+        List<SchemaIssue> ordered = new ArrayList<>();
+        for (Object[] each : ranked) ordered.add((SchemaIssue) each[0]);
+        return Collections.unmodifiableList(ordered);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Long> rankOf(Object[] ranked) {
+        return (List<Long>) ranked[2];
+    }
+
+    /** Past every field the schema describes, where nothing below is ordered. */
+    private static final long LAST = Long.MAX_VALUE;
+
+    private static List<Long> rank(SchemaIssue issue, SchemaHandle handle, Map<SchemaHandle, List<String>> names) {
+        List<Long> rank = new ArrayList<>();
+        SchemaHandle at = handle;
+        for (Object step : issue.getPath()) {
+            if (step instanceof Integer) {
+                rank.add(((Integer) step).longValue());
+                at = at == null ? null : at.field(String.valueOf(step));
+                continue;
+            }
+            int position = -1;
+            if (at != null) {
+                List<String> keys = names.get(at);
+                if (keys == null) {
+                    keys = new ArrayList<>();
+                    for (SchemaHandle field : at.getFields()) keys.add(field.getName());
+                    names.put(at, keys);
+                }
+                position = keys.indexOf(String.valueOf(step));
+            }
+            if (position == -1) {
+                rank.add(LAST);
+                at = null;
+            } else {
+                rank.add((long) position);
+                at = at.getFields().get(position);
+            }
+        }
+        return rank;
+    }
+
     /** Messages about the value as a whole. */
     public List<String> getFormErrors() { return formErrors; }
 

@@ -34,7 +34,7 @@ class SchemasConformanceTest {
     void isTheVersionThisRunnerKnows() throws Exception {
         JsonNode fixture = fixture();
         assertEquals("featurevisor.schemas-validation", fixture.get("kind").asText());
-        assertEquals(2, fixture.get("schemaVersion").asInt());
+        assertEquals(3, fixture.get("schemaVersion").asInt());
         assertTrue(fixture.get("cases").size() > 0);
     }
 
@@ -54,7 +54,7 @@ class SchemasConformanceTest {
         datafile.put("revision", "1");
         datafile.set("segments", testCase.has("segments") ? testCase.get("segments") : JSON.createObjectNode());
         datafile.set("features", JSON.createObjectNode());
-        datafile.set("variables", JSON.createObjectNode());
+        datafile.set("variables", testCase.has("variables") ? testCase.get("variables") : JSON.createObjectNode());
         datafile.set("schemas", testCase.get("schemas"));
         Map<String, Object> context = testCase.has("context") ? JSON.convertValue(testCase.get("context"), Map.class) : Map.of();
         List<String> diagnostics = Collections.synchronizedList(new ArrayList<>());
@@ -85,6 +85,18 @@ class SchemasConformanceTest {
             }
             Collections.sort(actual);
             assertEquals(expected, actual, testCase.get("name").asText());
+            // A value that passes answers with what the rules read, from validating and from parsing alike.
+            if (result.isValid()) {
+                String wanted = canonicalText(validated(testCase, value));
+                assertEquals(wanted, canonicalText(result.getValue()), testCase.get("name").asText() + ", value");
+                assertEquals(wanted, canonicalText(schemas.parse(testCase.get("schema").asText(), value)),
+                    testCase.get("name").asText() + ", parsed");
+            }
+        }
+        if (testCase.has("payload")) {
+            assertEquals(canonicalText(JSON.convertValue(testCase.get("payload"), Object.class)),
+                canonicalText(schemas.get(testCase.get("schema").asText()).withInput(value).getPayload()),
+                testCase.get("name").asText() + ", payload");
         }
         // The error diagnostics the case reports, each once, when it gives them.
         if (testCase.has("diagnostics")) {
@@ -95,6 +107,18 @@ class SchemasConformanceTest {
             Collections.sort(actualDiagnostics);
             assertEquals(expectedDiagnostics, actualDiagnostics, testCase.get("name").asText());
         }
+    }
+
+    /** What a case that passes answers with: the value itself, unless the case says how it is read. */
+    private static Object validated(JsonNode testCase, Object value) {
+        for (String field : List.of("validated", "payload")) {
+            if (testCase.has(field)) return JSON.convertValue(testCase.get(field), Object.class);
+        }
+        return value;
+    }
+
+    private static String canonicalText(Object value) {
+        return Json.stringify(canonical(value));
     }
 
     /** An issue's portable fields as canonical JSON text: keys sorted, numbers as JavaScript writes them. */

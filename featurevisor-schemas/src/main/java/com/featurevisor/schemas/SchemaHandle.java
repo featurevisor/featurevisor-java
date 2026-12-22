@@ -1,5 +1,6 @@
 package com.featurevisor.schemas;
 
+import com.featurevisor.sdk.ConditionReader;
 import com.featurevisor.sdk.Evaluation;
 import com.featurevisor.sdk.FeaturevisorUnsubscribe;
 import com.featurevisor.sdk.PackageAnswer;
@@ -15,7 +16,6 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -33,6 +33,12 @@ import java.util.function.Supplier;
 public final class SchemaHandle {
     private enum CheckKind { REFINE, LOOKUP }
 
+    /** How often defaults are read again under what they gave. Two that depend on each other never settle. */
+    private static final int MAX_STARTING_ROUNDS = 10;
+
+    /** For an SDK whose evaluations read nothing for a package, so a form is described without what it would read. */
+    private static final Keywords.Reader NOTHING_READ = source -> ConditionReader.ABSENT;
+
     /** A check in code, with its path read once, relative to the handle that runs it. */
     private static final class Check {
         final Object owner;
@@ -48,11 +54,26 @@ public final class SchemaHandle {
         }
     }
 
+    /** What every handle of a view shares, until the datafile or the context changes. */
+    private static final class ViewShared {
+        final Object entry;
+        final String version;
+        final Views.Adjusted adjusted = new Views.Adjusted();
+        /** The values as the rules read them, once a handle has asked. */
+        volatile Object[] read;
+
+        ViewShared(Object entry, String version) {
+            this.entry = entry;
+            this.version = version;
+        }
+    }
+
     /** A view's input and context, and the depth of the handle {@code withInput} was called on, where the input sits. */
     private static final class View {
         final Object values;
         final Map<String, Object> context;
         final int from;
+        volatile ViewShared shared;
 
         View(Object values, Map<String, Object> context, int from) {
             this.values = values;
@@ -74,25 +95,49 @@ public final class SchemaHandle {
         }
     }
 
+    /** Where a field sits, and how its value is read there. */
     private static final class Located {
         final Validator validate;
         final Object node;
-        final Messages.Lookup lookup;
+        final List<String> mpath;
+        final List<Messages.Scope> scopes;
+        final boolean required;
+        final String dependentOn;
+        final Object around;
+        /** Whether the field, or one it sits in, is excluded, so nothing about it is judged. */
+        final boolean excluded;
+        /** The value as the rules read it, or {@link ConditionReader#ABSENT}. */
+        final Object value;
+        /** The whole input as the rules read it, in a view from the schema's root, or the value. */
+        final Object input;
 
-        Located(Validator validate, Object node, Messages.Lookup lookup) {
+        Located(Validator validate, Store.Location field, Object value, Object input) {
             this.validate = validate;
-            this.node = node;
-            this.lookup = lookup;
+            this.node = field.node;
+            this.mpath = field.mpath;
+            this.scopes = field.scopes;
+            this.required = field.required;
+            this.dependentOn = field.dependentOn;
+            this.around = field.around;
+            this.excluded = field.excluded;
+            this.value = value;
+            this.input = input;
         }
     }
 
+    /** What a handle describes: its node, in a view resolved, and where its field stands. */
     private static final class Described {
         final Object node;
         final boolean required;
+        final boolean excluded;
+        /** The field's value in a view, as the rules read it. */
+        final Object value;
 
-        Described(Object node, boolean required) {
+        Described(Object node, boolean required, boolean excluded, Object value) {
             this.node = node;
             this.required = required;
+            this.excluded = excluded;
+            this.value = value;
         }
     }
 
@@ -100,7 +145,7 @@ public final class SchemaHandle {
     private static final class Memo {
         final Object entry;
         final String revision;
-        /** For a view, how many times the context or sticky values had changed, or null for a handle without one. */
+        /** How many times the context or sticky values had changed, for a view or a schema whose keywords read them. */
         final Long contextVersion;
         final Described described;
         final Map<String, Object> made = new ConcurrentHashMap<>();
@@ -191,8 +236,18 @@ public final class SchemaHandle {
         Run run = answered.run;
         Located located = answered.located;
         List<Check> checks = located == null ? List.of() : checks();
-        if (checks.isEmpty()) return CompletableFuture.completedFuture(new ValidationResult(value, run.issues));
-        return runChecks(value, input, context, run, located, checks);
+        if (checks.isEmpty()) return CompletableFuture.completedFuture(result(value, input, answered.read, run.issues));
+        return runChecks(value, input, answered.read, context, run, located, checks);
+    }
+
+    /**
+     * A validation's result: the value as the rules read it when it passes, which is the value given where
+     * they read all of it as it is, a request object included, and the value given otherwise.
+     */
+    private static ValidationResult result(Object value, Object input, Object read, List<SchemaIssue> issues) {
+        if (!issues.isEmpty()) return new ValidationResult(value, issues);
+        boolean same = read == input || (read instanceof String && read.equals(input));
+        return new ValidationResult(same ? value : read, issues);
     }
 
     public boolean isValid(Object value) {
@@ -203,7 +258,7 @@ public final class SchemaHandle {
         return validate(value, context).isValid();
     }
 
-    /** The value, or a {@link SchemaValidationException} with the issues found. */
+    /** The value as the rules read it, or a {@link SchemaValidationException} with the issues found. */
     public Object parse(Object value) {
         return parse(value, null);
     }
@@ -211,7 +266,7 @@ public final class SchemaHandle {
     public Object parse(Object value, Map<String, Object> context) {
         ValidationResult result = validate(value, context);
         if (!result.isValid()) throw new SchemaValidationException(key, result.getIssues());
-        return value;
+        return result.getValue();
     }
 
     /**
@@ -231,22 +286,28 @@ public final class SchemaHandle {
     }
 
     private Run run(Store.Scope scope) {
+        Store store = context.store;
         MessageInfo info = new MessageInfo(() -> scope.context);
-        return new Run(key, new Messages.Sources(options == null ? null : options.getMessages(),
+        Run run = new Run(key, new Messages.Sources(options == null ? null : options.getMessages(),
             context.options.getMessages(), info), context.options.getTranslator(), scope);
+        run.read = scope.reader();
+        if (store.readsInput(key)) run.reading = new Reading(Views.adjuster(store, scope, true), store);
+        return run;
     }
 
     /**
      * Validates a value against the schema's rules in the schema's evaluation, and leaves the run
-     * with its issues and where the field sits.
+     * with its issues, where the field sits and what the rules read.
      */
     private final class Answered implements Function<Store.Scope, PackageAnswer> {
         private final Object value;
         Run run;
         Located located;
+        Object read;
 
         Answered(Object value) {
             this.value = value;
+            this.read = value;
         }
 
         @Override
@@ -254,6 +315,7 @@ public final class SchemaHandle {
             Resolver.Resolved root = context.store.resolve(key);
             run = run(scope);
             located = applyRules(value, run, root);
+            if (located != null && run.reading != null) read = run.reading.settled(located.node, located.value);
             return answerOf(run, root);
         }
     }
@@ -302,9 +364,9 @@ public final class SchemaHandle {
 
     /**
      * What a validation of the schema's rules answers for modules: its reason, and each issue by
-     * its path, its code and the mutation that set its rule, never a value or a message, since
-     * either can carry what people typed. A missing schema has no hash. Every valid validation
-     * of an entry shares one answer.
+     * its path, its code, the key of the {@code issues} entry that reported it and the mutation that
+     * set its rule, never a value or a message, since either can carry what people typed. A missing
+     * schema has no hash. Every valid validation of an entry shares one answer.
      */
     private PackageAnswer answerOf(Run run, Resolver.Resolved root) {
         if (!run.failed && root != null) {
@@ -318,9 +380,15 @@ public final class SchemaHandle {
         if (!run.failed) return new PackageAnswer("schema_not_found", details(true, null, NO_ISSUES));
         List<Object> issues = new ArrayList<>(run.issues.size());
         for (SchemaIssue issue : run.issues) {
-            issues.add(issue.getMutation() == null
-                ? Map.of("path", issue.getPath(), "code", issue.getCode())
-                : Map.of("path", issue.getPath(), "code", issue.getCode(), "mutation", issue.getMutation()));
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("path", issue.getPath());
+            item.put("code", issue.getCode());
+            // An entry's key tells apart entries that report at one path. It is authored text, never a value.
+            if (issue.getCode().equals("refine") && issue.getParams().get("refine") instanceof String) {
+                item.put("refine", issue.getParams().get("refine"));
+            }
+            if (issue.getMutation() != null) item.put("mutation", issue.getMutation());
+            issues.add(Collections.unmodifiableMap(item));
         }
         return new PackageAnswer(root != null ? "invalid" : "schema_not_found",
             details(false, hash, Collections.unmodifiableList(issues)));
@@ -330,32 +398,85 @@ public final class SchemaHandle {
         return hash == null ? Map.of("valid", valid, "issues", issues) : Map.of("valid", valid, "hash", hash, "issues", issues);
     }
 
+    /** A value read outside a view: as a field, which can be absent, or as a schema's own value or a list's item. */
+    private Object readAlone(Object node, Object value, Reading reading) {
+        Paths.Step last = steps.isEmpty() ? null : steps.get(steps.size() - 1);
+        if (last == null || last.kind == Paths.Kind.INDEX || last.kind == Paths.Kind.ITEMS) return reading.read(node, value);
+        Map<String, Object> properties = new LinkedHashMap<>();
+        properties.put("field", node);
+        Map<String, Object> holder = new LinkedHashMap<>();
+        holder.put("properties", properties);
+        Map<String, Object> given = new LinkedHashMap<>();
+        given.put("field", value);
+        return Store.childValue(reading.read(holder, given), "field");
+    }
+
+    /** A view's values as the rules read them, from the handle {@code withInput} was called on. */
+    private Object readView(Object root, Object values, Reading reading, int from) {
+        if (reading == null) return values;
+        Object start = root;
+        if (from != 0) {
+            Store.Location found = Store.locate(context.store, root, steps.subList(0, from), List.of(), List.of(), null);
+            if (found == null) return values;
+            start = found.node;
+        }
+        return reading.read(start, values);
+    }
+
+    /** How a handle outside a view walks: with the mutations that always apply, for a schema that has any. */
+    private Store.Walk plainWalk() {
+        Store store = context.store;
+        return store.alwaysChanges(key) ? new Store.Walk(ConditionReader.ABSENT, 0, Views.always(store), true) : null;
+    }
+
     /**
-     * Where this handle's field sits in its schema, or null when the datafile lacks
-     * it. In a view, the fields around it read the view's values, with the value
-     * being validated in the field's place.
+     * Where this handle's field sits in its schema, or null when the datafile lacks it. In a view, the
+     * fields around it read the view's values, with the value being validated in the field's place.
      */
-    private Located locate(Object value, Run run, Resolver.Resolved root) {
+    private Located locateField(Object value, Run run, Resolver.Resolved root) {
         Store store = context.store;
         if (root == null) return null;
-        Store.Walk walk = view == null ? null : new Store.Walk(
-            Views.place(view.values, steps.subList(view.from, steps.size()), value), view.from,
-            Views.adjuster(store, run.match));
+        Reading reading = run.reading;
+        List<Paths.Step> inside = view == null ? List.of() : steps.subList(view.from, steps.size());
+        Object values = view == null ? null : readView(root.node, Views.place(view.values, inside, value), reading, view.from);
+        Store.Walk walk = view == null ? plainWalk()
+            : new Store.Walk(values, view.from, Views.adjuster(store, run.match, true));
         Store.Location field = Store.locate(store, root.node, steps, List.of(), List.of(), walk);
         if (field == null) return null;
-        return new Located(store.compile(field.node), field.node, new Messages.Lookup(field.mpath, field.scopes, null, null));
+        // A path that names one place in a view has been read there. Any other is read alone.
+        boolean placed = view != null;
+        for (Paths.Step step : inside) placed = placed && (step.kind == Paths.Kind.KEY || step.kind == Paths.Kind.INDEX);
+        Object read = reading == null ? value : placed ? field.value : readAlone(field.node, value, reading);
+        return new Located(store.compile(field.node), field, read, inRootView() ? values : read);
+    }
+
+    /** The node as the datafile holds it, whose every mutation and issue says what its rules read. */
+    private Object written() {
+        Store store = context.store;
+        Resolver.Resolved root = store.resolve(key);
+        Store.Location field = root == null ? null : Store.locate(store, root.node, steps, List.of(), List.of(), null);
+        return field == null ? null : field.node;
     }
 
     private Located applyRules(Object value, Run run, Resolver.Resolved root) {
-        Located located = locate(value, run, root);
+        Located located = locateField(value, run, root);
         if (located == null) {
             // A field the schema lacks is not a schema the datafile lacks.
-            if (root == null) context.store.reportMissing(key);
+            if (context.store.entry(key) == null) context.store.reportMissing(key);
             Position position = new Position(new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), null);
             Engine.report(run, position, "schemaNotFound",
                 steps.isEmpty() ? Engine.params("schema", key) : Engine.params("schema", key, "field", path));
+        } else if (located.excluded) {
+            // Whatever it holds, what does not apply is not judged.
+        } else if (located.value == ConditionReader.ABSENT && !steps.isEmpty()) {
+            // A field validated alone, as form libraries' field validators do, is absent, and fails only if required.
+            if (located.required) {
+                Engine.report(run, Engine.missingField(new ArrayList<>(), located.mpath, located.scopes, located.node, context.store),
+                    "required", Engine.missingParams(getName(), located.dependentOn));
+            }
         } else {
-            located.validate.validate(value, run, new Position(new ArrayList<>(), located.lookup.mpath, located.lookup.scopes, null));
+            located.validate.validate(located.value, run,
+                new Position(new ArrayList<>(), located.mpath, located.scopes, null, null, located.around));
         }
         // Last, once mutations have named their issues.
         Engine.translate(run, 0);
@@ -422,6 +543,7 @@ public final class SchemaHandle {
 
     /** The concrete paths a check's steps reach in a value, with the value at each. */
     private static void expand(Object value, List<Paths.Step> steps, int index, List<Object> path, List<Target> found) {
+        if (value == ConditionReader.ABSENT) return;
         if (index == steps.size()) {
             found.add(new Target(path, value));
             return;
@@ -458,14 +580,14 @@ public final class SchemaHandle {
         return answer instanceof Optional ? ((Optional<?>) answer).orElse(null) : answer;
     }
 
-    private CompletableFuture<ValidationResult> runChecks(Object original, Object value, Map<String, Object> given,
+    private CompletableFuture<ValidationResult> runChecks(Object original, Object plain, Object read, Map<String, Object> given,
             Run run, Located located, List<Check> checks) {
         Map<String, Object> contextValue = run.sources.info.getContext();
         List<SchemaIssue> ruleIssues = new ArrayList<>(run.issues);
         // In a view from the root, a field's checks see the whole input with the value in its place,
         // as they would validating the schema, and the issues of the fields they read hold them back.
         boolean whole = inRootView();
-        Object input = whole ? Views.place(view.values, steps, value) : value;
+        Object input = located.input;
         List<SchemaIssue> readIssues = whole ? rootRuleIssues(input, given) : ruleIssues;
         CheckInfo info = new CheckInfo(input, contextValue);
         // Each check's issues keep their place, whatever order answers arrive in.
@@ -476,7 +598,8 @@ public final class SchemaHandle {
 
         for (Check check : checks) {
             List<Target> targets = new ArrayList<>();
-            expand(value, check.steps, 0, new ArrayList<>(), targets);
+            // A check sees what the rules do, so none runs for a field that is excluded or blank.
+            if (!located.excluded) expand(located.value, check.steps, 0, new ArrayList<>(), targets);
             for (Target target : targets) {
                 if (blocked(target, check, ruleIssues, readIssues)) continue;
                 List<SchemaIssue> slot = new ArrayList<>();
@@ -509,7 +632,7 @@ public final class SchemaHandle {
         Supplier<ValidationResult> finish = () -> {
             List<SchemaIssue> issues = new ArrayList<>(ruleIssues);
             for (List<SchemaIssue> slot : slots) issues.addAll(slot);
-            return new ValidationResult(original, issues);
+            return result(original, plain, read, issues);
         };
         // Checks that answered at once have nothing left to wait for.
         if (pending.isEmpty()) return CompletableFuture.completedFuture(finish.get());
@@ -564,14 +687,14 @@ public final class SchemaHandle {
 
     private void reportCheck(Run run, Located located, List<SchemaIssue> slot, String code, Check check, List<Object> at) {
         Resolver resolve = context.store;
-        Store.Location field = Store.locate(resolve, located.node, Paths.stepsOf(at), located.lookup.mpath, located.lookup.scopes, null);
+        Store.Location field = Store.locate(resolve, located.node, Paths.stepsOf(at), located.mpath, located.scopes, null);
         Messages.Lookup lookup;
         if (field != null) {
             lookup = new Messages.Lookup(field.mpath, field.scopes, Engine.titleOf(field.node, resolve), null);
         } else {
-            List<String> mpath = new ArrayList<>(located.lookup.mpath);
+            List<String> mpath = new ArrayList<>(located.mpath);
             for (Object part : at) mpath.add(String.valueOf(part));
-            lookup = new Messages.Lookup(mpath, located.lookup.scopes, null, null);
+            lookup = new Messages.Lookup(mpath, located.scopes, null, null);
         }
         String ownerKey = check.owner instanceof Refinement ? ((Refinement) check.owner).getKey() : ((OptionSource) check.owner).getKey();
         String ownerMessage = check.owner instanceof Refinement ? ((Refinement) check.owner).getMessage() : ((OptionSource) check.owner).getMessage();
@@ -597,7 +720,7 @@ public final class SchemaHandle {
 
     /**
      * The handle for one of an object's fields by its key, the same handle
-     * {@code at} gives when the key reads as itself, and its own for a key such as
+     * {@code field} gives when the key reads as itself, and its own for a key such as
      * {@code a.b}, {@code *} or {@code 2024}, which a path would read otherwise.
      */
     SchemaHandle child(String key) {
@@ -623,83 +746,197 @@ public final class SchemaHandle {
     /**
      * The same handle with an input, such as the values a form has so far: its
      * members describe the rules with every mutation whose conditions match that
-     * input, and the context, applied at every depth.
+     * input, and the context, applied at every depth. It answers for the input as it
+     * is now, so make another when a value changes rather than changing the object
+     * it was given. A view made from a view keeps its context, under the one given.
      */
     public SchemaHandle withInput(Object input) {
         return withInput(input, null);
     }
 
     public SchemaHandle withInput(Object input, Map<String, Object> context) {
-        return new SchemaHandle(this.context, key, options, steps, new View(Json.plain(input), context, steps.size()));
+        Map<String, Object> merged = view != null && view.context != null ? Json.merge(view.context, context) : context;
+        return new SchemaHandle(this.context, key, options, steps, new View(Json.plain(input), merged, steps.size()));
     }
 
     // What the rules describe
 
-    /** The node this handle describes, in a view with the matching mutations applied at every depth. */
-    private Described describe(View view) {
+    /** What a view's handles share, made again once the datafile or the context has changed. */
+    private ViewShared sharedOf(View view) {
+        Store store = context.store;
+        Object entry = store.entry(key);
+        String version = store.contextVersion() + " " + store.api.getRevision();
+        ViewShared shared = view.shared;
+        if (shared == null || shared.entry != entry || !shared.version.equals(version)) {
+            shared = new ViewShared(entry, version);
+            view.shared = shared;
+        }
+        return shared;
+    }
+
+    /** A view's values as its rules read them, read once for all its handles. */
+    private Object valuesOf(View view, Object root, Views.Adjust adjust) {
+        Store store = context.store;
+        if (!store.readsInput(key)) return view.values;
+        ViewShared shared = sharedOf(view);
+        Object[] read = shared.read;
+        if (read == null) {
+            read = new Object[] {readView(root, view.values, new Reading(adjust, store), view.from)};
+            shared.read = read;
+        }
+        return read[0];
+    }
+
+    /**
+     * The node this handle describes, in a view with the matching mutations applied at every depth, and
+     * whether the object it sits in requires it. With {@code open}, it keeps every variant, whichever
+     * one the view's values say.
+     */
+    private Described describe(View view, boolean reads, boolean open) {
         Store store = context.store;
         Resolver.Resolved root = store.resolve(key);
         if (root == null) return null;
         if (view == null) {
-            Store.Location field = Store.locate(store, root.node, steps, List.of(), List.of(), null);
-            return field == null ? null : new Described(field.node, field.required);
-        }
-        // A view's mutations match in a read of the schema, with the view's context.
-        return store.read(key, view.context, scope -> {
-            BiFunction<Object, Object, Object> adjust = Views.adjuster(store, scope);
-            Store.Location field = Store.locate(store, root.node, steps, List.of(), List.of(),
-                new Store.Walk(view.values, view.from, adjust));
+            Store.Walk walk = plainWalk();
+            Store.Location field = Store.locate(store, root.node, steps, List.of(), List.of(), walk);
             if (field == null) return null;
-            return new Described(Views.resolveTree(field.node, field.value, adjust, store, List.of()), field.required);
+            if (!reads && walk == null) return new Described(field.node, field.required, field.excluded, ConditionReader.ABSENT);
+            Views.Adjust adjust = walk != null ? walk.adjust : (node, value) -> node;
+            java.util.function.Function<Keywords.Reader, Described> described = read -> new Described(
+                Views.resolveTree(field.node, ConditionReader.ABSENT, adjust, store, read, null, true, new ArrayList<>()),
+                field.required, field.excluded, ConditionReader.ABSENT);
+            // What its keywords read follows the context around it, with no condition matched.
+            return reads ? store.read(key, null, scope -> described.apply(scope.reader() != null ? scope.reader() : NOTHING_READ))
+                : described.apply(null);
+        }
+        // A view's mutations match in the schema's evaluation, with the view's context.
+        return store.read(key, view.context, scope -> {
+            Views.Adjust adjust = Views.adjustOnce(Views.adjuster(store, scope), sharedOf(view).adjusted);
+            Store.Location field = Store.locate(store, root.node, steps, List.of(), List.of(),
+                new Store.Walk(valuesOf(view, root.node, adjust), view.from, adjust));
+            if (field == null) return null;
+            Keywords.Reader read = reads ? scope.reader() != null ? scope.reader() : NOTHING_READ : null;
+            return new Described(Views.resolveTree(field.node, field.value, adjust, store, read, field.around, open || field.open,
+                new ArrayList<>()), field.required, field.excluded, field.value);
         });
     }
 
     /**
-     * What a member derives from the node, kept until the datafile changes, since a field's can come from a
-     * referenced schema. A view's is kept until the context or sticky values change too, since its mutations'
-     * conditions read them.
+     * What a member derives from the node, kept until the datafile changes, since a field's can come
+     * from a referenced schema. A view's is kept until the context or sticky values change too, since
+     * its mutations' conditions read them, and so is that of a schema whose keywords do.
      */
     @SuppressWarnings("unchecked")
-    private <T> T derive(String kind, BiFunction<Object, Boolean, T> make, T otherwise) {
+    private <T> T derive(String kind, Function<Described, T> make, T otherwise) {
         Store store = context.store;
         Object entry = store.entry(key);
         if (entry == null) return otherwise;
         String revision = store.api.getRevision();
-        Long contextVersion = view == null ? null : store.contextVersion();
+        boolean reads = store.readsValues(key);
+        Long contextVersion = view != null || reads ? store.contextVersion() : null;
         Memo current = memo;
         if (current == null || current.entry != entry || !java.util.Objects.equals(current.revision, revision)
                 || !java.util.Objects.equals(current.contextVersion, contextVersion)) {
-            current = new Memo(entry, revision, contextVersion, describe(view));
+            current = new Memo(entry, revision, contextVersion, describe(view, reads, false));
             memo = current;
         }
-        Described described = current.described;
         Object made = current.made.get(kind);
         if (made == null) {
-            made = make.apply(described == null ? null : described.node, described != null && described.required);
+            made = make.apply(current.described);
             if (made == null) made = NULL;
-            current.made.putIfAbsent(kind, made);
+            Object existing = current.made.putIfAbsent(kind, made);
+            if (existing != null) made = existing;
         }
         return made == NULL ? null : (T) made;
     }
 
     private static final Object NULL = new Object();
 
+    /** The node a handle describes, or null for a handle whose schema or field the datafile lacks. */
+    private static Object nodeOf(Described described) {
+        return described == null ? null : described.node;
+    }
+
     /** The fields, relative to this handle, that its mutations' and issues' conditions read. */
     public List<String> getReads() {
-        return derive("reads", (node, required) -> {
-            Described base = describe(null);
-            return Collections.unmodifiableList(Views.readsOf(base == null ? null : base.node, context.store));
-        }, List.of());
+        return derive("reads", described -> Collections.unmodifiableList(Views.readsOf(written(), context.store)), List.of());
+    }
+
+    /**
+     * The fields, relative to this handle, whose rules read the field at {@code path}, so a form
+     * validates them again when it changes: where a mutation's or an issue entry's conditions read it,
+     * the fields that mutation changes and the field that entry reports at, matching now or not. A
+     * row's path, such as {@code items.2.room}, gives that row's fields, {@code items.2.price}.
+     */
+    public List<String> getDependents(String path) {
+        Map<String, List<String>> index = derive("dependents", described -> Views.dependentsOf(written(), context.store), null);
+        Views.Canonical read = Views.canonicalRead(Paths.parse(path));
+        List<String> found = index == null ? null : index.get(read.path);
+        List<String> placed = new ArrayList<>();
+        if (found != null) for (String dependent : found) placed.add(Views.placeIndexes(dependent, read.path, read.indexes));
+        return placed;
+    }
+
+    /**
+     * Every field required now, relative to this handle, under the mutations that match its input and
+     * context, inside the objects and rows the input holds, by dots with each row's index, and those
+     * of them without a value. It describes, and validates nothing. Without an input, the fields the
+     * value itself requires, all missing.
+     */
+    public Progress getProgress() {
+        return derive("progress", described -> {
+            Store store = context.store;
+            Resolver.Resolved root = store.resolve(key);
+            if (root == null) return Progress.NONE;
+            return store.read(key, view == null ? null : view.context, scope -> {
+                Views.Adjust matching = Views.adjuster(store, scope);
+                Views.Adjust adjust = view != null ? Views.adjustOnce(matching, sharedOf(view).adjusted) : matching;
+                Store.Walk walk = view == null ? null : new Store.Walk(valuesOf(view, root.node, adjust), view.from, adjust);
+                Store.Location field = Store.locate(store, root.node, steps, List.of(), List.of(), walk);
+                if (field == null) return Progress.NONE;
+                return Views.progressOf(field.node, view != null ? field.value : new LinkedHashMap<String, Object>(), adjust, store);
+            });
+        }, Progress.NONE);
+    }
+
+    /** Whether the field does not apply now, itself or with one it sits in: not judged, and not sent. */
+    public boolean isExcluded() {
+        return derive("excluded", described -> described != null && described.excluded, false);
+    }
+
+    /**
+     * In a view, its input as the rules read it, before validating: without what is excluded or blank,
+     * with text trimmed where the schema says, such as for a draft. Null outside a view, and for a field
+     * that is not there.
+     */
+    public Object getPayload() {
+        Object payload = derive("payload", described -> described == null ? null : described.value, null);
+        return payload == ConditionReader.ABSENT ? null : payload;
+    }
+
+    /** The hash the build wrote for the schema, or null when the datafile has no such schema. */
+    public String getHash() {
+        Map<String, Object> entry = context.store.entry(key);
+        return entry == null ? null : Json.string(entry.get("hash"));
+    }
+
+    /** Text that changes whenever the same value could validate otherwise. */
+    public String getVersion() {
+        Store store = context.store;
+        Object version = store.contextualVersion(key);
+        if (!(version instanceof String)) return String.valueOf(store.api.getRevision());
+        Map<String, Object> given = view == null ? null : view.context;
+        return given != null && store.followsContext(key) ? version + " " + Engine.textOf(given) : (String) version;
     }
 
     /** Its annotations, over those of a schema its field references. */
     public Map<String, Object> getAnnotations() {
-        return derive("annotations", (node, required) -> Derived.annotations(node, context.store), Map.of());
+        return derive("annotations", described -> Derived.annotations(nodeOf(described), context.store), Map.of());
     }
 
     /** The keys of an object's fields, in its {@code order}. */
     List<String> getFieldKeys() {
-        return derive("fieldKeys", (node, required) -> Derived.fieldKeys(node, context.store), List.of());
+        return derive("fieldKeys", described -> Derived.fieldKeys(nodeOf(described), context.store), List.of());
     }
 
     /** An object's fields' handles, in its {@code order}, or none for any other value. */
@@ -711,22 +948,23 @@ public final class SchemaHandle {
 
     /** The HTML validation attributes its rules imply, with {@code required} from the object it sits in. */
     public FieldConstraints getConstraints() {
-        return derive("constraints", (node, required) -> Derived.constraints(node, required, context.store), FieldConstraints.NONE);
+        return derive("constraints",
+            described -> Derived.constraints(nodeOf(described), described != null && described.required, context.store), FieldConstraints.NONE);
     }
 
     /** An object's fields' constraints by dot path, such as {@code address.city}, or none for any other value. */
     public Map<String, FieldConstraints> getFieldConstraints() {
-        return derive("fieldConstraints", (node, required) -> Derived.fieldConstraints(node, context.store), Map.of());
+        return derive("fieldConstraints", described -> Derived.fieldConstraints(nodeOf(described), context.store), Map.of());
     }
 
     /** The choices the field allows, in the order its rules list them, empty when it lists none. */
     public List<SchemaOption> getOptions() {
-        return derive("options", (node, required) -> Derived.options(node, context.store), List.of());
+        return derive("options", described -> Derived.options(nodeOf(described), context.store), List.of());
     }
 
     /** An object's fields' choices by dot path, for the fields that list some. */
     public Map<String, List<SchemaOption>> getFieldOptions() {
-        return derive("fieldOptions", (node, required) -> Derived.fieldOptions(node, context.store), Map.of());
+        return derive("fieldOptions", described -> Derived.fieldOptions(nodeOf(described), context.store), Map.of());
     }
 
     /** The schema's own choice for a value, or null. */
@@ -738,7 +976,125 @@ public final class SchemaHandle {
 
     /** What the rules say the field renders as, for choosing an input, or null for a {@code oneOf} of shapes. */
     public RenderAs getRenderAs() {
-        return derive("renderAs", (node, required) -> Derived.renderAs(node, context.store), null);
+        return derive("renderAs", described -> Derived.renderAs(nodeOf(described), context.store), null);
+    }
+
+    // What a form starts with
+
+    /** A copy of a value from the datafile, which every handle shares, for a form to change. */
+    private static Object copied(Object value) {
+        if (value instanceof List) {
+            List<Object> copy = new ArrayList<>();
+            for (Object item : (List<?>) value) copy.add(copied(item));
+            return copy;
+        }
+        if (value instanceof Map) {
+            Map<String, Object> copy = new LinkedHashMap<>();
+            ((Map<?, ?>) value).forEach((name, item) -> copy.put(String.valueOf(name), copied(item)));
+            return copy;
+        }
+        return value;
+    }
+
+    /** The values a form starts with: each field's {@code default}, with no saved record. */
+    public Object startingValues() {
+        return startingValues(null, null);
+    }
+
+    /** The values a form starts with: what {@code saved} holds, then each field's {@code default} for the keys it lacks. */
+    public Object startingValues(Object saved) {
+        return startingValues(saved, null);
+    }
+
+    /**
+     * The values a form starts with: what a saved record holds, then each field's {@code default} for
+     * the keys it lacks, with a key the schema does not have left out. A field saved as null starts
+     * empty rather than from its default. A default can follow what another field starts with, as its
+     * mutation says, so they are read again under the values they gave until they give the same.
+     * Changes nothing it is given, and checks nothing.
+     */
+    public Object startingValues(Object saved, Map<String, Object> context) {
+        // Nothing says which of a record's keys are the schema's before a datafile has it.
+        if (this.context.store.entry(key) == null) return new LinkedHashMap<String, Object>();
+        Object record = saved == null ? ConditionReader.ABSENT : Json.plain(saved);
+        List<String> above = path.isEmpty() ? List.of(key) : List.of();
+        Object values = withInput(record == ConditionReader.ABSENT ? null : record, context).start(record, above, false);
+        for (int round = 1; round < MAX_STARTING_ROUNDS; round++) {
+            Object next = withInput(values == ConditionReader.ABSENT ? null : values, context).start(record, above, false);
+            if (Json.same(next == ConditionReader.ABSENT ? null : next, values == ConditionReader.ABSENT ? null : values)) break;
+            values = next;
+        }
+        if (values == ConditionReader.ABSENT) return getRenderAs() == RenderAs.OBJECT ? new LinkedHashMap<String, Object>() : null;
+        return values;
+    }
+
+    /**
+     * What this field starts with, from its saved value or its default, or {@link ConditionReader#ABSENT}
+     * for neither. {@code above} holds the schemas it sits in, by key. One that comes back to itself, such
+     * as a tree, starts one level deep where nothing is saved, with what a default {@code written} in it
+     * holds left as it is, and goes no deeper than validating does where it is saved.
+     */
+    private Object start(Object saved, List<String> above, boolean written) {
+        List<String> references = derive("references", described -> Views.referencesOf(nodeOf(described), context.store), List.of());
+        if (written || saved == ConditionReader.ABSENT) {
+            for (String reference : references) if (above.contains(reference)) return saved;
+        }
+        if (above.size() >= Engine.MAX_REFERENCE_DEPTH) return saved;
+        List<String> inside = new ArrayList<>(above);
+        inside.addAll(references);
+        Map<String, Object> annotations = getAnnotations();
+        Object given = saved == ConditionReader.ABSENT
+            ? annotations.containsKey("default") ? copied(annotations.get("default")) : ConditionReader.ABSENT : saved;
+        boolean isWritten = written || saved == ConditionReader.ABSENT;
+        // Saved as nothing, which a form shows as an empty input, and never as the default.
+        if (given == null) return ConditionReader.ABSENT;
+        RenderAs renderAs = getRenderAs();
+        if (renderAs == RenderAs.LIST && given instanceof List) {
+            List<Object> rows = new ArrayList<>();
+            List<?> list = (List<?>) given;
+            for (int index = 0; index < list.size(); index++) {
+                Object row = list.get(index);
+                Object started = row == null ? null : field(String.valueOf(index)).start(row, inside, isWritten);
+                rows.add(started == ConditionReader.ABSENT ? null : started);
+            }
+            return rows;
+        }
+        if (renderAs != RenderAs.OBJECT || (given != ConditionReader.ABSENT && !(given instanceof Map))) return given;
+
+        Map<String, Object> values = new LinkedHashMap<>();
+        List<String> keys = getFieldKeys();
+        for (String name : keys) keep(values, name, Store.childValue(given, name), inside, isWritten);
+        // Any other key is one the schema allows, or one it would refuse the whole form for.
+        if (given instanceof Map && derive("open", described -> Derived.allowsOtherKeys(nodeOf(described), context.store), false)) {
+            for (Map.Entry<?, ?> entry : ((Map<?, ?>) given).entrySet()) {
+                String name = String.valueOf(entry.getKey());
+                if (!keys.contains(name)) keep(values, name, entry.getValue(), inside, isWritten);
+            }
+        }
+        return given instanceof Map || !values.isEmpty() ? values : ConditionReader.ABSENT;
+    }
+
+    private void keep(Map<String, Object> values, String name, Object value, List<String> above, boolean written) {
+        Object own = value == null ? ConditionReader.ABSENT : child(name).start(value, above, written);
+        if (own != ConditionReader.ABSENT) values.put(name, own);
+    }
+
+    // Reading a form
+
+    /**
+     * Reads the names and texts a form posts, such as a servlet's {@code getParameterMap}, by the
+     * schema's types, for {@link #validate} to check: names such as {@code address.city} or
+     * {@code items[0].name} nest, a name given several times fills a list field, an empty text is
+     * absent, or null for a nullable field, numbers and booleans are read from their text, and names the
+     * schema does not describe are left out.
+     */
+    public Object fromFormData(Map<String, List<String>> data) {
+        // The data says which variant it is, whatever a view's values do.
+        Object node = derive("form", described -> {
+            Described form = describe(view, context.store.readsValues(key), true);
+            return form == null ? null : form.node;
+        }, null);
+        return FormData.read(node, data, context.store);
     }
 
     // Option sources
@@ -838,8 +1194,19 @@ public final class SchemaHandle {
         });
     }
 
+    /** What a source's functions get: the view's input, read as the rules read it, and the context. */
     private CheckInfo sourceInfo(Map<String, Object> given) {
-        return new CheckInfo(view == null ? null : view.values, evaluated(given, run -> run.sources.info.getContext()));
+        Store store = context.store;
+        Resolver.Resolved root = store.resolve(key);
+        return store.read(key, contextFor(given), scope -> {
+            Object input = null;
+            if (view != null && root != null) {
+                // A context of this call's own reads the input for this call alone.
+                View used = given != null ? new View(view.values, view.context, view.from) : view;
+                input = valuesOf(used, root.node, Views.adjuster(store, scope));
+            }
+            return new CheckInfo(input, scope.context);
+        });
     }
 
     // Changes

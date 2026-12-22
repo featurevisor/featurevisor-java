@@ -42,6 +42,15 @@ final class Json {
         return map instanceof Map && ((Map<?, ?>) map).containsKey(key);
     }
 
+    /** A new map holding the entries of every map given, later ones over earlier, and nothing for any other value. */
+    static Map<String, Object> merge(Object... sources) {
+        Map<String, Object> merged = new LinkedHashMap<>();
+        for (Object source : sources) {
+            if (source instanceof Map) ((Map<?, ?>) source).forEach((key, item) -> merged.put(String.valueOf(key), item));
+        }
+        return merged;
+    }
+
     static String string(Object value) {
         return value instanceof String ? (String) value : null;
     }

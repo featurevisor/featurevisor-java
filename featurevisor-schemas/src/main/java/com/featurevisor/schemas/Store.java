@@ -37,18 +37,13 @@ final class Store implements Resolver {
     private final Runnable removeModule;
     private FeaturevisorUnsubscribe stopListening;
 
-    /** A key that compares by identity, for caches of the datafile's own nodes. */
-    static final class Identity {
-        final Object value;
-
-        Identity(Object value) { this.value = value; }
-
-        @Override public boolean equals(Object other) { return other instanceof Identity && ((Identity) other).value == value; }
-        @Override public int hashCode() { return System.identityHashCode(value); }
-    }
-
     private final Generations<Map<String, Map<String, Object>>> mutated = new Generations<>();
     private final Generations<Validator> nodes = new Generations<>();
+    private final Generations<Variants.Known> variants = new Generations<>();
+    private final Generations<Engine.Use> uses = new Generations<>();
+    /** What a schema's rules say of it, worked out once per datafile revision. */
+    private final Map<String, Boolean> facts = new ConcurrentHashMap<>();
+    private volatile String factsRevision;
     /** What was reported for the datafile of {@code reportedRevision}, dropped when the revision changes. */
     private final Set<String> reported = new java.util.HashSet<>();
     private String reportedRevision;
@@ -57,35 +52,6 @@ final class Store implements Resolver {
     private final java.util.concurrent.atomic.AtomicLong contextChanges = new java.util.concurrent.atomic.AtomicLong();
     private final List<FeaturevisorUnsubscribe> contextListeners = new ArrayList<>();
     private boolean watching;
-
-    /**
-     * A cache keyed by the datafile's own nodes, in two generations. A datafile change starts a new
-     * one, and a lookup that misses it moves a hit from the one before, so a node the new datafile
-     * keeps stays cached, and one unused for two changes goes. Memory holds two datafiles' worth.
-     */
-    static final class Generations<V> {
-        private volatile Map<Identity, V> current = new ConcurrentHashMap<>();
-        private volatile Map<Identity, V> previous = new ConcurrentHashMap<>();
-
-        V get(Identity key) {
-            V found = current.get(key);
-            if (found != null) return found;
-            found = previous.get(key);
-            if (found == null) return null;
-            V existing = current.putIfAbsent(key, found);
-            return existing != null ? existing : found;
-        }
-
-        V putIfAbsent(Identity key, V value) {
-            V existing = current.putIfAbsent(key, value);
-            return existing != null ? existing : value;
-        }
-
-        void next() {
-            previous = current;
-            current = new ConcurrentHashMap<>();
-        }
-    }
 
     /** SDK instances whose schemas module holds the package's name, which only one module on an instance can. */
     private static final Map<Featurevisor, Boolean> NAMED = Collections.synchronizedMap(new WeakHashMap<>());
@@ -120,21 +86,25 @@ final class Store implements Resolver {
         if (!answers()) {
             close(false);
             throw new IllegalStateException(
-                "featurevisor-schemas needs a featurevisor-java whose modules answer package evaluations, "
-                    + "the release published with it or later.");
+                "featurevisor-schemas needs a featurevisor-java whose modules answer package evaluations and read values, "
+                    + Schemas.FIRST_RELEASE + " or later.");
         }
         this.api = moduleApi;
         // Caches keyed by the datafile's nodes keep what a datafile leaves alone, for two datafiles at most.
         this.stopListening = f.on(FeaturevisorEventName.DATAFILE_SET, details -> {
             mutated.next();
             nodes.next();
+            variants.next();
+            uses.next();
         });
     }
 
-    /** Whether the SDK has the module API's {@code read} beside the answering {@code evaluate}. */
+    /** Whether the SDK has the module API's {@code read} beside the answering {@code evaluate}, and a scope that reads values. */
     private static boolean answers() {
         try {
             FeaturevisorModuleApi.class.getMethod("read", PackageEvaluationRequest.class, Function.class);
+            // A scope that reads what a condition's valueFrom reads, which keywords and entries' params need.
+            PackageEvaluationScope.class.getMethod("read", Map.class);
             return true;
         } catch (NoSuchMethodException old) {
             return false;
@@ -200,16 +170,70 @@ final class Store implements Resolver {
      * A node's validator, kept per node and shared by every handle, since a datafile's entries
      * and a view's nodes are the same object for the same mutations.
      */
-    Validator compile(Object node) {
+    @Override
+    public Validator compile(Object node) {
         if (!(node instanceof Map)) return Engine.compileNode(node, this);
         Identity key = new Identity(node);
         Validator validate = nodes.get(key);
         return validate != null ? validate : nodes.putIfAbsent(key, Engine.compileNode(node, this));
     }
 
+    @Override
+    public Generations<Variants.Known> variants() {
+        return variants;
+    }
+
+    @Override
+    public Generations<Engine.Use> uses() {
+        return uses;
+    }
+
+    /** What a schema's rules say of it, worked out once per datafile revision. */
+    private boolean fact(String name, String key, java.util.function.BiPredicate<Object, Resolver> work) {
+        String revision = api.getRevision();
+        if (!java.util.Objects.equals(revision, factsRevision)) {
+            facts.clear();
+            factsRevision = revision;
+        }
+        String id = name + " " + key;
+        Boolean found = facts.get(id);
+        if (found == null) {
+            found = work.test(entry(key), this);
+            facts.put(id, found);
+        }
+        return found;
+    }
+
+    /** Whether a schema's keywords read values, at any node and through references, so its description follows the context. */
+    boolean readsValues(String key) {
+        return fact("values", key, Views::readsValues);
+    }
+
+    /** Whether a schema can read a value otherwise than as given: an excluded field, a blank one or trimmed text. */
+    boolean readsInput(String key) {
+        return fact("input", key, Reading::readsInput);
+    }
+
+    /** Whether a schema has mutations that always apply, which a handle outside a view describes it with. */
+    boolean alwaysChanges(String key) {
+        return fact("always", key, Views::alwaysChanges);
+    }
+
+    /** Whether what a schema says or accepts follows the context, through what its rules read. */
+    boolean followsContext(String key) {
+        return fact("context", key, Views::followsContext);
+    }
+
+    /** The version, and with the context for a schema whose rules read it, for what renders with the schema. */
+    Object contextualVersion(String key) {
+        Object version = version(key);
+        if (!(version instanceof String)) return version;
+        return followsContext(key) ? version + " " + contextVersion() : version;
+    }
+
     /**
-     * What a schema's package evaluation gives: its context, and a matcher for its conditions,
-     * with {@code input} leaves reading the value at the node.
+     * What a schema's package evaluation gives: its context, a matcher for its conditions, with
+     * {@code input} leaves reading the value at the node, and a reader for what its keywords name.
      */
     static final class Scope implements Matcher {
         final Map<String, Object> context;
@@ -220,6 +244,20 @@ final class Store implements Resolver {
         Scope(Map<String, Object> context, PackageEvaluationScope evaluation) {
             this.context = context;
             this.evaluation = evaluation;
+        }
+
+        /** What a keyword reads in the evaluation, or null for an evaluation that never began. */
+        Keywords.Reader reader() {
+            return evaluation == null ? null : this::read;
+        }
+
+        private Object read(Map<String, Object> source) {
+            try {
+                return evaluation.read(source);
+            } catch (RuntimeException failure) {
+                failed = true;
+                throw failure;
+            }
         }
 
         @Override
@@ -375,6 +413,52 @@ final class Store implements Resolver {
             .originalError(error));
     }
 
+    @Override
+    public void keywordUnsupported(String schema, String keyword, String format) {
+        String name = Json.stringify(schema);
+        Map<String, Object> details = new java.util.LinkedHashMap<>();
+        details.put("schemaKey", schema);
+        details.put("keyword", keyword);
+        if (format != null) details.put("format", format);
+        once("keyword\0" + schema + "\0" + keyword + "\0" + format, new FeaturevisorDiagnostic()
+            .level(FeaturevisorLogLevel.ERROR)
+            .code("schema_keyword_unsupported")
+            .message("Schema " + name + " uses " + (format != null ? "format " + Json.stringify(format) : "keyword " + Json.stringify(keyword))
+                + ", which this release of featurevisor-schemas does not read, so the values it applies to fail closed."
+                + " Upgrade the package, or keep the keyword out of what this application's target delivers.")
+            .details(details));
+    }
+
+    @Override
+    public void readFailed(Keywords.Problem problem, String schema) {
+        Map<String, Object> details = new java.util.LinkedHashMap<>();
+        details.put("schemaKey", schema);
+        details.put("keyword", problem.keyword);
+        details.put("read", problem.read);
+        boolean missing = problem.code.equals("schema_read_missing");
+        once(problem.code + "\0" + schema + "\0" + problem.keyword + "\0" + problem.read, new FeaturevisorDiagnostic()
+            .level(FeaturevisorLogLevel.ERROR)
+            .code(problem.code)
+            .message("Keyword " + problem.keyword + " of schema " + Json.stringify(schema) + " reads " + problem.read
+                + (missing ? ", which has no value, so the values it applies to fail closed. Give it one, or say what the keyword does without it with ifMissing."
+                    : ", whose value it cannot use, so the values it applies to fail closed."))
+            .details(details));
+    }
+
+    @Override
+    public void readSkipped(String schema, String keyword, String read) {
+        // Every validation that runs without a limit says so, for telemetry that counts them.
+        Map<String, Object> details = new java.util.LinkedHashMap<>();
+        details.put("schemaKey", schema);
+        details.put("keyword", keyword);
+        details.put("read", read);
+        api.reportDiagnostic(new FeaturevisorDiagnostic()
+            .level(FeaturevisorLogLevel.DEBUG)
+            .code("schema_read_skipped")
+            .message("Schema " + Json.stringify(schema) + " validated without " + keyword + ", since " + read + " has no value.")
+            .details(details));
+    }
+
     /** Reports {@code schema_not_found} once per key and datafile revision. */
     void reportMissing(String key) {
         once("missing\0" + key, new FeaturevisorDiagnostic()
@@ -390,17 +474,30 @@ final class Store implements Resolver {
         final List<String> mpath;
         /** Schema messages of the nodes on the way, not the field's own, which validating it adds. */
         final List<Messages.Scope> scopes;
-        /** The field's value in a view's values. */
+        /** The field's value in a view's values, or {@link ConditionReader#ABSENT}. */
         final Object value;
         /** Whether the object the field sits in requires it, after that object's mutations in a view. */
         final boolean required;
+        /** The key beside the field, in a view's values, that brings it along through {@code dependentRequired}. */
+        final String dependentOn;
+        /** The object the field sits in, in a view's values. */
+        final Object around;
+        /** Whether the field, or one it sits in, is excluded. */
+        final boolean excluded;
+        /** Whether the path names no one value, outside a view or past {@code []} or {@code *}, so any variant can be there. */
+        final boolean open;
 
-        Location(Object node, List<String> mpath, List<Messages.Scope> scopes, Object value, boolean required) {
+        Location(Object node, List<String> mpath, List<Messages.Scope> scopes, Object value, boolean required, String dependentOn,
+                Object around, boolean excluded, boolean open) {
             this.node = node;
             this.mpath = mpath;
             this.scopes = scopes;
             this.value = value;
             this.required = required;
+            this.dependentOn = dependentOn;
+            this.around = around;
+            this.excluded = excluded;
+            this.open = open;
         }
     }
 
@@ -411,34 +508,55 @@ final class Store implements Resolver {
     static final class Walk {
         final Object value;
         final int from;
-        final BiFunction<Object, Object, Object> adjust;
+        final Views.Adjust adjust;
+        /** Whether it has no values, and only applies the mutations that always do. */
+        final boolean open;
 
-        Walk(Object value, int from, BiFunction<Object, Object, Object> adjust) {
+        Walk(Object value, int from, Views.Adjust adjust) {
+            this(value, from, adjust, false);
+        }
+
+        Walk(Object value, int from, Views.Adjust adjust, boolean open) {
             this.value = value;
             this.from = from;
             this.adjust = adjust;
+            this.open = open;
         }
     }
 
+    /** A map's value for a key, or {@link ConditionReader#ABSENT} for a key it lacks and for anything but a map. */
+    static Object childValue(Object value, String key) {
+        return value instanceof Map && ((Map<?, ?>) value).containsKey(key) ? ((Map<?, ?>) value).get(key) : ConditionReader.ABSENT;
+    }
+
+    private static boolean hasField(Map<String, Object> node, String key) {
+        return node.get("properties") instanceof Map && ((Map<?, ?>) node.get("properties")).containsKey(key);
+    }
+
     /**
-     * Follows a path from a node, through references, {@code properties}, array
-     * items and the values an open object allows. It stops at {@code oneOf}, and
-     * gives null for a path the schema does not describe. In a view, each node on
-     * the way, and each schema it references, has its matching mutations applied
-     * for the value there.
+     * Follows a path from a node, through references, {@code properties}, array items and the values an
+     * open object allows. It stops at {@code oneOf}, and gives null for a path the schema does not
+     * describe. In a view, each node on the way, and each schema it references, has its matching
+     * mutations applied for the value there.
      */
     static Location locate(Resolver resolve, Object root, List<Paths.Step> steps, List<String> startMpath,
             List<Messages.Scope> startScopes, Walk walk) {
         Object node = root;
-        Object value = walk != null ? walk.value : null;
+        Object value = walk != null ? walk.value : ConditionReader.ABSENT;
         boolean required = false;
+        String dependentOn = null;
+        Object around = null;
+        boolean excluded = false;
+        boolean open = walk == null || walk.open;
         List<String> mpath = new ArrayList<>(startMpath);
         List<Messages.Scope> scopes = new ArrayList<>(startScopes);
 
         for (int index = 0; index < steps.size(); index++) {
             Paths.Step step = steps.get(index);
             boolean inView = walk != null && index >= walk.from;
-            BiFunction<Object, Object, Object> adjust = inView ? walk.adjust : null;
+            Views.Adjust adjust = inView ? walk.adjust : null;
+            required = false;
+            dependentOn = null;
             // The node's messages, then those of each schema it references, at the same depth.
             List<String> seen = new ArrayList<>();
             Object resolved = adjust != null ? adjust.apply(node, value) : node;
@@ -449,21 +567,41 @@ final class Store implements Resolver {
                 Map<String, Object> messages = Json.map(current.get("messages"));
                 if (messages != null) scopes.add(new Messages.Scope(messages, mpath.size()));
                 String key = Json.string(current.get("schema"));
+                Map<String, Object> variant = key != null ? null : Variants.variantFor(current, value, resolve);
+                if (variant != null && step.kind == Paths.Kind.KEY && !hasField(variant, step.key)) {
+                    Map<String, Object> other = Variants.variantWith(current, step.key, resolve);
+                    // In a view, a field of a variant the value does not say it is does not apply.
+                    if (other != null && hasField(other, step.key)) {
+                        variant = other;
+                        excluded = excluded || (inView && !open);
+                    }
+                }
+                // An object that can be null has the fields of its other branch.
+                Map<String, Object> inner = variant != null ? variant : key == null ? Derived.nullableOf(current, resolve, null) : null;
+                if (inner != null) {
+                    resolved = adjust != null ? adjust.apply(inner, value) : inner;
+                    continue;
+                }
+                if (current.get("oneOf") instanceof List) return null;
                 if (key == null) break;
                 if (seen.contains(key)) return null;
                 seen.add(key);
-                Object targetNode = resolve.node(key);
-                resolved = adjust != null ? adjust.apply(targetNode, value) : targetNode;
+                Object target = Engine.referenceOf(current, resolve);
+                resolved = adjust != null ? adjust.apply(target, value) : target;
             }
-            if (current.get("oneOf") instanceof List) return null;
-            required = false;
 
             if (step.kind == Paths.Kind.KEY) {
                 Map<String, Object> properties = Json.map(current.get("properties"));
-                // A key `required` lists is required whatever `properties` holds.
+                // A key the object requires is required whatever `properties` holds.
                 required = current.get("required") instanceof List && ((List<?>) current.get("required")).contains(step.key);
+                if (!required && current.get("dependentRequired") instanceof Map) {
+                    Map<String, String> keys = Engine.requiredKeys(current, value);
+                    required = keys.containsKey(step.key);
+                    dependentOn = keys.get(step.key);
+                }
                 if (properties != null && properties.containsKey(step.key)) {
                     node = properties.get(step.key);
+                    excluded = excluded || Boolean.TRUE.equals(Json.get(node, "excluded"));
                     mpath.add(step.key);
                 } else if (current.get("additionalProperties") instanceof Map) {
                     node = current.get("additionalProperties");
@@ -471,7 +609,10 @@ final class Store implements Resolver {
                 } else {
                     return null;
                 }
-                if (inView) value = Json.get(value, step.key);
+                if (inView) {
+                    around = value;
+                    value = childValue(value, step.key);
+                }
                 continue;
             }
 
@@ -480,7 +621,11 @@ final class Store implements Resolver {
                 node = current.get("additionalProperties");
                 mpath.add("*");
                 // `*` names no one value.
-                if (inView) value = null;
+                open = true;
+                if (inView) {
+                    around = value;
+                    value = ConditionReader.ABSENT;
+                }
                 continue;
             }
 
@@ -488,12 +633,13 @@ final class Store implements Resolver {
             if (!"array".equals(current.get("type"))) return null;
             node = current.containsKey("items") ? current.get("items") : STRING_ITEMS;
             mpath.add("[]");
+            open = open || step.kind == Paths.Kind.ITEMS;
             if (inView) {
                 List<?> list = Json.list(value);
-                value = step.kind == Paths.Kind.INDEX && list != null && step.index < list.size() ? list.get(step.index) : null;
+                value = step.kind == Paths.Kind.INDEX && list != null && step.index < list.size() ? list.get(step.index) : ConditionReader.ABSENT;
             }
         }
 
-        return new Location(node, mpath, scopes, value, required);
+        return new Location(node, mpath, scopes, value, required, dependentOn, around, excluded, open);
     }
 }
