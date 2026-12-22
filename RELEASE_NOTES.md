@@ -45,6 +45,7 @@ New in 5.4.0:
 - `Refinement.withParams` and `asyncWithParams` take checks that answer a `CheckResult`, whose params join the issue's and fill its message, never over `refine` or `title`. Checks on one field run in order, lookups first, and stop at the first that fails. A check's issue has the title of a field a mutation adds. `getReads()` and `getDependents` include what checks and option sources read. `getVersion()` is the schema's hash and a digest of what its rules read, never the context.
 - The CLI's schema specs take `expectedExcluded`, and `expectedConstraints` may name `minItems` and `maxItems`. `SchemaSpecValidator` has an `excluded` method for it.
 - `featurevisor test` runs schema assertions that give `stickyFeatures` and `stickyVariables`, and `expectedConstraints` to check what a form shows for a value. `SchemaSpecValidator`, the service `featurevisor-schemas` provides, has a `constraints` method for it.
+- `fromFormData` reads choices written as constants, such as `oneOf: [{const: 1}, {const: 2}]`, as the numbers or booleans they are, nullable or not, and a list that can be `null` by its name given several times. Both were read as text before, which the field's rules refused.
 
 ## 5.3.0
 

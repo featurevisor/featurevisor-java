@@ -207,6 +207,23 @@ class SchemasFormsTest {
     }
 
     @Test
+    void choicesWrittenAsConstantsAndNullableListsAreReadByTheirKind() {
+        String schemas = "{\"form\":{\"hash\":\"f\",\"type\":\"object\",\"properties\":{"
+            + "\"level\":{\"oneOf\":[{\"const\":1},{\"const\":2}]},"
+            + "\"extras\":{\"oneOf\":[{\"type\":\"array\",\"items\":{\"type\":\"string\"}},{\"const\":null}]},"
+            + "\"loop\":{\"schema\":\"loop\"}}},"
+            + "\"loop\":{\"hash\":\"l\",\"oneOf\":[{\"schema\":\"loop\"},{\"const\":null}]}}";
+        Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
+            .datafileString(datafileOf("1", schemas)).logLevel(FeaturevisorLogLevel.FATAL));
+        Map<String, List<String>> data = new LinkedHashMap<>();
+        data.put("level", List.of("2"));
+        data.put("extras", List.of("a", "b"));
+        data.put("loop", List.of("1"));
+        // Numbers as constants are numbers, a nullable list by its name twice fills both, and a schema that comes back to itself ends.
+        assertEquals(map("level", 2L, "extras", List.of("a", "b"), "loop", "1"), Schemas.create(f).get("form").fromFormData(data));
+    }
+
+    @Test
     void aFormatThatIsNullFailsClosedLikeAnyOtherName() {
         List<String> codes = new ArrayList<>();
         Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()

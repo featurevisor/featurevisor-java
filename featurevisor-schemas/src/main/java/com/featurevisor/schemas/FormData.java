@@ -44,18 +44,46 @@ final class FormData {
         return "number".equals(kind) || "boolean".equals(kind) ? kind : null;
     }
 
-    /** The rules a field's text is read by: a nullable field's are its other branch's. */
+    /** The kind several branches' texts are read as: the one kind they all have, or null where they differ. */
+    private static String agreedKind(List<String> kinds) {
+        String first = kinds.get(0);
+        boolean same = true;
+        boolean numbers = true;
+        for (String kind : kinds) {
+            same = same && java.util.Objects.equals(kind, first);
+            numbers = numbers && ("integer".equals(kind) || "number".equals(kind));
+        }
+        if (same) return "object".equals(first) || "array".equals(first) ? null : first;
+        return numbers ? "number" : null;
+    }
+
+    /**
+     * The kind of value a field's text fills. A nullable field's is its other branch's, and that of a
+     * {@code oneOf} of several, such as choices written as constants, is the kind they all have.
+     */
     private static String fieldType(Object node, Resolver resolve) {
+        return fieldType(node, resolve, new ArrayList<>());
+    }
+
+    /** {@code seen} holds the nodes on the way, so a schema that comes back to itself stops. */
+    private static String fieldType(Object node, Resolver resolve, List<Object> seen) {
         Map<String, Object> resolved = Engine.resolveNode(node, resolve);
         if (resolved == null) return null;
+        for (Object each : seen) if (each == resolved) return null;
         if (resolved.get("type") instanceof String) return (String) resolved.get("type");
         if (resolved.get("enum") instanceof List) return listedType((List<?>) resolved.get("enum"));
         if (resolved.containsKey("const")) return listedType(java.util.Collections.singletonList(resolved.get("const")));
-        if (resolved.get("oneOf") instanceof List) {
-            Map<String, Object> branch = Derived.nonNullBranch(resolved, resolve);
-            if (branch != null && branch.get("type") instanceof String) return (String) branch.get("type");
+        if (!(resolved.get("oneOf") instanceof List)) return null;
+        List<Object> inside = new ArrayList<>(seen);
+        inside.add(resolved);
+        List<String> kinds = new ArrayList<>();
+        for (Object branch : (List<?>) resolved.get("oneOf")) {
+            Map<String, Object> each = Engine.resolveNode(branch, resolve);
+            if (each == null || (each.containsKey("const") && each.get("const") == null)) continue;
+            kinds.add(fieldType(each, resolve, inside));
         }
-        return null;
+        if (kinds.isEmpty()) return null;
+        return kinds.size() == 1 ? kinds.get(0) : agreedKind(kinds);
     }
 
     /** Text from a form, read by the type it fills. */
@@ -443,16 +471,17 @@ final class FormData {
                 continue;
             }
 
-            Map<String, Object> resolved = Engine.resolveNode(field.node, resolve);
+            String type = fieldType(field.node, resolve);
             // A name given several times, or written `tags[]`, fills a list field.
-            if (resolved != null && "array".equals(resolved.get("type")) && steps.get(steps.size() - 1).kind != Paths.Kind.ITEMS) {
+            if ("array".equals(type) && steps.get(steps.size() - 1).kind != Paths.Kind.ITEMS) {
                 steps = new ArrayList<>(steps);
                 steps.add(Paths.Step.ITEMS);
                 field = find.apply(steps);
                 if (field == null) continue;
+                type = fieldType(field.node, resolve);
             }
 
-            setAt(result, steps, readText(raw, fieldType(field.node, resolve)), false);
+            setAt(result, steps, readText(raw, type), false);
         }
 
         Places places = placesOf(result);
