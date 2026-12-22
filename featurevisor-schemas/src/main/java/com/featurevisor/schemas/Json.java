@@ -133,7 +133,7 @@ final class Json {
      * any other object, such as a request record, through Jackson.
      */
     static Object plain(Object value) {
-        if (isPlain(value)) return value;
+        if (isPlain(value, 0)) return value;
         try {
             return convert(value);
         } catch (StackOverflowError tooDeep) {
@@ -144,8 +144,24 @@ final class Json {
     /** How deep a value may nest before it is no longer read, which a value that holds itself reaches. */
     private static final int MAX_DEPTH = 100_000;
 
-    /** Whether a value is made of maps with text keys, lists and primitives, which needs no stack however deep it is. */
-    private static boolean isPlain(Object root) {
+    /** Whether a value is made of maps with text keys, lists and primitives. A deep one is walked without the stack. */
+    private static boolean isPlain(Object value, int depth) {
+        if (value == null || value instanceof String || value instanceof Boolean || value instanceof Number) return true;
+        if (depth > 256) return isPlainDeep(value);
+        if (value instanceof List) {
+            for (Object item : (List<?>) value) if (!isPlain(item, depth + 1)) return false;
+            return true;
+        }
+        if (value instanceof Map) {
+            for (Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {
+                if (!(entry.getKey() instanceof String) || !isPlain(entry.getValue(), depth + 1)) return false;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private static boolean isPlainDeep(Object root) {
         java.util.ArrayDeque<Object[]> pending = new java.util.ArrayDeque<>();
         pending.push(new Object[] {root, 0});
         while (!pending.isEmpty()) {
