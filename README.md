@@ -1007,10 +1007,10 @@ signUp.field("email").getAnnotations().get("placeholder");   // user-1@example.c
 signUp.field("country").getAnnotations().get("default");     // nl
 
 signUp.getFields().stream().map(SchemaHandle::getPath).collect(Collectors.toList());
-// [displayName, email, country, accountType, confirmEmail, ...]
+// [displayName, email, country, accountType, address, ...]
 ```
 
-The fields `order` lists come first, and the rest follow in name order by Unicode code point, as in every SDK.
+The three fields `order` lists come first, and the rest follow in name order by code point, as in every SDK.
 
 Each field from `getFields()` is the handle `field` gives, with its own `getName()` and its `getPath()`, the name form libraries and issues all use. An object field's fields follow its own [`order`](https://featurevisor.com/docs/schemas/annotations/#order-nested-fields), a referenced schema's included, and a handle from `withInput` follows the mutations that [change it](https://featurevisor.com/docs/schemas/annotations/#change-the-order-by-condition). A field or schema the datafile lacks has no annotations. [Schema annotations](https://featurevisor.com/docs/schemas/annotations/) writes them.
 
