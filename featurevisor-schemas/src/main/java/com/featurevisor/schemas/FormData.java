@@ -20,7 +20,7 @@ final class FormData {
     /** The largest whole number a double holds exactly. */
     private static final double SAFE = 9007199254740991.0;
 
-    /** A list or a map being built, where a hole in a list stands as {@link ConditionReader#ABSENT}. */
+    /** How many gaps in lists the form may still leave, so a few names never fill millions of rows. A hole in a list stands as {@link ConditionReader#ABSENT}. */
     private static final class Room {
         int gaps;
 
