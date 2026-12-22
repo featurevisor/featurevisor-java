@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.featurevisor.sdk.Featurevisor;
@@ -166,5 +167,23 @@ class SchemasFormsTest {
         assertFalse(handle.getVersion().isEmpty());
         assertEquals(handle.getVersion(), schemas.get("signUp").getVersion());
         assertEquals(RenderAs.DATE, handle.field("checkIn").getRenderAs());
+    }
+
+    @Test
+    void theCliReadsConstraintsAsAFormDoes() {
+        String datafile = "{\"schemaVersion\":\"4\",\"revision\":\"1\",\"segments\":{},\"features\":{},\"variables\":{},\"schemas\":" + SCHEMAS + "}";
+        Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
+            .datafileString(datafile).logLevel(FeaturevisorLogLevel.FATAL));
+        List<Map<String, Object>> found = new CliSchemaSpecValidator().constraints(f, "signUp", map(),
+            List.of(List.of("name"), List.of("age"), List.of("id"), List.of("tags", 0), List.of()));
+        assertEquals(map("required", true, "minLength", 2), found.get(0));
+        // A number with no exclusive bound or multiple has no step, and an integer's is 1.
+        assertEquals(map("min", 18), found.get(1));
+        assertEquals(map("step", 1), found.get(2));
+        assertEquals(map(), found.get(3));
+        assertTrue(found.get(4).containsKey("name"));
+        IllegalArgumentException notAList = assertThrows(IllegalArgumentException.class,
+            () -> new CliSchemaSpecValidator().constraints(f, "signUp", map(), List.of("name")));
+        assertTrue(notAList.getMessage().contains("is a list"));
     }
 }

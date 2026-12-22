@@ -16,4 +16,15 @@ public interface SchemaSpecValidator {
      * order validation found them. Empty when the value is valid.
      */
     List<Map<String, Object>> validate(Featurevisor f, String schema, Object value);
+
+    /**
+     * The constraints the schema's handle gives each field a spec expects, read through the handle
+     * {@code withInput} makes for the value: for each path, a list of object keys and list indexes
+     * with an empty one for the value itself, a map of {@code required}, {@code minLength},
+     * {@code maxLength}, {@code min}, {@code max}, {@code step} and {@code multiple}, with only those
+     * the field has. A provider from before expected constraints throws, and the spec fails saying so.
+     */
+    default List<Map<String, Object>> constraints(Featurevisor f, String schema, Object value, List<Object> paths) {
+        throw new UnsupportedOperationException("This featurevisor-schemas cannot read expected constraints");
+    }
 }

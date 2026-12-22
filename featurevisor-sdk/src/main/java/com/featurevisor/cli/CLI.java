@@ -1599,10 +1599,13 @@ public class CLI implements java.util.concurrent.Callable<Integer> {
             messages.append("      ✘ ").append(message).append("\n");
             errors.add(new TestError(message, "schema", Collections.emptyList(), values[0], values[1], null));
         };
+        // What a form reads at each expected field, through `withInput`, compared once validated.
+        List<Map<String, Object>> constraintsFound = Collections.emptyList();
         Map<String, Object> schemas = datafile.getSection("schemas");
         if (schemas == null || !schemas.containsKey(schema)) {
             fail.accept("Target \"" + assertion.get("target") + "\" does not deliver schema \"" + schema
                 + "\". Tag the schema for it, or list it in its includeSchemas.", new Object[] {schema, null});
+            compareConstraints(assertion, constraintsFound, fail);
             return new TestResult(true, messages.toString(), 0, errors);
         }
         SchemaSpecValidator validator = schemaSpecValidator();
@@ -1617,10 +1620,23 @@ public class CLI implements java.util.concurrent.Callable<Integer> {
         Featurevisor sdk = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
             .datafile(datafile)
             .context(context)
+            .stickyFeatures((Map<String, Object>) assertion.get("stickyFeatures"))
+            .stickyVariables((Map<String, Object>) assertion.get("stickyVariables"))
             .logLevel(FeaturevisorLogLevel.FATAL));
         List<Map<String, Object>> issues;
         try {
             issues = validator.validate(sdk, schema, assertion.get("value"));
+            if (assertion.get("expectedConstraints") instanceof List) {
+                List<Object> paths = new ArrayList<>();
+                for (Object expected : (List<?>) assertion.get("expectedConstraints")) {
+                    paths.add(expected instanceof Map ? ((Map<?, ?>) expected).get("path") : null);
+                }
+                try {
+                    constraintsFound = validator.constraints(sdk, schema, assertion.get("value"), paths);
+                } catch (IllegalArgumentException | UnsupportedOperationException unreadable) {
+                    fail.accept(unreadable.getMessage(), new Object[] {assertion.get("expectedConstraints"), null});
+                }
+            }
         } finally {
             sdk.close();
         }
@@ -1661,7 +1677,38 @@ public class CLI implements java.util.concurrent.Callable<Integer> {
                 fail.accept(message.toString(), new Object[] {assertion.get("expectedIssues"), issues});
             }
         }
+        compareConstraints(assertion, constraintsFound, fail);
         return new TestResult(!errors.isEmpty(), messages.toString(), 0, errors);
+    }
+
+    /**
+     * Compares the constraints a spec expects with those found, which only the members it names, and
+     * {@code required: false} for a field nothing requires. Fails once for them all.
+     */
+    private void compareConstraints(Map<String, Object> assertion, List<Map<String, Object>> found,
+            java.util.function.BiConsumer<String, Object[]> fail) {
+        if (!(assertion.get("expectedConstraints") instanceof List)) return;
+        List<?> expectedList = (List<?>) assertion.get("expectedConstraints");
+        StringBuilder lines = new StringBuilder();
+        for (int index = 0; index < expectedList.size(); index++) {
+            if (!(expectedList.get(index) instanceof Map)) continue;
+            Map<?, ?> expected = (Map<?, ?>) expectedList.get(index);
+            Map<String, Object> actual = index < found.size() && found.get(index) != null ? found.get(index) : Collections.emptyMap();
+            for (Map.Entry<?, ?> member : expected.entrySet()) {
+                if ("path".equals(member.getKey())) continue;
+                Object want = member.getValue();
+                Object got = actual.get(member.getKey());
+                if ("required".equals(member.getKey()) && got == null) got = false;
+                if (got == null || want == null ? got != want : !jsonEquals(want, got)) {
+                    lines.append("\n       ").append(compactJson(expected.get("path"))).append(' ').append(member.getKey())
+                        .append(": expected ").append(compactJson(want)).append(", found ")
+                        .append(got == null ? "undefined" : compactJson(got));
+                }
+            }
+        }
+        if (lines.length() > 0) {
+            fail.accept("The constraints differ from expectedConstraints:" + lines, new Object[] {assertion.get("expectedConstraints"), found});
+        }
     }
 
     /** Whether an issue has every field an expected issue gives, params by JSON equality. */
