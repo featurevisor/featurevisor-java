@@ -200,11 +200,6 @@ final class Views {
             || Variants.variantsOf(each, resolve) != null);
     }
 
-    /** Whether a schema has mutations at any depth, through references, which can change how its form data reads. */
-    static boolean holdsMutations(Object node, Resolver resolve) {
-        return someNode(node, resolve, each -> each.get("mutations") instanceof List && !((List<?>) each.get("mutations")).isEmpty());
-    }
-
     /** Applies the mutations that always apply, for what describes a schema without an input. */
     static Adjust always(Resolver resolve) {
         return adjuster(resolve, (conditions, input) -> "*".equals(conditions));
@@ -552,11 +547,6 @@ final class Views {
         return held == value || ((held instanceof String || held instanceof Number || held instanceof Boolean) && held.equals(value));
     }
 
-    /** A path relative to a node, which may be the node's own or start at its items, joined to the node's. */
-    private static String placed(String at, String path) {
-        return Paths.joinPaths(at, path);
-    }
-
     /**
      * The fields, relative to a node, that its rules read beside the one they judge: those the
      * conditions of its mutations and issues name, those that bring others through
@@ -593,7 +583,7 @@ final class Views {
         }
         // What a mutation writes reads once it matches, as what the node holds does.
         for (Write write : writesOf(current, resolve)) {
-            readsIn(write.written.part, placed(at, write.written.at), seen, ownerOf(at, write.written, owner), resolve, reads);
+            readsIn(write.written.part, Paths.joinPaths(at, write.written.at), seen, ownerOf(at, write.written, owner), resolve, reads);
         }
         // What tells variants apart is read, to know which fields there are.
         Variants.Found variants = Variants.variantsOf(current, resolve);
@@ -735,7 +725,7 @@ final class Views {
 
     /** The object around the field an operation writes into, whose fields a lookup there reads. */
     private static String ownerOf(String at, Written written, String owner) {
-        return written.owner == null ? owner : placed(at, written.owner);
+        return written.owner == null ? owner : Paths.joinPaths(at, written.owner);
     }
 
     /** The names a value lists, a string, strings, or the lists of a map, for a change to what is required. */
@@ -771,7 +761,7 @@ final class Views {
                 // A change to one use of a schema comes after the schema's own, so it undoes those too.
                 for (Object[] past : written.past) {
                     for (Write write : writesOf(Json.map(past[1]), resolve)) {
-                        if (placed((String) past[0], write.written.at).equals(written.at) && !write.written.rest.isEmpty()
+                        if (Paths.joinPaths((String) past[0], write.written.at).equals(written.at) && !write.written.rest.isEmpty()
                                 && keyword.equals(write.written.rest.get(0))) {
                             namesIn(write.operation.get("value"), names);
                         }
@@ -883,6 +873,8 @@ final class Views {
         if (node.get("properties") instanceof Map) {
             for (Object name : ((Map<?, ?>) node.get("properties")).keySet()) found.add((String) name);
         }
+        // An open object can require a key it does not list.
+        if (node.get("required") instanceof List) for (Object name : (List<?>) node.get("required")) found.add(String.valueOf(name));
         if (node.get("oneOf") instanceof List) for (Object branch : (List<?>) node.get("oneOf")) ownFields(branch, seen, found, resolve);
     }
 
@@ -969,15 +961,15 @@ final class Views {
             List<String> fields = changedFields(write.operation, write.written, listed, resolve);
             // A field written whole is excluded, or not, as what is written says.
             boolean excludes = write.written.rest.isEmpty() || Json.get(write.written.part, "excluded") != null;
-            if (write.written.rest.isEmpty() || "required".equals(write.written.rest.get(0))) rewritten.add(placed(at, write.written.at));
+            if (write.written.rest.isEmpty() || "required".equals(write.written.rest.get(0))) rewritten.add(Paths.joinPaths(at, write.written.at));
             Engine.inputsOf(write.mutation.get("conditions"), path -> {
                 for (String field : fields) {
-                    add.accept(join.of(path), placed(at, field));
-                    if (excludes) hides.add(new Hide(join.of(path), placed(at, field)));
+                    add.accept(join.of(path), Paths.joinPaths(at, field));
+                    if (excludes) hides.add(new Hide(join.of(path), Paths.joinPaths(at, field)));
                 }
             });
             // What it writes reads once the mutation matches, as what the node holds does.
-            dependentsIn(write.written.part, placed(at, write.written.at), seen, ownerOf(at, write.written, owner), resolve,
+            dependentsIn(write.written.part, Paths.joinPaths(at, write.written.at), seen, ownerOf(at, write.written, owner), resolve,
                 index, add, entries, hides, rewritten);
         }
         if (current.get("issues") instanceof List) {
@@ -1025,74 +1017,43 @@ final class Views {
         });
     }
 
-    /** A path as {@link #readsOf} writes it, with {@code []} for every index, and the indexes it held in order. */
-    static final class Canonical {
-        final String path;
-        final List<Integer> indexes;
-
-        Canonical(String path, List<Integer> indexes) {
-            this.path = path;
-            this.indexes = indexes;
-        }
-    }
-
-    static Canonical canonicalRead(List<Paths.Step> steps) {
-        String path = "";
-        List<Integer> indexes = new ArrayList<>();
-        for (Paths.Step step : steps) {
-            if (step.kind == Paths.Kind.KEY) path = Paths.joinKey(path, step.key);
-            else if (step.kind == Paths.Kind.VALUES) path = Paths.joinPaths(path, "*");
-            else {
-                path = path + "[]";
-                if (step.kind == Paths.Kind.INDEX) indexes.add(step.index);
-            }
-        }
-        return new Canonical(path, indexes);
+    /** A path as {@link #readsOf} writes it, with {@code []} for every index. */
+    static String canonicalRead(List<Paths.Step> steps) {
+        List<Paths.Step> general = new ArrayList<>(steps);
+        general.replaceAll(step -> step.kind == Paths.Kind.INDEX ? Paths.Step.ITEMS : step);
+        return Paths.formatSteps(general);
     }
 
     /**
-     * A dependent's path for a form library, with the indexes of the field that changed where the two
-     * share a list, so a row's dependents are that row's: {@code items[].price} for
-     * {@code items.2.room} is {@code items.2.price}. A list they do not share keeps {@code []}.
+     * A dependent's path for a form library, by the row and the key of the field that changed where the
+     * two share a list or an open object, so a row's dependents are that row's: {@code items[].price} for
+     * {@code items.2.room} is {@code items.2.price}, and {@code labels.*.note} for {@code labels.nl.text}
+     * is {@code labels.nl.note}. What they do not share keeps {@code []} and {@code *}. {@code read} is
+     * what the change was found by, as {@link #readsOf} writes it.
      */
-    static String placeIndexes(String dependent, String changed, List<Integer> indexes) {
-        List<Paths.Step> steps = Paths.parse(dependent);
-        List<Paths.Step> changedSteps = Paths.parse(changed);
-        List<Paths.Step> placed = new ArrayList<>();
-        int list = 0;
-        boolean unshared = false;
-        for (int at = 0; at < steps.size(); at++) {
-            Paths.Step step = steps.get(at);
-            if (step.kind != Paths.Kind.ITEMS || unshared) {
-                placed.add(step);
-                continue;
-            }
-            // The same list in both, reached by the same fields, and an index the change names.
-            boolean shared = list < indexes.size();
-            for (int index = 0; shared && index <= at; index++) shared = sameStep(steps.get(index), index < changedSteps.size() ? changedSteps.get(index) : null);
-            if (!shared) {
-                unshared = true;
-                placed.add(step);
-                continue;
-            }
-            placed.add(Paths.Step.index(indexes.get(list++)));
+    static String placeDependent(String dependent, String read, List<Paths.Step> changed) {
+        List<Paths.Step> readSteps = Paths.parse(read);
+        List<Paths.Step> placed = new ArrayList<>(Paths.parse(dependent));
+        for (int at = 0; at < placed.size() && at < changed.size() && at < readSteps.size(); at++) {
+            if (!sameStep(placed.get(at), readSteps.get(at))) break;
+            placed.set(at, changed.get(at));
         }
         return Paths.formatSteps(placed);
     }
 
     private static boolean sameStep(Paths.Step step, Paths.Step other) {
-        return other != null && step.kind == other.kind && (step.kind != Paths.Kind.KEY || step.key.equals(other.key));
+        return step.kind == other.kind && (step.kind != Paths.Kind.KEY || step.key.equals(other.key));
     }
 
     /**
      * The fields required now in a value, by dots with each row's index, with each node's matching
-     * mutations applied for the value at it, inside the objects and rows the value holds, and those of
-     * them without a value. A field with no key is absent, as validation reads it.
+     * mutations applied for the value at it, inside the objects, open keys and rows the value holds, and
+     * those of them without a value. A field with no key is absent, as validation reads it.
      */
     static SchemaProgress progressOf(Object node, Object value, Adjust adjust, Resolver resolve, Keywords.Reader read) {
         List<String> required = new ArrayList<>();
         List<String> missing = new ArrayList<>();
-        progressIn(node, "", value, new ArrayList<>(), adjust, resolve, read, required, missing);
+        progressIn(node, "", value, 0, List.of(), adjust, resolve, read, required, missing);
         return new SchemaProgress(required, missing);
     }
 
@@ -1114,8 +1075,13 @@ final class Views {
         return false;
     }
 
-    private static void progressIn(Object current, String at, Object value, List<String> seen, Adjust adjust, Resolver resolve, Keywords.Reader read,
-            List<String> required, List<String> missing) {
+    /**
+     * {@code seen} is the schemas followed at this place in the value, which going deeper into it starts
+     * again, so a schema that holds itself counts at every depth, as far as validating follows one.
+     */
+    private static void progressIn(Object current, String at, Object value, int depth, List<String> seen, Adjust adjust, Resolver resolve,
+            Keywords.Reader read, List<String> required, List<String> missing) {
+        if (depth > Engine.MAX_REFERENCE_DEPTH) return;
         Object resolved = adjust.apply(current, value);
         List<String> followed = new ArrayList<>(seen);
         while (resolved instanceof Map && ((Map<?, ?>) resolved).get("schema") instanceof String) {
@@ -1130,7 +1096,7 @@ final class Views {
             Object branch = Variants.variantFor(node, value, resolve);
             if (branch == null && node.get("oneOf") instanceof List) branch = Engine.soleBranch(node, value, resolve);
             if (branch != null) {
-                progressIn(branch, at, value, followed, adjust, resolve, read, required, missing);
+                progressIn(branch, at, value, depth, followed, adjust, resolve, read, required, missing);
                 return;
             }
         }
@@ -1139,8 +1105,8 @@ final class Views {
             if (!node.containsKey("items")) return;
             List<?> list = (List<?>) value;
             for (int index = 0; index < list.size(); index++) {
-                progressIn(node.get("items"), Paths.joinPaths(at, String.valueOf(index)), list.get(index), followed, adjust, resolve, read,
-                    required, missing);
+                progressIn(node.get("items"), Paths.joinPaths(at, String.valueOf(index)), list.get(index), depth + 1, List.of(), adjust,
+                    resolve, read, required, missing);
             }
             return;
         }
@@ -1167,12 +1133,25 @@ final class Views {
             for (String name : names) {
                 Object field = properties.get(name);
                 if (((Map<?, ?>) value).containsKey(name)) {
-                    progressIn(field, Paths.joinKey(at, name), ((Map<?, ?>) value).get(name), followed, adjust, resolve, read, required, missing);
+                    progressIn(field, Paths.joinKey(at, name), ((Map<?, ?>) value).get(name), depth + 1, List.of(), adjust, resolve, read,
+                        required, missing);
                 } else if (keys.containsKey(name) && !Boolean.TRUE.equals(Json.get(field, "excluded")) && Reading.holdsObject(field, resolve)) {
                     // A required object nothing was entered for counts what it asks for.
-                    progressIn(field, Paths.joinKey(at, name), new LinkedHashMap<String, Object>(), followed, adjust, resolve, read, required, missing);
+                    progressIn(field, Paths.joinKey(at, name), new LinkedHashMap<String, Object>(), depth + 1, followed, adjust, resolve, read,
+                        required, missing);
                 }
             }
+        }
+        Map<String, Object> additional = Json.map(node.get("additionalProperties"));
+        if (additional == null) return;
+        List<String> others = new ArrayList<>();
+        for (Object name : ((Map<?, ?>) value).keySet()) {
+            if (properties == null || !properties.containsKey(String.valueOf(name))) others.add(String.valueOf(name));
+        }
+        others.sort(Derived::compareNames);
+        for (String name : others) {
+            progressIn(additional, Paths.joinKey(at, name), ((Map<?, ?>) value).get(name), depth + 1, List.of(), adjust, resolve, read,
+                required, missing);
         }
     }
 }

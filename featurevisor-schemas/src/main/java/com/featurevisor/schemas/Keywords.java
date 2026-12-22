@@ -170,11 +170,6 @@ final class Keywords {
         return value == ConditionReader.ABSENT || value == null;
     }
 
-    /**
-     * A node's keywords with each read answered. It stops at the first read with no value the keyword
-     * can use, unless the read says to skip the keyword or what to use instead. {@code null} counts as
-     * no value, since no keyword takes it.
-     */
     /** Whether a source is a lookup keyed by a field of the object around, which has no value yet. */
     private static boolean waitsForKey(Map<String, Object> source, Object around) {
         if (!(source.get("lookup") instanceof Map) || !(source.get("key") instanceof Map)) return false;
@@ -183,6 +178,11 @@ final class Keywords {
         return noValue(Engine.readInput(around, (String) input));
     }
 
+    /**
+     * A node's keywords with each read answered. It stops at the first read with no value the keyword
+     * can use, unless the read says to skip the keyword or what to use instead. {@code null} counts as
+     * no value, since no keyword takes it.
+     */
     static Resolved resolveKeywords(Map<String, Object> node, List<String> names, Reader read, Object around) {
         Map<String, Object> rules = new LinkedHashMap<>(node);
         Resolved resolved = new Resolved(rules);

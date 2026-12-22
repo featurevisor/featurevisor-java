@@ -44,6 +44,7 @@ public final class Schemas implements AutoCloseable {
         return new Schemas(f, null);
     }
 
+    /** As {@link #create(Featurevisor)}, with messages and a translator for every schema. */
     public static Schemas create(Featurevisor f, SchemasOptions options) {
         return new Schemas(f, options);
     }
@@ -80,18 +81,22 @@ public final class Schemas implements AutoCloseable {
         }
     }
 
+    /** The value that was checked, or its issues. */
     public SchemaResult validate(String key, Object value) {
         return get(key).validate(value);
     }
 
+    /** As {@link #validate(String, Object)}, with a context merged over the instance's. */
     public SchemaResult validate(String key, Object value, Map<String, Object> context) {
         return get(key).validate(value, context);
     }
 
+    /** Whether a value passes. */
     public boolean isValid(String key, Object value) {
         return get(key).isValid(value);
     }
 
+    /** Whether a value passes, with a context. */
     public boolean isValid(String key, Object value, Map<String, Object> context) {
         return get(key).isValid(value, context);
     }
@@ -101,22 +106,27 @@ public final class Schemas implements AutoCloseable {
         return get(key).parse(value);
     }
 
+    /** The value that was checked, or a {@link SchemaException}, with a context. */
     public Object parse(String key, Object value, Map<String, Object> context) {
         return get(key).parse(value, context);
     }
 
+    /** As {@link #isValid(String, Object)}, without waiting for checks. */
     public CompletableFuture<Boolean> isValidAsync(String key, Object value) {
         return get(key).isValidAsync(value);
     }
 
+    /** Whether a value passes, with a context, without waiting for checks. */
     public CompletableFuture<Boolean> isValidAsync(String key, Object value, Map<String, Object> context) {
         return get(key).isValidAsync(value, context);
     }
 
+    /** The value that was checked, later, failing with a {@link SchemaException}. */
     public CompletableFuture<Object> parseAsync(String key, Object value) {
         return get(key).parseAsync(value);
     }
 
+    /** As {@link #parseAsync(String, Object)}, with a context. */
     public CompletableFuture<Object> parseAsync(String key, Object value, Map<String, Object> context) {
         return get(key).parseAsync(value, context);
     }
@@ -126,14 +136,17 @@ public final class Schemas implements AutoCloseable {
         return get(key).parse(value, type);
     }
 
+    /** What was checked, converted to a class, with a context. */
     public <T> T parse(String key, Object value, Map<String, Object> context, Class<T> type) {
         return get(key).parse(value, context, type);
     }
 
+    /** What was checked, converted to a generic type. */
     public <T> T parse(String key, Object value, TypeReference<T> type) {
         return get(key).parse(value, type);
     }
 
+    /** What was checked, converted to a generic type, with a context. */
     public <T> T parse(String key, Object value, Map<String, Object> context, TypeReference<T> type) {
         return get(key).parse(value, context, type);
     }

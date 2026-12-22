@@ -17,6 +17,7 @@ public class SchemaException extends RuntimeException {
     /** The key of the schema validated, such as {@code signUp}. */
     public String getSchema() { return schema; }
 
+    /** Every issue found. */
     public List<SchemaIssue> getIssues() { return issues; }
 
     /** The issues by field, for an error response. */

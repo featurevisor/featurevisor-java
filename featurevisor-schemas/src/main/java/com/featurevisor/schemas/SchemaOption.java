@@ -23,6 +23,7 @@ public final class SchemaOption {
         this.fields = Collections.unmodifiableMap(fields);
     }
 
+    /** The value the field takes. */
     public Object getValue() { return value; }
 
     /** Its {@code title}, or null without one. */

@@ -73,10 +73,12 @@ public final class Refinement {
         return new Refinement(key, path, Collections.emptyList(), null, check, null, null, null);
     }
 
+    /** A check of the whole value that answers later. */
     public static Refinement async(String key, AsyncCheck check) {
         return async(key, "", check);
     }
 
+    /** A check of the value at a path that answers later. */
     public static Refinement async(String key, String path, AsyncCheck check) {
         return new Refinement(key, path, Collections.emptyList(), null, null, check, null, null);
     }
@@ -86,6 +88,7 @@ public final class Refinement {
         return new Refinement(key, path, Collections.emptyList(), null, null, null, check, null);
     }
 
+    /** As {@link #withParams}, for a check that answers later. */
     public static Refinement asyncWithParams(String key, String path, AsyncParamsCheck check) {
         return new Refinement(key, path, Collections.emptyList(), null, null, null, null, check);
     }
@@ -100,10 +103,15 @@ public final class Refinement {
         return new Refinement(key, path, reads, message, check, asyncCheck, paramsCheck, asyncParamsCheck);
     }
 
+    /** Names the check in its issue's {@code refine} param. */
     public String getKey() { return key; }
+    /** The path it checks, empty for the whole value. */
     public String getPath() { return path; }
+    /** The other fields it reads. */
     public List<String> getReads() { return reads; }
+    /** Its message template, or null. */
     public String getMessage() { return message; }
+    /** Whether it answers later. */
     public boolean isAsync() { return asyncCheck != null || asyncParamsCheck != null; }
 
     /** Its answer: a Boolean or a {@link CheckResult}, or a stage that completes with one. */

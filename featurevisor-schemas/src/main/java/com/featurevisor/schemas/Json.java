@@ -21,10 +21,6 @@ final class Json {
 
     private Json() {}
 
-    static boolean isMap(Object value) {
-        return value instanceof Map;
-    }
-
     @SuppressWarnings("unchecked")
     static Map<String, Object> map(Object value) {
         return value instanceof Map ? (Map<String, Object>) value : null;
@@ -59,10 +55,6 @@ final class Json {
     /** A number's value as a double, as JavaScript holds every number. */
     static double number(Object value) {
         return ((Number) value).doubleValue();
-    }
-
-    static boolean isNumber(Object value) {
-        return value instanceof Number;
     }
 
     static boolean isFiniteNumber(Object value) {

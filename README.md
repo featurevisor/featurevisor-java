@@ -925,10 +925,10 @@ A handle is stable and reads the current datafile whenever it is used, so keep o
 | `isExcluded()`                                       | Whether the field [does not apply](#leave-out-what-does-not-apply) now                              |
 | `getPayload()`                                       | With an input, that input [as the rules read it](#leave-out-what-does-not-apply)                    |
 | `getProgress()`                                      | The fields required now, and those [without a value](#show-what-is-left)                            |
-| `getReads()`                                         | The fields its rules' conditions read                                                               |
+| `getReads()`                                         | The fields its rules and checks in code read                                                        |
 | `getDependents(path)`                                | The fields to [validate again](#validate-again-at-the-right-time) when one changes                  |
 | `getVersion()`                                       | Text that changes when the same value could [validate otherwise](#validate-again-at-the-right-time) |
-| `subscribe(listener)`                                | A call when a [new datafile](#listen-for-changes) changes the schema                                |
+| `subscribe(listener)`                                | A call when `getVersion()` [changes](#listen-for-changes)                                           |
 | `getHash()`                                          | Text the build writes, which changes with the schema or what its conditions read                    |
 | `getKey()`, `getPath()`, `getName()`                 | The schema's key, and the field's path and own name                                                 |
 
@@ -1355,7 +1355,7 @@ A schemas instance reports through the same [diagnostics](#diagnostics), so a sc
 | `schema_keyword_unsupported` | The schema has a rule or a `format` this release of the package does not know, or conditions the SDK cannot read                                  |
 | `schema_read_skipped`        | `ifMissing: skip` let a value pass without its limit, at `DEBUG`                                                                                  |
 
-Each but the last fails the value closed, with the issue [Read the issues](#read-the-issues) lists for it. They are reported once until the next datafile, for each schema and what went wrong in it. `schema_read_skipped` is reported every time, so telemetry can count what passed without its limit. `details` holds `schemaKey` and what applies, such as `keyword`, `read`, `check` or `path`.
+Each but the last fails the value closed, with the issue [Read the issues](#read-the-issues) lists for it. They are reported once until the next datafile, for each schema and what went wrong in it. `schema_read_skipped` is reported every time, so telemetry can count what passed without its limit. `schema_pattern_unsupported` holds only the `pattern` and is reported once for each pattern. `details` holds `schemaKey` and what applies, such as `keyword`, `read`, `check` or `path`.
 
 A limit looked up by another field waits while that field has no value, null included, since the form is not filled in yet: the limit is left out and nothing is reported, unless its `ifMissing` gives a `value`, which is used. A key the table lacks without `ifMissing` still fails closed with `schema_read_missing`.
 

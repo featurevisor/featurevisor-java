@@ -25,6 +25,7 @@ public final class SchemasOptions {
         return this;
     }
 
+    /** The last step for every issue's message. */
     public SchemasOptions translate(IssueTranslator translator) {
         this.translator = translator;
         return this;

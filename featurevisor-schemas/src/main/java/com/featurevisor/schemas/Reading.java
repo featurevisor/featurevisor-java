@@ -95,8 +95,7 @@ final class Reading {
     static boolean holdsObject(Object field, Resolver resolve) {
         Map<String, Object> node = Engine.resolveNode(field, resolve);
         if (node == null) return false;
-        return Derived.isObjectNode(node) || Variants.variantsOf(node, resolve) != null
-            || Derived.isObjectNode(Derived.nonNullBranch(node, resolve));
+        return Derived.isObjectNode(node) || Derived.isObjectNode(Derived.nonNullBranch(node, resolve));
     }
 
     /** Whether a node has a field that holds an object, which is absent when it is left with no values. */
@@ -161,7 +160,7 @@ final class Reading {
         Map<String, Object> properties = Json.map(node.get("properties"));
         Object additional = node.get("additionalProperties");
         Map<String, Object> copy = null;
-        Map<String, String> required = null;
+        List<String> empty = null;
         for (Map.Entry<?, ?> entry : value.entrySet()) {
             String key = String.valueOf(entry.getKey());
             Object given = entry.getValue();
@@ -170,18 +169,46 @@ final class Reading {
             boolean absent = (!keepExcluded && isExcluded(field))
                 || (isBlank(given) && "absent".equals(Json.get(Engine.resolveNode(field, resolve), "blank")));
             Object found = absent ? null : read(field, given, depth);
-            // An optional object left with no values, as a form's untouched group is, is not there.
             if (!absent && properties != null && properties.containsKey(key) && found instanceof Map && ((Map<?, ?>) found).isEmpty()
                     && holdsObject(field, resolve)) {
-                if (required == null) required = Engine.requiredKeys(node, value);
-                absent = !required.containsKey(key);
+                if (empty == null) empty = new ArrayList<>();
+                empty.add(key);
             }
             if (!absent && unchanged(found, given)) continue;
             if (copy == null) copy = new LinkedHashMap<>(Json.map(value));
             if (absent) copy.remove(key);
             else copy.put(key, found);
         }
+        if (empty != null) {
+            List<String> untouched = notAskedFor(node, copy != null ? copy : Json.map(value), empty);
+            if (!untouched.isEmpty()) {
+                if (copy == null) copy = new LinkedHashMap<>(Json.map(value));
+                copy.keySet().removeAll(untouched);
+            }
+        }
         return copy != null ? copy : value;
+    }
+
+    /**
+     * Of an object's keys whose own object holds nothing, as a form's untouched group does, those that nothing
+     * asks for, which are not there. One that is asked for is there, and so can bring others in turn.
+     */
+    private static List<String> notAskedFor(Map<String, Object> node, Map<String, Object> value, List<String> empty) {
+        Map<String, Object> held = new LinkedHashMap<>(value);
+        held.keySet().removeAll(empty);
+        List<String> left = empty;
+        int before;
+        do {
+            before = left.size();
+            Map<String, String> required = Engine.requiredKeys(node, held);
+            List<String> still = new ArrayList<>();
+            for (String key : left) {
+                if (required.containsKey(key)) held.put(key, value.get(key));
+                else still.add(key);
+            }
+            left = still;
+        } while (!left.isEmpty() && left.size() < before);
+        return left;
     }
 
     private Object under(Object given, Object value, int depth) {

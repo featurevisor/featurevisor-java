@@ -11,6 +11,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
@@ -754,7 +755,7 @@ final class Engine {
 
         if (node.get("oneOf") instanceof List) return compileOneOf(node, resolve);
 
-        Typed ofType = compileTyped(node, resolve);
+        Typed ofType = new Typed(node, resolve);
         // A listed date, timestamp or version must still be one, so its typed rules run after the value matches.
         Validator typed = node.get("format") != null ? ofType : null;
 
@@ -949,10 +950,6 @@ final class Engine {
         private void wrong(Object value, Run run, Position at) {
             report(run, at, "type", params("type", node.get("type"), "received", Json.kindOf(value)));
         }
-    }
-
-    private static Typed compileTyped(Map<String, Object> node, Resolver resolve) {
-        return new Typed(node, resolve);
     }
 
     // Reading what conditions read
@@ -1220,11 +1217,6 @@ final class Engine {
         return VariableMutations.applyVariableOperations(rules, plain);
     }
 
-    /**
-     * Applies one mutation's operations, as the SDK does. A change past a reference stays with the
-     * reference instead, since the schema it leads to belongs to every other use too, and can change
-     * on its own.
-     */
     /** The operations the SDK knows, whose paths must reach what they change. The SDK refuses any other. */
     private static final List<String> OPERATIONS = Arrays.asList("set", "append", "appendUnique", "removeValue", "prepend",
         "before", "after", "remove");
@@ -1513,6 +1505,11 @@ final class Engine {
                 mpath.addAll(parts);
                 Position target = new Position(issuePath, mpath, scopes, parts.isEmpty() ? at.title : titleOf(field, resolve),
                     Json.string(entry.get("message")));
+                // An entry about the node itself is titled, and names its key, as the node's rules are.
+                if (parts.isEmpty()) {
+                    target.listTitle = at.listTitle;
+                    target.valueKey = at.valueKey;
+                }
                 // The entry's own params, read only now that it reports, never over `refine` or `title`.
                 Map<String, Object> params = entry.get("params") instanceof Map
                     ? entryParams(Json.map(entry.get("params")), value, run.read() != null ? run.read() : source -> ConditionReader.ABSENT)
@@ -1591,10 +1588,11 @@ final class Engine {
         Validator known = compileKnownNode(value, resolve);
         Map<String, Object> node = Json.map(value);
         if (node == null || !(hasEntries(node.get("mutations")) || hasEntries(node.get("issues")))) return known;
-        String[] found = new String[1];
-        boolean[] asked = new boolean[1];
+        // Validators are shared between threads, so the answer is published whole: null until asked, empty for none.
+        AtomicReference<Optional<String>> found = new AtomicReference<>();
         return (input, run, at) -> {
-            if (!asked[0]) {
+            Optional<String> unsupported = found.get();
+            if (unsupported == null) {
                 String construct = null;
                 for (String list : new String[] {"mutations", "issues"}) {
                     if (!(node.get(list) instanceof List)) continue;
@@ -1604,14 +1602,14 @@ final class Engine {
                     }
                     if (construct != null) break;
                 }
-                found[0] = construct;
-                asked[0] = true;
+                unsupported = Optional.ofNullable(construct);
+                found.set(unsupported);
             }
-            if (found[0] == null) {
+            if (!unsupported.isPresent()) {
                 known.validate(input, run, at);
                 return;
             }
-            resolve.conditionsUnsupported(run.schema, found[0]);
+            resolve.conditionsUnsupported(run.schema, unsupported.get());
             report(run, at, "refineError", new LinkedHashMap<>());
         };
     }

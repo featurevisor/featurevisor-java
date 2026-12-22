@@ -44,9 +44,13 @@ public final class FieldConstraints {
     /** Whether an input left empty fails the rules. */
     @JsonInclude(JsonInclude.Include.NON_DEFAULT)
     public boolean isRequired() { return required; }
+    /** The fewest characters of a string, or null. */
     public Integer getMinLength() { return minLength; }
+    /** The most characters of a string, or null. */
     public Integer getMaxLength() { return maxLength; }
+    /** The lowest number allowed, or null. */
     public Number getMin() { return min; }
+    /** The highest number allowed, or null. */
     public Number getMax() { return max; }
     /** 1 for an integer. */
     public Number getStep() { return step; }

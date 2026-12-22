@@ -20,7 +20,6 @@ import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -76,8 +75,8 @@ final class Store implements Resolver {
                 "featurevisor-schemas needs a featurevisor-java whose modules can read datafile sections, "
                     + Schemas.FIRST_RELEASE + " or later.");
         }
-        // Validations answer through every module phase since the evaluation contract, which
-        // renamed the earlier evaluate to read, so an SDK from before has no read.
+        // Validations answer through every module phase, which needs the SDK's evaluation contract and its
+        // modules' read.
         if (!answers()) {
             close(false);
             throw new IllegalStateException(
@@ -915,5 +914,19 @@ final class Store implements Resolver {
         }
 
         return new Location(node, mpath, scopes, value, required, dependentOn, around, excluded, open, readOnly);
+    }
+
+    /**
+     * A path's steps with {@code *} for each key an open object does not list, as the paths of what rules
+     * read name one. A path the schema does not describe is as it was.
+     */
+    static List<Paths.Step> withOpenKeys(Resolver resolve, Object root, List<Paths.Step> steps) {
+        Location found = locate(resolve, root, steps, List.of(), List.of(), null);
+        if (found == null || !found.mpath.contains("*")) return steps;
+        List<Paths.Step> general = new ArrayList<>(steps);
+        for (int at = 0; at < general.size(); at++) {
+            if (general.get(at).kind == Paths.Kind.KEY && found.mpath.get(at).equals("*")) general.set(at, Paths.Step.VALUES);
+        }
+        return general;
     }
 }

@@ -20,10 +20,12 @@ public final class CheckResult {
         this.params = params;
     }
 
+    /** The value passes. */
     public static CheckResult pass() {
         return PASS;
     }
 
+    /** The value fails. */
     public static CheckResult fail() {
         return FAIL;
     }
@@ -33,7 +35,9 @@ public final class CheckResult {
         return new CheckResult(false, Collections.unmodifiableMap(new LinkedHashMap<>(params)));
     }
 
+    /** Whether the value passes. */
     public boolean passed() { return passed; }
 
+    /** What joins the issue's params. */
     public Map<String, Object> getParams() { return params; }
 }

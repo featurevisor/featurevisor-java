@@ -163,7 +163,11 @@ final class Variants {
         List<Object> values = new ArrayList<>();
         for (Branch branch : found.branches) values.add(branch.value);
         Map<String, Object> annotations = Json.merge(Collections.singletonMap("options", options), own.get("annotations"));
-        Map<String, Object> choice = Json.merge(fieldsOf(found.branches.get(0).node).get(found.key), own);
+        // Followed, since a reference left in would lead to the first branch's constant for every branch.
+        Object first = fieldsOf(found.branches.get(0).node).get(found.key);
+        Map<String, Object> rules = Engine.followNode(first, resolve);
+        Map<String, Object> messages = Json.merge(Json.get(rules, "messages"), Json.get(first, "messages"));
+        Map<String, Object> choice = Json.merge(Json.merge(rules, Collections.singletonMap("messages", messages)), own);
         choice.put("enum", values);
         choice.put("annotations", annotations);
         choice.remove("const");
@@ -199,8 +203,7 @@ final class Variants {
             if (branch.get(keyword) != null) settled.put(keyword, branch.get(keyword));
         }
         if (branch.get("mutations") instanceof List) {
-            Map<String, Object> shared = new LinkedHashMap<>(settled);
-            shared.put("required", listed(List.of(found.key), node.get("required")));
+            List<Object> shared = listed(List.of(found.key), node.get("required"));
             List<Object> mutations = new ArrayList<>();
             for (Object each : (List<?>) branch.get("mutations")) {
                 Map<String, Object> mutation = new LinkedHashMap<>(Json.map(each));
@@ -221,7 +224,7 @@ final class Variants {
      * of the branch's, such as its {@code required}, leaves what the node shares in place, and says
      * which keys are its own.
      */
-    private static Object beside(Object each, Map<String, Object> node, Map<String, Object> shared) {
+    private static Object beside(Object each, Map<String, Object> node, List<Object> required) {
         Map<String, Object> operation = Json.map(each);
         if (operation == null) return each;
         Object op = operation.get("op");
@@ -234,7 +237,7 @@ final class Variants {
         written.put("path", path);
         if ("required".equals(keyword)) {
             List<Object> own = value instanceof List ? new ArrayList<>((List<?>) value) : new ArrayList<>();
-            written.put("value", listed(shared.get("required"), own));
+            written.put("value", listed(required, own));
             written.put("own", own);
             return written;
         }
@@ -257,13 +260,12 @@ final class Variants {
         return settledAt(node, known, chosen(known.found, value), resolve);
     }
 
-    /** The first variant that has a field, for a path in a schema that no value has chosen a variant of. */
+    /** The first variant that has a field the variants do not share, for a path no value has chosen one for. */
     static Map<String, Object> variantWith(Map<String, Object> node, String key, Resolver resolve) {
         Known known = knownOf(node, resolve);
         if (known == null || known.found == null) return null;
-        boolean shared = key.equals(known.found.key) || fieldsOf(node).containsKey(key);
         int index = -1;
-        for (int each = 0; !shared && each < known.found.branches.size(); each++) {
+        for (int each = 0; each < known.found.branches.size(); each++) {
             if (fieldsOf(known.found.branches.get(each).node).containsKey(key)) { index = each; break; }
         }
         return settledAt(node, known, index, resolve);

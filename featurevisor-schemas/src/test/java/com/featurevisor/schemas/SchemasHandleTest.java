@@ -165,4 +165,133 @@ class SchemasHandleTest {
         assertEquals(1, issues.size());
         assertEquals(map("colour", "red"), issues.get(0).getParams().get("box"));
     }
+
+    @Test
+    void aKeyOfAnOpenObjectHasThatKeysDependentsAndAListedKeyItsOwn() {
+        SchemaHandle handle = Schemas.create(instance("{\"page\":{\"hash\":\"p1\",\"type\":\"object\",\"properties\":{\"titles\":{\"type\":\"object\",\"properties\":{\"en\":{\"type\":\"string\"}},\"additionalProperties\":{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"},\"note\":{\"type\":\"string\"}},\"required\":[],\"mutations\":[{\"key\":\"noted\",\"conditions\":[{\"input\":\"text\",\"operator\":\"exists\"}],\"operations\":[{\"op\":\"set\",\"path\":[\"properties\",\"note\",\"minLength\"],\"value\":2}]}]}},\"rows\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"},\"note\":{\"type\":\"string\"}},\"required\":[],\"mutations\":[{\"key\":\"noted\",\"conditions\":[{\"input\":\"text\",\"operator\":\"exists\"}],\"operations\":[{\"op\":\"set\",\"path\":[\"properties\",\"note\",\"minLength\"],\"value\":3}]}]}}}},\"required\":[\"titles\"]}}", Map.of())).get("page");
+        assertEquals(List.of("titles.*.note"), handle.getDependents("titles.*.text"));
+        assertEquals(List.of("titles.nl.note"), handle.getDependents("titles.nl.text"));
+        assertEquals(List.of("titles[\"nl.be\"].note"), handle.getDependents("titles[\"nl.be\"].text"));
+        assertEquals(List.of("rows.1.nl.note"), handle.getDependents("rows.1.nl.text"));
+        assertEquals(List.of("nl.note"), handle.field("titles").getDependents("nl.text"));
+        // `en` is a field of its own, which none of the others' rules are about.
+        assertEquals(List.of(), handle.getDependents("titles.en.text"));
+    }
+
+    @Test
+    void aFieldOfAnOptionalOpenObjectDecidesWhetherAKeyItRequiresIsAskedFor() {
+        SchemaHandle handle = Schemas.create(instance("{\"page\":{\"hash\":\"p2\",\"type\":\"object\",\"properties\":{\"titles\":{\"type\":\"object\",\"properties\":{\"en\":{\"type\":\"string\"}},\"additionalProperties\":{\"type\":\"string\"},\"required\":[\"nl\"]}}}}", Map.of())).get("page");
+        assertTrue(handle.validate(map()).isValid());
+        assertEquals(1, handle.validate(map("titles", map("en", "Home"))).getIssues().size());
+        assertEquals(List.of("titles.nl"), handle.getDependents("titles.en"));
+        assertEquals(List.of("titles.en", "titles.nl"), handle.getDependents("titles.de"));
+    }
+
+    @Test
+    void progressCountsInsideTheValuesOfAnOpenObjectInNameOrderAfterTheFieldsItLists() {
+        Map<String, Object> value = map("nl", map("text", "Thuis"), "de", map(), "en", map(), "nl.be", map());
+        SchemaProgress progress = Schemas.create(instance("{\"page\":{\"hash\":\"p1\",\"type\":\"object\",\"properties\":{\"labels\":{\"type\":\"object\",\"properties\":{\"nl\":{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}}}}},\"titles\":{\"hash\":\"t1\",\"type\":\"object\",\"properties\":{\"en\":{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}},\"additionalProperties\":{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]},\"required\":[\"en\",\"fr\"]}}", Map.of())).get("titles").withInput(value).getProgress();
+        assertEquals(List.of("fr", "en.text", "de.text", "nl.text", "[\"nl.be\"].text"), progress.getRequired());
+        assertEquals(List.of("fr", "en.text", "de.text", "[\"nl.be\"].text"), progress.getMissing());
+    }
+
+    @Test
+    void progressCountsInsideASchemaThatHoldsItselfAtEveryDepthTheValueReaches() {
+        Schemas s = Schemas.create(instance("{\"comment\":{\"hash\":\"c1\",\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"},\"replies\":{\"type\":\"array\",\"items\":{\"schema\":\"comment\"}}},\"required\":[\"text\"]},\"chain\":{\"hash\":\"c2\",\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"next\":{\"schema\":\"chain\"}},\"required\":[\"name\",\"next\"]}}", Map.of()));
+        Map<String, Object> value = map("text", "Hello",
+            "replies", List.of(map("replies", List.of(map("text", "Hi", "replies", List.of(map()))))));
+        assertEquals(List.of("replies.0.text", "replies.0.replies.0.replies.0.text"),
+            s.get("comment").withInput(value).getProgress().getMissing());
+        // One that always requires itself has no end, so what nothing was entered for is not followed.
+        assertEquals(List.of("name"), s.get("chain").withInput(map("next", map("name", "b"))).getProgress().getMissing());
+    }
+
+    @Test
+    void aCheckWordsAnItemByItsListsTitleHoweverDeepListsNestAndWhateverSetIt() {
+        SchemaHandle handle = Schemas.create(instance("{\"form\":{\"hash\":\"f1\",\"type\":\"object\",\"properties\":{\"grid\":{\"type\":\"array\",\"annotations\":{\"title\":\"Grid\"},\"items\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"tags\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"mutations\":[{\"key\":\"titled\",\"conditions\":\"*\",\"operations\":[{\"op\":\"set\",\"path\":[\"properties\",\"tags\",\"annotations\"],\"value\":{\"title\":\"Tags\"}}]}]}}", Map.of()))
+            .get("form", new HandleOptions().refine(refused("grid[][]"), refused("tags[]")));
+        Map<String, Object> value = map("grid", List.of(List.of("a")), "tags", List.of("a"));
+        assertEquals(List.of("Grid is refused", "Tags is refused"), messages(handle.validate(value)));
+        SchemaHandle view = handle.withInput(value);
+        assertEquals(List.of("Grid is refused"), messages(view.field("grid.0.0").validate("a")));
+        assertEquals(List.of("Tags is refused"), messages(view.field("tags.0").validate("a")));
+    }
+
+    @Test
+    void rulesEntriesAndChecksNameAListsItemAndAnOpenObjectsValueAlike() {
+        SchemaHandle handle = Schemas.create(instance("{\"form\":{\"hash\":\"f2\",\"type\":\"object\",\"properties\":{\"rows\":{\"type\":\"array\",\"annotations\":{\"title\":\"Rows\"},\"items\":{\"type\":\"object\",\"properties\":{\"by\":{\"type\":\"string\"}},\"issues\":[{\"key\":\"entry\",\"conditions\":[{\"input\":\"by\",\"operator\":\"equals\",\"value\":\"entry\"}],\"message\":\"{title}, entry\"}]}},\"labels\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"object\",\"properties\":{\"by\":{\"type\":\"string\"}},\"issues\":[{\"key\":\"entry\",\"conditions\":[{\"input\":\"by\",\"operator\":\"equals\",\"value\":\"entry\"}],\"message\":\"{key}, entry\"}]}}}}}", Map.of())).get("form", new HandleOptions()
+            .refine(Refinement.of("row", "rows[]", (value, info) -> false).message("{title}, check"),
+                Refinement.of("label", "labels.*", (value, info) -> false).message("{key}, check"))
+            .messages(Map.of("rows[]", Map.of("type", "{title}, rule"), "labels.*", Map.of("type", "{key}, rule"))));
+        // An issue at a place holds back the checks of it, so each place has one.
+        Map<String, Object> value = map("rows", List.of(1, map("by", "entry"), map()),
+            "labels", map("nl", 1, "a.b", map("by", "entry"), "de", map()));
+        assertEquals(List.of("Rows, rule", "Rows, entry", "nl, rule", "a.b, entry", "Rows, check", "de, check"),
+            messages(handle.validate(value)));
+    }
+
+    @Test
+    void aFieldValidatedAloneInsideAnOptionalObjectThatIsEmptyOrAbsentIsNotRequired() {
+        SchemaHandle handle = Schemas.create(instance("{\"a\":{\"hash\":\"a1\",\"type\":\"object\",\"properties\":{\"address\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]}}}}", Map.of())).get("a");
+        for (Map<String, Object> input : List.of(map(), map("address", map()))) {
+            SchemaHandle field = handle.withInput(input).field("address.city");
+            assertEquals(List.of(), field.validate(SchemaHandle.ABSENT).getIssues(), input.toString());
+        }
+    }
+
+    @Test
+    void progressDoesNotCallARequiredKeyOfAnOpenObjectMissingWhenItHoldsAnEmptyObject() {
+        Schemas s = Schemas.create(instance("{\"any\":{\"hash\":\"o1\",\"type\":\"object\",\"additionalProperties\":true,\"required\":[\"fr\"]},\"objects\":{\"hash\":\"o2\",\"type\":\"object\",\"additionalProperties\":{\"type\":\"object\",\"properties\":{\"t\":{\"type\":\"string\"}}},\"required\":[\"fr\"]},\"nested\":{\"hash\":\"o3\",\"type\":\"object\",\"properties\":{\"l\":{\"type\":\"object\",\"required\":[\"fr\"]}},\"required\":[\"l\"]}}", Map.of()));
+        for (String key : List.of("any", "objects")) {
+            SchemaProgress progress = s.get(key).withInput(map("fr", map())).getProgress();
+            assertEquals(List.of("fr"), progress.getRequired(), key);
+            assertEquals(List.of(), progress.getMissing(), key);
+        }
+        assertEquals(List.of(), s.get("nested").withInput(map("l", map("fr", map()))).getProgress().getMissing());
+    }
+
+    @Test
+    void variantsCanBeToldApartBySchemasThatHoldTheirConstants() {
+        SchemaHandle handle = Schemas.create(instance("{\"order\":{\"type\":\"object\",\"properties\":{\"pay\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"method\":{\"schema\":\"card\",\"messages\":{\"enum\":\"Pay by card or bank.\"}},\"token\":{\"type\":\"string\"}},\"required\":[\"method\",\"token\"]},{\"type\":\"object\",\"properties\":{\"method\":{\"schema\":\"bank\"},\"iban\":{\"type\":\"string\"}},\"required\":[\"method\",\"iban\"]}]}},\"hash\":\"o1\"},\"card\":{\"hash\":\"k1\",\"type\":\"string\",\"const\":\"card\"},\"bank\":{\"hash\":\"k2\",\"type\":\"string\",\"const\":\"bank\",\"messages\":{\"required\":\"Choose.\"}}}", Map.of())).get("order");
+        assertEquals(List.of(), messages(handle.validate(map("pay", map("method", "card", "token", "t")))));
+        assertEquals(List.of(), messages(handle.validate(map("pay", map("method", "bank", "iban", "i")))));
+        assertEquals(List.of("Value at \"pay.iban\" is required."), messages(handle.validate(map("pay", map("method", "bank")))));
+        assertEquals(List.of("Pay by card or bank."), messages(handle.validate(map("pay", map("method", "cash")))));
+        List<Object> offered = new ArrayList<>();
+        for (SchemaOption option : handle.field("pay.method").getOptions()) offered.add(option.getValue());
+        assertEquals(List.of("card", "bank"), offered);
+    }
+
+    @Test
+    void aGroupNobodyFilledInAsksForNoOtherAndOneThatIsAskedForDoes() {
+        SchemaHandle handle = Schemas.create(instance("{\"form\":{\"hash\":\"g1\",\"type\":\"object\",\"properties\":{\"code\":{\"type\":\"string\",\"blank\":\"absent\"},\"billing\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}},\"required\":[\"name\"]},\"shipping\":{\"type\":\"object\",\"properties\":{\"street\":{\"type\":\"string\"}},\"required\":[\"street\"]},\"contact\":{\"type\":\"object\",\"properties\":{\"phone\":{\"type\":\"string\"}},\"required\":[\"phone\"]}},\"dependentRequired\":{\"code\":[\"shipping\"],\"billing\":[\"shipping\"],\"shipping\":[\"contact\"]}}}", Map.of())).get("form");
+        Map<String, Object> untouched = map("billing", map(), "shipping", map(), "contact", map());
+        for (Map<String, Object> value : List.of(untouched, map("billing", map(), "shipping", map(), "contact", map(), "code", " "))) {
+            SchemaResult result = handle.validate(value);
+            assertEquals(List.of(), result.getIssues());
+            assertEquals(map(), result.getValue());
+        }
+        Map<String, Object> asked = map("billing", map("name", "Ada"), "shipping", map(), "contact", map());
+        List<String> found = new ArrayList<>();
+        for (SchemaIssue issue : handle.validate(asked).getIssues()) found.add(issue.getCode() + " " + issue.getField());
+        assertEquals(List.of("required shipping.street", "required contact.phone"), found);
+    }
+
+    @Test
+    void aKeyAddedToAnOpenObjectIsStillThereWhenTheFormOpensAgain() {
+        SchemaHandle handle = Schemas.create(instance("{\"form\":{\"hash\":\"g2\",\"type\":\"object\",\"properties\":{\"cover\":{\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\",\"blank\":\"absent\"}}},\"pages\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\",\"blank\":\"absent\"}}}}}}}", Map.of())).get("form");
+        Map<String, Object> pages = map("en", map("title", "Hello"), "nl", map("title", ""));
+        assertEquals(map("pages", pages), handle.startingValues(map("cover", map("title", ""), "pages", pages)));
+        assertEquals(map("pages", map("nl", map())), handle.startingValues(map("pages", map("nl", map()))));
+    }
+
+    private static Refinement refused(String path) {
+        return Refinement.of(path, path, (value, info) -> false).message("{title} is refused");
+    }
+
+    private static List<String> messages(SchemaResult result) {
+        List<String> messages = new ArrayList<>();
+        for (SchemaIssue issue : result.getIssues()) messages.add(issue.getMessage());
+        return messages;
+    }
 }

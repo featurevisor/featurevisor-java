@@ -19,6 +19,7 @@ public final class SchemaResult {
         this.issues = issues.isEmpty() ? Collections.<SchemaIssue>emptyList() : Collections.unmodifiableList(issues);
     }
 
+    /** Whether there are no issues. */
     @JsonIgnore
     public boolean isValid() { return issues.isEmpty(); }
 

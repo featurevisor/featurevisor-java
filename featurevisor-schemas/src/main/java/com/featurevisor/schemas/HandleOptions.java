@@ -27,6 +27,7 @@ public final class HandleOptions {
         return put(field, code, template);
     }
 
+    /** Words one code at one field with a function. */
     public HandleOptions message(String field, String code, Message message) {
         return put(field, code, message);
     }
@@ -77,11 +78,13 @@ public final class HandleOptions {
         return this;
     }
 
+    /** Adds checks in code. */
     public HandleOptions refine(Refinement... refinements) {
         Collections.addAll(this.refinements, refinements);
         return this;
     }
 
+    /** Adds sources of choices. */
     public HandleOptions optionSource(OptionSource... sources) {
         Collections.addAll(this.optionSources, sources);
         return this;

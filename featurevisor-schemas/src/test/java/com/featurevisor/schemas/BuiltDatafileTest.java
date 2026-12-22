@@ -2,6 +2,7 @@ package com.featurevisor.schemas;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.featurevisor.sdk.Featurevisor;
@@ -9,6 +10,7 @@ import com.featurevisor.sdk.FeaturevisorLogLevel;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -433,6 +435,53 @@ class BuiltDatafileTest {
             assertEquals(Members.canonical(step.get("constraints")), Members.canonical(Members.constraintsOf(handle)), step.toString());
             SchemaResult result = handle.validate(JSON.convertValue(section.get("value"), Object.class));
             assertEquals(Members.canonical(step.get("issues")), Members.canonical(JSON.convertValue(result.getIssues(), Object.class)), step.toString());
+        }
+    }
+
+    @Test
+    void runsChecksInCodeAsJavaScriptDoes() throws Exception {
+        JsonNode section = fixture().get("checks");
+        for (JsonNode each : section.get("cases")) {
+            List<Object> asked = new ArrayList<>();
+            HandleOptions options = new HandleOptions();
+            for (JsonNode check : each.get("refine")) {
+                String key = check.get("key").asText();
+                String path = check.get("path").asText();
+                JsonNode answer = check.get("answer");
+                Refinement refinement = answer.isBoolean()
+                    ? Refinement.of(key, path, (value, info) -> {
+                        asked.add(Arrays.asList(key, value));
+                        return answer.asBoolean();
+                    })
+                    : Refinement.withParams(key, path, (value, info) -> {
+                        asked.add(Arrays.asList(key, value));
+                        return CheckResult.fail(JSON.convertValue(answer.get("params"), new TypeReference<Map<String, Object>>() {}));
+                    });
+                if (check.has("reads")) refinement = refinement.reads(JSON.convertValue(check.get("reads"), String[].class));
+                if (check.has("message")) refinement = refinement.message(check.get("message").asText());
+                options.refine(refinement);
+            }
+            for (JsonNode source : each.get("optionSources")) {
+                String key = source.get("key").asText();
+                boolean finds = source.get("finds").asBoolean();
+                OptionSource option = OptionSource.of(key, source.get("path").asText()).lookup((value, info) -> {
+                    asked.add(Arrays.asList(key, value));
+                    return finds ? "found" : null;
+                });
+                if (source.has("reads")) option = option.reads(JSON.convertValue(source.get("reads"), String[].class));
+                if (source.has("message")) option = option.message(source.get("message").asText());
+                options.optionSource(option);
+            }
+            SchemaHandle handle = schemasOf(section.get("datafile"), Map.of()).get(each.get("schema").asText(), options);
+            SchemaHandle view = each.has("input") ? handle.withInput(JSON.convertValue(each.get("input"), Object.class)) : handle;
+            SchemaHandle one = each.has("field") ? view.field(each.get("field").asText()) : view;
+            SchemaResult result = one.validate(JSON.convertValue(each.get("value"), Object.class));
+            String at = each.toString();
+            assertEquals(Members.canonical(each.get("issues")), Members.canonical(JSON.convertValue(result.getIssues(), Object.class)), at + " issues");
+            assertEquals(Members.unordered(JSON.convertValue(each.get("asked"), List.class)), Members.unordered(asked), at + " asked");
+            Map<String, Object> dependents = new LinkedHashMap<>();
+            each.get("dependents").fieldNames().forEachRemaining(path -> dependents.put(path, handle.getDependents(path)));
+            assertEquals(Members.canonical(each.get("dependents")), Members.canonical(dependents), at + " dependents");
         }
     }
 }
