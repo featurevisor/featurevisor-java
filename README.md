@@ -931,7 +931,7 @@ A handle is stable and reads the current datafile whenever it is used, so keep o
 
 `field` takes a field name as form libraries write it: `address.city`, `items.0.name` or `items[0].name`, and `items[].name` for every item alike. It follows references, and goes into a nullable object and the [branches one field tells apart](https://featurevisor.com/docs/schemas/#tell-objects-apart). It stops at any other `oneOf`. A field's handle reports issues with paths relative to the field, and a path the schema lacks fails closed with `schemaNotFound`.
 
-Java has no "no value" for a field handle to validate, since `null` is a value, so a field validated alone is never read as absent. `signUp.field("displayName").validate(null)` reports `required`, and so does `signUp.field("taxId").validate(null)` when the field is required. Validate the whole value to have a missing key reported.
+Form libraries validate an empty field by passing no value, and Java has none apart from `null`. So a field's handle reads `null` as the rules read it, as missing, as [Count an empty input as missing](https://featurevisor.com/docs/schemas/#count-an-empty-input-as-missing) says, unless the field says `blank: value`. `signUp.field("taxId").validate(null)` passes, `signUp.field("displayName").validate(null)` reports `required`, since `signUp` requires a display name, and `signUp.field("password").validate(null)` reports `type`, since its `blank: value` keeps null as a value, which is not text.
 
 Before the datafile has arrived, or when its target does not deliver the schema, `getHash()` is `null`, so a form can wait for it.
 
