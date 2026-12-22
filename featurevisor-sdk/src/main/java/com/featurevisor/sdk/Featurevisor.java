@@ -348,6 +348,20 @@ public class Featurevisor {
             }
 
             @Override
+            public String findUnsupportedCondition(Object conditions, Map<String, ConditionReader> readers) {
+                try {
+                    Object parsed = conditions instanceof String && Normalize.stringified((String) conditions)
+                        ? Featurevisor.this.evaluationData.parseConditionsIfStringified(conditions)
+                        : conditions;
+                    return parsed instanceof Map || parsed instanceof List
+                        ? Supported.find(parsed, readers == null ? Map.of() : readers) : null;
+                } catch (RuntimeException unreadable) {
+                    // Text that is no JSON, such as a segment key, is a construct every SDK knows.
+                    return null;
+                }
+            }
+
+            @Override
             public Evaluation evaluate(PackageEvaluationRequest request,
                     java.util.function.Function<PackageEvaluationScope, PackageAnswer> callback) {
                 return (Evaluation) Featurevisor.this.evaluatePackage(request, callback, true);

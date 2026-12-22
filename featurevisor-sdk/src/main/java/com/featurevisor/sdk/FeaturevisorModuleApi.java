@@ -48,6 +48,17 @@ public interface FeaturevisorModuleApi {
     }
 
     /**
+     * The first construct in conditions this SDK does not know, such as an operator from a newer release, in
+     * words, or null when it knows them all, with the leaves the readers name known too. Conditions given as
+     * text are parsed. {@link #matchConditions} answers such conditions as not matching, so a package whose
+     * conditions tighten what it accepts asks this first, to fail closed instead. It reports nothing. A module
+     * API from before it answers null.
+     */
+    default String findUnsupportedCondition(Object conditions, Map<String, ConditionReader> readers) {
+        return null;
+    }
+
+    /**
      * Answers for a package's own entry, such as a schema validation, as a getter evaluates a
      * flag, through every phase. The request's context is merged over the instance's, and every
      * module's {@code beforeEvaluation} runs in registration order with options whose
