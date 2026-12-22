@@ -56,8 +56,10 @@ The Featurevisor Java SDK evaluates flags, variations and variables in Java and 
   - [Read form data](#read-form-data)
   - [Validate on the server](#validate-on-the-server)
   - [Listen for changes](#listen-for-changes)
+  - [Values in other shapes](#values-in-other-shapes)
   - [Patterns](#patterns)
-  - [When a schema fails values closed](#when-a-schema-fails-values-closed)
+  - [When validation fails closed](#when-validation-fails-closed)
+    - [Schema diagnostics](#schema-diagnostics)
 - [Close](#close)
 - [OpenFeature](#openfeature)
 - [CLI usage](#cli-usage)
@@ -732,15 +734,17 @@ Feature and variable leaves reach modules as dependencies, naming the package's 
 
 ## Schemas
 
-Schemas validate data against the [schemas](https://featurevisor.com/docs/schemas/#validate-application-data) your datafiles deliver, with the instance you already have, and the same rules, messages and conditions as `@featurevisor/schemas` in JavaScript.
+`featurevisor-schemas` validates data against the [schemas](https://featurevisor.com/docs/schemas/#validate-application-data) your datafiles deliver, with the instance you already have, and the same rules, messages and conditions as `@featurevisor/schemas` in JavaScript.
 
-Schemas are experimental, so their API may change in a minor release, as in JavaScript.
+The package is experimental, so a minor release can change its API. [What stays the same](https://featurevisor.com/docs/schemas/#what-stays-the-same) lists what only a major release changes.
 
-The examples validate a `signUp` schema with a `displayName` of 2 to 40 characters, an `email`, a `country` of `nl`, `de` or `be`, an `accountType` and a `taxId` that a business account requires. Its fields have titles, and its `order` annotation puts `displayName`, `email` and `country` first.
+The examples validate `signUp` as [Test the rules](https://featurevisor.com/docs/schemas/mutations/#test-the-rules) shows it whole. It words a few issues itself and gives no field a title. Where an example reads annotations or choices, it adds those of [Schema annotations](https://featurevisor.com/docs/schemas/annotations/), and says so.
+
+Where Java has a convenience JavaScript lacks, this README says so: `getField()` on an issue, `toAttributes()` on constraints, `flatten()` on a result, `getTitle()` on a choice and `info.read(path)` in a check are this SDK's own, not part of the shared API.
 
 ### Create a schemas instance
 
-They are a separate artifact, released with the same version as the SDK:
+The schemas package is a separate artifact, released with the same version as the SDK:
 
 ```xml
 <dependency>
@@ -750,7 +754,7 @@ They are a separate artifact, released with the same version as the SDK:
 </dependency>
 ```
 
-Create it from the SDK instance. Call it `s`, as the SDK instance is `f`:
+Create it from the SDK instance, not a child, since a child has a context of its own. Call it `s`, as the SDK instance is `f`:
 
 ```java
 import com.featurevisor.schemas.Schemas;
@@ -758,13 +762,14 @@ import com.featurevisor.schemas.Schemas;
 Schemas s = Schemas.create(f);
 ```
 
-It holds no copy of the schemas. Every call reads the datafile `f` has now, so a [new datafile](#update-the-datafile) applies at the next validation. Compiled schemas are kept until a datafile changes them, and handles are safe to share between threads.
+It holds no copy of the schemas. Every call reads the datafile `f` has now, so a [new datafile](#update-the-datafile) applies at the next validation. Validate once `f` has its datafile, as you would evaluate flags. Compiled schemas are kept until a datafile changes them, and handles are safe to share between threads.
 
 ### Validate a value
 
 ```java
 Map<String, Object> value = Map.of(
     "email", "user-1@example.com",
+    "confirmEmail", "user-1@example.com",
     "displayName", "A",
     "country", "nl",
     "accountType", "personal"
@@ -774,35 +779,65 @@ ValidationResult result = s.validate("signUp", value);
 
 if (!result.isValid()) {
     // show result.getIssues() beside the form's fields
+} else {
+    // send or store result.getValue()
 }
 ```
 
-- `s.validate(key, value)` returns a `ValidationResult` with its issues, and a value that was checked when it has none. It never coerces, fills defaults or strips keys the schema allows.
-- The rules [read what people enter](https://featurevisor.com/docs/schemas/#read-what-people-enter) first, so an empty field counts as missing. For a value that passes, `getValue()` is the value as they read it, without what the schema [leaves out](https://featurevisor.com/docs/schemas/#send-what-was-checked) and with text trimmed. With nothing to leave out or trim, it is the object you gave, a request class included, and what you gave never changes. Otherwise it is made of maps and lists.
+- `s.validate(key, value)` returns a `ValidationResult`: the value that was checked, or its issues. It never coerces, fills defaults or strips keys the schema allows. Jackson writes it as `{"value": ...}` when it passes and `{"issues": [...]}` when it does not, as the JavaScript package's result is.
+- `getValue()` is [what was checked](https://featurevisor.com/docs/schemas/#send-what-was-checked), the value as the rules [read it](https://featurevisor.com/docs/schemas/#read-what-people-enter): without what is empty or left out, and with text trimmed. With nothing to leave out or trim, it is the object you gave, a request class included, and what you gave never changes. Otherwise it is made of maps and lists.
 - `s.isValid(key, value)` returns a boolean, where you need no value back.
-- `s.parse(key, value)` returns that same value, or throws a `SchemaValidationException`, for a server or a script that wants a value or a stop.
-- All three take a context as a third argument, merged over the instance's, for the [conditions](https://featurevisor.com/docs/schemas/#read-the-context) a schema's rules read.
+- `s.parse(key, value)` returns that same value, or throws a `SchemaValidationException`, for a server or a script that wants a value or a stop. Give it a class or a `TypeReference` to get your own type: `s.parse("signUp", body, SignUp.class)` validates, then converts what was checked with Jackson, whether the rules changed the value or not. A value that cannot become the type throws an `IllegalArgumentException`.
+- All three take a context as a third argument, merged over the instance's, for the [conditions](https://featurevisor.com/docs/schemas/mutations/#read-the-context) a schema's rules read.
+- `validateAsync`, `isValidAsync` and `parseAsync` answer with a `CompletableFuture`, for [checks in code](#check-in-code) that wait. `parseAsync` fails the future with the `SchemaValidationException`. The synchronous calls wait for those checks.
 - A validation runs as the schema's own evaluation, so a [module](#modules)'s `beforeEvaluation` sees it, with type `schema` and the schema's key, and context the module adds reaches every condition, as it does for flags. `afterEvaluation` and `observeEvaluation` see it too, with reason `valid`, `invalid` or `schema_not_found`, and `getDetails()` a map with `valid`, the schema's `hash` and each issue's `path`, `code` and `mutation`, never a value or a message. The result follows what comes back: `valid` passes the value, and `error`, or `invalid` with no issues, fails it closed with one `refineError`. A mutation whose condition cannot be answered, such as one reading a dependency cycle, fails the value closed too. Checks in code run after the evaluation.
-- `s.getKeys()` lists the schemas the datafile has, and `s.has(key)` says whether it has one.
+- `s.getKeys()` lists the schemas the datafile has, in name order by code point, and `s.has(key)` says whether it has one.
+
+A key the datafile does not have [fails closed](#when-validation-fails-closed): every value fails, with one `schemaNotFound` issue, and a `schema_not_found` [diagnostic](#diagnostics) at `WARN`, once per key. A target that forgot to deliver a schema is noticed rather than letting everything through.
 
 A value can be maps, lists, strings, numbers, booleans and `null`, a Jackson `JsonNode`, or any object Jackson can convert, such as a request class with getters. A key with a `null` value is there, and a key that is missing is not.
 
-A key the datafile does not have fails closed, with one `schemaNotFound` issue, and a `schema_not_found` [diagnostic](#diagnostics) at `WARN`, once per key.
+A `SchemaValidationException` has the schema's key, its issues and `flatten()`, the issues by field, so one handler answers every bad request:
+
+```java
+@PostMapping("/sign-up")
+public ResponseEntity<?> signUp(@RequestBody Map<String, Object> body) {
+    try {
+        Object value = s.parse("signUp", body);
+        return ResponseEntity.ok(accounts.create(value));
+    } catch (SchemaValidationException error) {
+        return ResponseEntity.badRequest().body(error.flatten());
+    }
+}
+```
 
 ### Read the issues
 
-Every issue has a message, a path of object keys and list indices, the code of the rule that failed, its params, and the schema validated. `issue.getField()` gives its path as a form names a field, such as `items.0.name`:
+Every issue has a message, a path of object keys and list indices, the code of the rule that failed, its params and the schema validated. `issue.getField()` gives its path as a form names a field, such as `items.0.name`:
 
 ```java
 SchemaIssue issue = result.getIssues().get(0);
 
-issue.getMessage(); // Display name must be at least 2 characters long.
+issue.getMessage(); // Use at least 2 characters
 issue.getField();   // displayName
 issue.getCode();    // minLength
-issue.getParams();  // {minLength=2, length=1, title=Display name}
+issue.getParams();  // {minLength=2, length=1}
+issue.getSchema();  // signUp
 ```
 
-Validation reports every issue it finds, so a form can mark every field at once. The message names the field by its [title](https://featurevisor.com/docs/schemas/#title-the-fields), which `title` in the params carries too. Without one it names the path and what it found, such as `Value at "displayName" must be at least 2 characters long (got 1).` An issue whose rule a [mutation](https://featurevisor.com/docs/schemas/#mutations) set names it in `getMutation()`.
+Jackson writes it as JavaScript's issue is:
+
+```json
+{
+  "message": "Use at least 2 characters",
+  "path": ["displayName"],
+  "code": "minLength",
+  "params": { "minLength": 2, "length": 1 },
+  "schema": "signUp"
+}
+```
+
+Validation reports every issue it finds, so a form can mark every field at once. This message is the schema's own, from its [messages](https://featurevisor.com/docs/schemas/#word-the-issues). An issue the schema does not word has a default message in English. It names the path and what it found, such as `Value at "displayName" must be at most 40 characters long (got 41).`, or the field's [title](https://featurevisor.com/docs/schemas/annotations/#title-the-fields) where it has one, `Display name must be at most 40 characters long.`, with the title in `title` in the params too. An issue whose rule a [mutation](https://featurevisor.com/docs/schemas/mutations/) set names it in `getMutation()`, which Jackson leaves out when no mutation did.
 
 | Code                                   | Raised when                                                                          | Params                                                                                                           |
 | -------------------------------------- | ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
@@ -810,7 +845,7 @@ Validation reports every issue it finds, so a form can mark every field at once.
 | `const`, `enum`                        | The value is not one allowed                                                         | `const`, or `options` and `titles`, or `optionSource`                                                            |
 | `minimum`, `maximum`                   | A number is out of range                                                             | The limit and `value`                                                                                            |
 | `exclusiveMinimum`, `exclusiveMaximum` | A number is at or past a limit it must stay within                                   | The limit and `value`                                                                                            |
-| `multipleOf`                           | A number is not a whole multiple                                                     | `multipleOf` and `value`                                                                                         |
+| `multipleOf`                           | An integer is not a whole multiple                                                   | `multipleOf` and `value`                                                                                         |
 | `minLength`, `maxLength`               | A string is too short or too long                                                    | The limit and `length`                                                                                           |
 | `pattern`, `format`                    | A string has the wrong shape                                                         | `pattern` or `format`                                                                                            |
 | `minItems`, `maxItems`                 | A list has too few or too many items                                                 | The limit and `count`                                                                                            |
@@ -827,17 +862,24 @@ A `required` issue's path is the missing key's, and an `additionalProperties` is
 
 A `format` is one of three: `date`, such as `2026-01-31`, `date-time` and `semver`. Any other shape of text, such as an email address, is a `pattern` your project writes.
 
-`result.flatten()` groups the messages by field, in the shape of Zod's `flattenError`, and so does `flatten()` on a `SchemaValidationException`, for an error response.
+`result.flatten()` groups the messages by field, in the shape of Zod's `flattenError`, for showing them without a form library, and so does `flatten()` on a `SchemaValidationException`:
+
+```java
+result.flatten();
+// {"formErrors":[],"fieldErrors":{"displayName":["Use at least 2 characters"]}}
+```
 
 Validation promises no order. `Schemas.orderIssues` sorts issues as people read the form, by a handle's fields in their [order](#read-annotations), for a summary at the top or for focusing the first field with one:
 
 ```java
+SchemaHandle signUp = s.get("signUp");
+
 List<SchemaIssue> ordered = Schemas.orderIssues(result.getIssues(), signUp);
 
 String first = ordered.get(0).getField(); // displayName
 ```
 
-A server merges the issues of a schema with its own, such as an email a unique index refuses. `SchemaIssue.of(path, code, message)` builds one, and `Schemas.flatten` groups any list of issues by field, in the shape the browser reads:
+Both take any issue with a path, so one your server answers with, under a code of its own, goes beside its field like the rest. `SchemaIssue.of(path, code, message)` builds one, and `Schemas.flatten` groups any list of issues by field:
 
 ```java
 SchemaIssue taken = SchemaIssue.of(List.of("email"), "taken", "That email is registered");
@@ -846,9 +888,10 @@ List<SchemaIssue> all = new ArrayList<>(result.getIssues());
 all.add(taken);
 
 FlattenedIssues body = Schemas.flatten(Schemas.orderIssues(all, signUp));
+// {"formErrors":[],"fieldErrors":{"displayName":["Use at least 2 characters"],"email":["That email is registered"]}}
 ```
 
-Jackson writes the issues, `FlattenedIssues`, `FieldConstraints`, `SchemaOption` and `Progress` as JavaScript's types are, so a front end reads `{"formErrors": [...], "fieldErrors": {...}}`, and an issue as `{"message", "path", "code", "params", "schema", "mutation"?}` with `mutation` left out when no mutation set the rule.
+`FlattenedIssues`, `FieldConstraints`, `SchemaOption` and `Progress` serialize to JSON as JavaScript's types are, so a front end reads `formErrors` and `fieldErrors`, and constraints with `required`, `minLength` and the rest, leaving out what is unset.
 
 ### Get a handle
 
@@ -856,14 +899,17 @@ A handle is one schema as an object your code holds: it validates, and describes
 
 ```java
 SchemaHandle signUp = s.get("signUp");
+
+signUp.validate(value);
+// the same result as s.validate("signUp", value)
 ```
 
-A handle is stable, and reads the current datafile whenever it is used, so keep one for the life of the application. `s.get(key, options)` gives the same handle for the same `HandleOptions` object, so build the options once. A key the datafile lacks keeps no handle.
+A handle is stable and reads the current datafile whenever it is used, so keep one for the life of the application. A handle made per call is correct, and costs only the field handles it would have kept. `s.get(key, options)` gives the same handle for the same `HandleOptions` object, so build the options once. A key the datafile lacks keeps no handle.
 
 | Member                                               | What it is                                                                                          |
 | ---------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | `validate`, `isValid`, `parse`                       | As on `s`, without the key                                                                          |
-| `validateAsync`                                      | Validation as a `CompletableFuture`, for [checks in code](#check-in-code)                           |
+| `validateAsync`, `isValidAsync`, `parseAsync`        | The same as a `CompletableFuture`, for [checks in code](#check-in-code)                             |
 | `field(path)`                                        | The handle of one field, such as `field("displayName")`                                             |
 | `getFields()`                                        | An object's fields' handles, in [order](#read-annotations), each with its `getName()`               |
 | `getConstraints()`, `getFieldConstraints()`          | HTML validation attributes, by field path on an object, [below](#read-constraints-and-choices)      |
@@ -879,17 +925,32 @@ A handle is stable, and reads the current datafile whenever it is used, so keep 
 | `getReads()`                                         | The fields its rules' conditions read                                                               |
 | `getDependents(path)`                                | The fields to [validate again](#validate-again-at-the-right-time) when one changes                  |
 | `getVersion()`                                       | Text that changes when the same value could [validate otherwise](#validate-again-at-the-right-time) |
-| `getHash()`                                          | The hash the build wrote for the schema                                                             |
 | `subscribe(listener)`                                | A call when a [new datafile](#listen-for-changes) changes the schema                                |
+| `getHash()`                                          | Text the build writes, which changes with the schema or what its conditions read                    |
 | `getKey()`, `getPath()`, `getName()`                 | The schema's key, and the field's path and own name                                                 |
 
-`field` takes a field name as form libraries write it: `address.city`, `items.0.name` or `items[0].name`, and `items[].name` for every item alike. It follows references, and goes into a nullable object and the [branches one field tells apart](https://featurevisor.com/docs/schemas/#tell-objects-apart). It stops at any other `oneOf`. A path the schema lacks fails closed with `schemaNotFound`.
+`field` takes a field name as form libraries write it: `address.city`, `items.0.name` or `items[0].name`, and `items[].name` for every item alike. It follows references, and goes into a nullable object and the [branches one field tells apart](https://featurevisor.com/docs/schemas/#tell-objects-apart). It stops at any other `oneOf`. A field's handle reports issues with paths relative to the field, and a path the schema lacks fails closed with `schemaNotFound`.
+
+Java has no "no value" for a field handle to validate, since `null` is a value, so a field validated alone is never read as absent. `signUp.field("displayName").validate(null)` reports `required`, and so does `signUp.field("taxId").validate(null)` when the field is required. Validate the whole value to have a missing key reported.
+
+Before the datafile has arrived, or when its target does not deliver the schema, `getHash()` is `null`, so a form can wait for it.
 
 ### Read constraints and choices
 
-`getConstraints()` are named after HTML attributes:
+`getConstraints()` are named after HTML attributes, so a template spreads them onto an input:
 
 ```java
+signUp.getFieldConstraints();
+// email: required
+// confirmEmail: required
+// displayName: required, minLength 2, maxLength 40
+// password: minLength 8
+// country: required
+// accountType: required
+// taxId: none
+// referredBy: minLength 2
+// invites: multiple
+
 FieldConstraints constraints = signUp.field("displayName").getConstraints();
 constraints.isRequired();   // true
 constraints.getMinLength(); // 2
@@ -907,34 +968,55 @@ constraints.toAttributes();
 
 An input left empty fails only some fields. A nullable field reads it as `null`, an unchecked box as `false` and a list with nothing chosen as an empty list, so those leave `required` out. `pattern` is left out too, since browsers compile patterns their own way, and validation still checks it.
 
-`getOptions()` lists a field's choices in the order of its rules, each with what its [annotations](https://featurevisor.com/docs/schemas/#label-the-choices) say, and `option(value)` finds one, for showing a value saved earlier:
+`getOptions()` lists a field's choices in the order of its rules, each with what its [annotations](https://featurevisor.com/docs/schemas/annotations/#label-the-choices) say, and `option(value)` finds one, for showing a value saved earlier. With the titles that Label the choices gives `country`:
 
 ```java
 SchemaHandle country = signUp.field("country");
 
-country.getOptions();              // nl, de and be, each a SchemaOption
-country.option("nl").getTitle();   // "Netherlands"
-country.option("fr");              // null
+country.getOptions();
+// [{value=nl, title=Netherlands}, {value=de, title=Germany}]
+
+country.option("nl").getTitle(); // Netherlands
+country.option("fr");            // null
 ```
 
-A schema the datafile lacks has no constraints and no choices, so a form renders before its datafile arrives. `getRenderAs()` answers the switch every generic form writes, from the field's rules alone: `TEXT`, `DATE`, `DATE_TIME`, `VERSION`, `NUMBER`, `BOOLEAN`, `SELECT`, `MULTISELECT`, `OBJECT` or `LIST`. A string with `format: date` is `DATE`. Your own annotation, such as `input: select`, still wins over it.
+A field without choices has none, so `getFieldOptions().get("country")` can be missing and `getOptions()` is empty. A schema the datafile lacks has no constraints and no choices, so a form renders before its datafile arrives.
+
+`getRenderAs()` answers the switch every generic form writes, from the field's rules alone:
+
+| `RenderAs`          | From                                              |
+| ------------------- | ------------------------------------------------- |
+| `TEXT`              | `type: string`, or a nullable one                 |
+| `DATE`, `DATE_TIME` | A string with that `format`                       |
+| `VERSION`           | A string with `format: semver`                    |
+| `NUMBER`            | `type: integer` or `type: number`                 |
+| `BOOLEAN`           | `type: boolean`, or `const: true`                 |
+| `SELECT`            | Any other `enum`, `const` or `oneOf` of constants |
+| `MULTISELECT`       | A list whose items are choices                    |
+| `OBJECT`, `LIST`    | An object, or any other list                      |
+
+Any other `oneOf` has no `RenderAs`, and `getRenderAs()` answers `null`. Your own annotation, such as `input: select`, still wins over it. `RenderAs.getValue()` is the name JavaScript uses, such as `date-time`.
 
 ### Read annotations
 
-A handle's `getAnnotations()` are its node's own, and `getFields()` gives an object's fields in its `order`:
+A handle's `getAnnotations()` are its node's own, and `getFields()` gives an object's fields in its `order`. With the annotations of [Schema annotations](https://featurevisor.com/docs/schemas/annotations/):
 
 ```java
-signUp.getAnnotations().get("title"); // "Create your account"
+signUp.getAnnotations().get("title");                        // Create your account
+signUp.field("email").getAnnotations().get("placeholder");   // user-1@example.com
+signUp.field("country").getAnnotations().get("default");     // nl
 
 signUp.getFields().stream().map(SchemaHandle::getPath).collect(Collectors.toList());
-// [displayName, email, country, accountType, joined, taxId]
+// [displayName, email, country, accountType, confirmEmail, ...]
 ```
 
-The fields `order` lists come first, and the rest follow in name order by Unicode code point, as in every SDK. A field or schema the datafile lacks has no annotations. [Annotations](https://featurevisor.com/docs/schemas/#annotations) on Schemas writes them.
+The fields `order` lists come first, and the rest follow in name order by Unicode code point, as in every SDK.
+
+Each field from `getFields()` is the handle `field` gives, with its own `getName()` and its `getPath()`, the name form libraries and issues all use. An object field's fields follow its own [`order`](https://featurevisor.com/docs/schemas/annotations/#order-nested-fields), a referenced schema's included, and a handle from `withInput` follows the mutations that [change it](https://featurevisor.com/docs/schemas/annotations/#change-the-order-by-condition). A field or schema the datafile lacks has no annotations. [Schema annotations](https://featurevisor.com/docs/schemas/annotations/) writes them.
 
 ### Start a form
 
-`startingValues` gives the values a form starts with, each field's [`default`](https://featurevisor.com/docs/schemas/#start-a-field-with-a-value), and `startingValues(saved)` puts a saved record's own values over them:
+`startingValues` gives the values a form starts with, each field's [`default`](https://featurevisor.com/docs/schemas/annotations/#start-a-field-with-a-value), and `startingValues(saved)` puts a saved record's own values over them:
 
 ```java
 signUp.startingValues();
@@ -950,15 +1032,15 @@ signUp.startingValues(saved);
 ```
 
 - A key the schema does not have is left out, such as the record's `id`, since it would fail the whole form.
-- A field saved as `null` starts empty, never from its default, so nobody's cleared answer comes back.
-- A default follows the [mutations](https://featurevisor.com/docs/schemas/#mutations) that match, in the context and for the values the form starts with. Pass a context second for another context.
-- `field("items[]").startingValues()` is what a new row of a list starts with.
+- A field saved as `null` starts empty, never from its default, so nobody's cleared answer comes back. A record that is `null` itself is no record, and starts from the defaults. Java cannot tell a record with no value from one saved as `null`, so `startingValues(null)` starts with no record.
+- A default follows the [mutations](https://featurevisor.com/docs/schemas/mutations/) that match, in the context and for the values the form starts with. Pass a context second for another context.
+- `signUp.field("invites[]").startingValues()` is what a new row of a list starts with.
 
-It checks nothing and changes nothing you give it. Before the datafile has arrived it gives an empty map. Java has no way to tell a record with no value from one saved as `null`, so `startingValues(null)` starts with no record.
+It checks nothing and changes nothing you give it. Before the datafile has arrived it gives an empty map.
 
 ### Follow the values typed so far
 
-A handle's constraints and choices describe the schema's own rules, with the mutations that always apply. `withInput(input)` gives the same handle with an input, such as a form's values, and the [mutations](https://featurevisor.com/docs/schemas/#mutations) that match it applied, so a tax ID shows as required once a business account is chosen:
+A handle's constraints and choices describe the schema's own rules, with the mutations that always apply. `withInput(input)` gives the same handle with an input, such as a form's values, and the [mutations](https://featurevisor.com/docs/schemas/mutations/) that match it applied. A tax ID then shows as required once a business account is chosen, before anything is sent:
 
 ```java
 Map<String, Object> values = Map.of(
@@ -970,49 +1052,34 @@ signUp.field("taxId").getConstraints().isRequired();                  // false
 signUp.withInput(values).field("taxId").getConstraints().isRequired(); // true
 ```
 
-Every member follows the input, at every depth. Make one where you render rather than keeping one, and make another when a value changes, since a view answers for the input as it was when it was made. A view follows the instance's context too, and `withInput(input, context)` takes a context of its own, under which a view made from a view keeps its own. `getReads()` lists the fields the conditions of a handle's mutations and issues read, so a form can validate again only when one of them changes.
+Every member follows the input, at every depth: `getConstraints()`, `getOptions()`, `getRenderAs()`, `getAnnotations()`, `getFields()` and `field`. Make one where you render rather than keeping one, and make another when a value changes, since a view answers for the input as it was when it was made. A view follows the instance's context too, so after `f.setContext(Map.of("plan", "paid"))` its constraints give the display name a maximum of 80, from the `longerNames` mutation, and `withInput(input, context)` takes a context of its own, under which a view made from a view keeps its own. `getReads()` lists the fields that the conditions of a handle's mutations and issues read, so a form can render again only when one of them changes. For `signUp`, that is `[accountType, country, confirmEmail, email, displayName, invites[].admin]`.
 
 ### Leave out what does not apply
 
-A field the schema [excludes](https://featurevisor.com/docs/schemas/#leave-out-what-does-not-apply) stays in `getFields()`, so your form chooses whether to hide it or keep its place. `isExcluded()` says which, and `getPayload()` is the input as the rules read it. Once `signUp` leaves the tax ID out of a personal account:
+A field the schema [excludes](https://featurevisor.com/docs/schemas/#leave-out-what-does-not-apply) stays in `getFields()`, so your form chooses whether to hide it or keep its place. `isExcluded()` says which, and `getPayload()` is the input as the rules read it. `signUp` leaves the tax ID out of a personal account:
 
 ```java
 SchemaHandle view = signUp.withInput(Map.of(
     "email", "user-1@example.com",
-    "displayName", " Ada ",
+    "displayName", "Ada",
     "accountType", "personal",
     "taxId", "NL123456789B01"
 ));
 
-view.field("taxId").isExcluded(); // true
+view.getFields().stream().filter(field -> !field.isExcluded());
+// every field but taxId
 
-Map<String, Object> payload = (Map<String, Object>) view.getPayload();
-payload.get("displayName");       // "Ada"
-payload.containsKey("taxId");     // false
+view.getPayload();
+// {email=user-1@example.com, displayName=Ada, accountType=personal}
 ```
 
-`getPayload()` also leaves out what is empty and trims what the schema trims, and the fields of a variant the input has not chosen. It validates nothing, so it suits a draft. It is `null` outside a view.
+`getPayload()` also leaves out what is empty and trims what the schema trims, and the fields of a variant the input has not chosen. It validates nothing, so it suits a draft, or a form library that submits its own copy of the values. It is `null` outside a view.
 
-To send or store a value, use `getValue()` or what `parse` returns, which leaves out the same and passed every rule. Nothing checks an excluded field, and a request can hold anything in one, so never store the body itself:
-
-```java
-Map<String, Object> request = Map.of(
-    "email", "user-1@example.com",
-    "displayName", " Ada ",
-    "country", "nl",
-    "accountType", "personal",
-    "taxId", "NL123456789B01"
-);
-
-ValidationResult checked = signUp.validate(request);
-
-((Map<?, ?>) checked.getValue()).containsKey("taxId"); // false, whatever the request sent
-((Map<?, ?>) checked.getValue()).get("displayName");   // "Ada"
-```
+To send or store a value, use what `validate` or `parse` returns, which leaves out the same and passed every rule, as [Send what was checked](https://featurevisor.com/docs/schemas/#send-what-was-checked) explains. Nothing checks an excluded field, and a request can hold anything in one, so never store the body itself.
 
 ### Show what is left
 
-`getProgress()` lists every field required now, and those of them without a value, for "2 of 5 filled" or a list of what is missing. It follows the values, inside the objects and rows they hold, and validates nothing:
+`getProgress()` lists every field required now, and those of them without a value, for "2 of 6 filled" or a list of what is missing. It follows the values, inside the objects and rows they hold, and validates nothing:
 
 ```java
 Progress progress = signUp.withInput(Map.of(
@@ -1020,8 +1087,11 @@ Progress progress = signUp.withInput(Map.of(
     "displayName", "Ada"
 )).getProgress();
 
-progress.getRequired(); // [email, displayName, country, accountType, taxId]
-progress.getMissing();  // [email, country, taxId]
+progress.getRequired();
+// [email, confirmEmail, displayName, country, accountType, taxId]
+
+progress.getMissing();
+// [email, confirmEmail, country, taxId]
 ```
 
 ### Validate again at the right time
@@ -1029,10 +1099,10 @@ progress.getMissing();  // [email, country, taxId]
 One field's change can make another wrong. `getDependents` gives the fields whose rules read a field, whether or not they match now, so a form validates those again and no others:
 
 ```java
-signUp.getDependents("accountType"); // [taxId]
+signUp.getDependents("accountType");     // [taxId]
+signUp.getDependents("email");           // [confirmEmail, displayName]
+signUp.getDependents("invites.2.admin"); // [invites.2.name]
 ```
-
-A row's path, such as `items.2.room`, gives that row's fields, such as `items.2.price`.
 
 The rules can change while a form is open too. `getVersion()` changes when the same value could validate otherwise: with a datafile that changes the schema, and with the context or the sticky values its rules read, such as a limit your application fetched late. Validate again when it does:
 
@@ -1047,69 +1117,102 @@ order.getVersion().equals(before); // false
 
 ### Choose the messages
 
-`SchemasOptions` words every schema's issues, per code, as a template or a `SchemaMessage`:
+`SchemasOptions` words every schema's issues, per code, as a template or a `SchemaMessage`, a function of the params:
 
 ```java
 Schemas s = Schemas.create(f, new SchemasOptions()
-    .message("required", "This field is required"));
+    .message("required", "This field is required")
+    .message("maxLength", (params, info) ->
+        params.get("length") + " of " + params.get("maxLength") + " characters"));
 ```
 
-`HandleOptions.message(field, code, template)` on `s.get` words one form. For each issue, the first of these that words it wins:
+A `HandleOptions` on `s.get` words one form, in the shape a schema's [messages](https://featurevisor.com/docs/schemas/#word-the-issues) take. Build it once, outside the code that handles each request, since the same options object gives the same handle:
+
+```java
+HandleOptions leaderboard = new HandleOptions().messages(Map.of(
+    "displayName", Map.of(
+        "maxLength", "Names on the leaderboard fit {maxLength} characters")));
+
+SchemaHandle leaderboardSignUp = s.get("signUp", leaderboard);
+```
+
+A key that holds a map is a field's path, as [`field`](#get-a-handle) reads one, so `Map.of("address.city", Map.of("required", "Which city?"))` words the same field as `Map.of("address", Map.of("city", Map.of("required", "Which city?")))`, and an item is `[]` at any index. A key that holds a message, text or a `SchemaMessage`, is an issue code. `message(field, code, template)` words one code at one field, as `messages` words many.
+
+For each issue, the first of these that words it wins:
 
 1. A check in code's own message, then the form's.
 2. The schema's own, and then the `message` of its [issues](https://featurevisor.com/docs/schemas/#issues) entry.
 3. The application's, from `SchemasOptions`.
 4. The default, in English.
 
-A `translator` on `SchemasOptions` gets each issue, with the message chosen, and returns what the issue says, or `null` to keep it. With translations, messages hold keys, such as `errors.required`, and the translator turns each into text. A `SchemaMessage` that returns `null` passes to the next message in the list.
+A `SchemaMessage` that returns `null` passes to the next message in the list. A `translator` on `SchemasOptions` gets each issue, with the message chosen and the context, and returns what the issue says, or `null` to keep it.
+
+With translations, a project writes every message as text or every one as a key, such as `errors.required`, and the translator turns each into text:
+
+```java
+Schemas s = Schemas.create(f, new SchemasOptions()
+    .message("required", "errors.required")
+    .message("pattern", "errors.pattern")
+    .translator((issue, info) -> translate(issue.getMessage(), issue.getParams(), info.getContext())));
+```
+
+`translate` is your translation function. A key reaches the translator as written, since the package fills a message's `{placeholders}` and changes nothing else, and the last step hands a key on unchanged. Titles and choices' titles can be keys too, which your components translate as they render them, as [Rendering forms](https://featurevisor.com/docs/use-cases/rendering-forms/#use-translation-keys) shows. An issue's `title` and `titles` params hold them as written, so translate those keys before a message names them.
 
 ### Check in code
 
 Some checks need your application, such as whether a display name is taken. Give them to a handle with `HandleOptions.refine`, each a `Refinement` with a key and a check, and the path it checks, a message and `reads` as it needs them:
 
 ```java
-SchemaHandle signUp = s.get("signUp", new HandleOptions()
+HandleOptions checks = new HandleOptions()
     .refine(Refinement.of("nameAvailable", "displayName",
             (displayName, info) -> names.isAvailable((String) displayName))
-        .message("That display name is taken")));
+        .message("That display name is taken"));
+
+SchemaHandle signUp = s.get("signUp", checks);
 
 ValidationResult result = signUp.validate(value);
 ```
 
-- A check gets the value at its path, and a `CheckInfo` with the context and the input, where `info.read("country")` reads another field. Both are as the rules [read them](https://featurevisor.com/docs/schemas/#read-what-people-enter), so a check never sees an empty or excluded field. The input is the whole value, except in a field's handle outside a [view](#follow-the-values-typed-so-far) taken at the schema's root, where it is the field's value. It returns `true` when the value passes.
+- A check gets the value at its path, and a `CheckInfo` with the context and the input, where `info.read("country")` reads another field, a convenience of this SDK. Both are as the rules [read them](https://featurevisor.com/docs/schemas/#read-what-people-enter), so a check never sees an empty or excluded field. The input is the whole value, except in a field's handle outside a [view](#follow-the-values-typed-so-far) taken at the schema's root, where it is the field's value. It returns `true` when the value passes.
 - It runs after the schema's rules, and only when nothing at or inside its path has an issue already, so a name that is too short never reaches your database.
 - Without a path, the check gets the whole value, and runs only when the value has no issue at all. `reads` names other fields whose issues hold it back too, such as `items` for a check of an order's total.
-- Its issue has code `refine` and the `refine` param `"nameAvailable"`, with the field's title. A check that throws gives `refineError`, and validation fails closed.
-- `Refinement.async` takes a check returning a `CompletionStage`. `validate` waits for it, and `validateAsync` returns a `CompletableFuture` instead. Cancelling that future stops waiting for the checks. It does not reach the work your application started.
-- A check that throws, or completes exceptionally, also reports one `schema_check_error` [diagnostic](#when-a-schema-fails-values-closed).
+- Its issue has code `refine` and the `refine` param `"nameAvailable"`, with the field's title. A check that throws gives `refineError`, and validation fails closed, with a [`schema_check_error`](#schema-diagnostics) diagnostic that carries the error.
+- `Refinement.async` takes a check returning a `CompletionStage`. `validate` waits for it, and `validateAsync` returns a `CompletableFuture` instead. Cancelling that future stops waiting for the checks. It does not reach the work your application started. An error before a check runs, such as one your translator throws, fails the future, as a check's own failure does.
 
-A check runs once for every row or value its path reaches, so a list of 1,000 rows calls it 1,000 times, and an asynchronous validation makes those calls at the same time. A check that calls a service can keep its answers by value, or limit how many calls it makes at once.
+A check runs once for every row or value its path reaches, and an asynchronous validation makes those calls at the same time, so a list of 1,000 rows makes 1,000 calls at once. A check that calls your API can keep its answers by value, or limit how many calls it makes at a time.
 
 ### Options from your application
 
-Some lists only your application can answer for, such as cities for a `city` field. Give a handle an `OptionSource` with `HandleOptions.optionSource`, with a key, a path, and a `search`, a `lookup` or both:
+Some lists only your application can answer for, such as cities for a `city` field, as [Rendering forms](https://featurevisor.com/docs/use-cases/rendering-forms/#suggest-choices-from-your-api) adds. Give a handle an `OptionSource` with `HandleOptions.optionSource`, with a key, a path, and a `search`, a `lookup` or both:
 
 ```java
-SchemaHandle signUp = s.get("signUp", new HandleOptions()
+HandleOptions sources = new HandleOptions()
     .optionSource(OptionSource.of("cities", "city")
         .reads("country")
         .search((query, info) -> cities.search((String) info.read("country"), query))
         .lookup((city, info) -> cities.find((String) info.read("country"), (String) city))
-        .message("Choose a city from the list")));
+        .message("Choose a city from the list"));
 
+SchemaHandle signUp = s.get("signUp", sources);
 SchemaHandle city = signUp.withInput(Map.of("country", "nl")).field("city");
 
 List<SchemaOption> suggestions = city.search("am").join();
-// Amsterdam and Amersfoort
+// [{value=Amsterdam}, {value=Amersfoort}]
+
+city.lookup("Utrecht").join();
+// {value=Utrecht, title=Utrecht}
 ```
 
-- `search` returns choices shaped like `getOptions()`, or values alone. A handle's `search` passes it the values given to `withInput`, as the rules read them, so the cities follow the country. `canSearch()` says whether a field has one.
-- `lookup` returns the choice for a value, `true` when it carries nothing more, or `null` when there is none. A handle's `lookup(value)` returns the schema's own choice first, then the source's.
-- Validation runs `lookup` as a [check in code](#check-in-code), after the schema's rules, only for a value that is there, and not while a field `reads` names has an issue. A value it cannot find has code `enum`, worded by its message. `searchAsync` and `lookupAsync` take sources that answer later.
+- `search(query, info)` returns choices shaped like `getOptions()`, or values alone. A handle's `search` passes it the values given to `withInput`, as the rules read them, so the cities follow the country. `canSearch()` says whether a field has a source that searches.
+- `lookup(value, info)` returns the choice for a value, `true` when it carries nothing more, or `null` when there is none. A handle's `lookup(value)` returns the schema's own choice first, then the source's, for showing a value saved earlier.
+- Validation runs `lookup` as a [check in code](#check-in-code), after the schema's rules, only for a value that is there, and not while a field `reads` names has an issue. A field's handle from `withInput` runs it with the whole input, so a field checked as the user types is looked up too. A value it cannot find has code `enum` and the `optionSource` param, worded by its message, and otherwise `Value at "city" is not one of its choices.` A lookup that throws gives `refineError` and `schema_check_error`, as a check does.
+- `searchAsync` and `lookupAsync` take sources that answer later. Sources that only search change nothing for validation, and suit a field that takes any text but suggests some.
+
+A field whose schema lists its own choices validates against them first, so a lookup only sees a value they allow. On a server, give the same key a `lookup` against your database, so its issue matches the browser's.
 
 ### Read form data
 
-A form posted to a server arrives as names and texts, such as a servlet's `getParameterMap()`. Validation never coerces, so read them by the schema's types first. Java has no form data class, so `fromFormData` takes a map of each name to the texts posted under it:
+A form posted to a server arrives as names and texts, such as a servlet's `getParameterMap()`. Validation never coerces, so read them by the schema's types first. `fromFormData` takes any of three shapes: a map of each name to its texts, a raw `application/x-www-form-urlencoded` body as a string, or an ordered list of name and text pairs. Any other input is an `IllegalArgumentException` that says what it expected.
 
 ```java
 Map<String, List<String>> data = Map.of(
@@ -1123,6 +1226,10 @@ Map<String, List<String>> data = Map.of(
 Object read = signUp.fromFormData(data);
 ValidationResult result = signUp.validate(read);
 ```
+
+- A map's values can be lists or arrays, so a servlet's `getParameterMap()`, a `Map<String, String[]>`, goes in as it is. A `Map` groups the texts of one name together, so a name posted twice keeps its texts in the order they came, whatever came between.
+- `signUp.fromFormData(body)` reads a raw body in the order it was posted, decoded as a browser decodes it: a plus is a space, a bad escape stays as written, bytes that are not UTF-8 read as U+FFFD, and an empty pair names no field.
+- `signUp.fromFormData(pairs)` takes a list of `Map.Entry` values, or of two item arrays or lists, in the order given.
 
 | Form data                                      | Value                                    |
 | ---------------------------------------------- | ---------------------------------------- |
@@ -1138,47 +1245,43 @@ ValidationResult result = signUp.validate(read);
 | A row of objects with every input empty        | `{}`, so later rows keep their indices   |
 | An index not below the number of entries       | Left out                                 |
 
-Unchecked boxes and empty required lists read this way at every depth, even inside an object no input names. An optional object no input names is filled in only when that is all it requires, so an optional address that needs a city stays absent rather than failing. Text a field cannot take, such as `yes` for a boolean, stays text, and validation reports its `type`. An index must be below the number of entries the form data holds, so one field cannot build a list of thousands. A `Map` groups the texts of one name together, so a name posted twice keeps its texts in the order they came, whatever came between. The map's values can be lists or arrays, so a servlet's `getParameterMap()`, a `Map<String, String[]>`, goes in as it is. A raw `application/x-www-form-urlencoded` body goes in as a string, `signUp.fromFormData(body)`, and keeps the order it was posted in.
+Unchecked boxes and empty required lists read this way at every depth, even inside an object no input names. An optional object no input names is filled in only when that is all it requires, so an optional address that needs a city stays absent rather than failing. Text a field cannot take, such as `yes` for a boolean, stays text, and validation reports its `type`. An index must be below the number of entries the form data holds. A form of three entries that names `invites.5000.email` reads no such row, so one field cannot build a list of thousands.
 
 ### Validate on the server
 
-`parse` answers a request with the value that was checked or a `SchemaValidationException`, whose `flatten()` gives the issues by field:
+`parse` answers a request with the value that was checked or a `SchemaValidationException`, as the handler under [Validate a value](#validate-a-value) shows. The handler gets [what was checked](https://featurevisor.com/docs/schemas/#send-what-was-checked), without any field the schema leaves out, whatever the request sent.
+
+A rule changed in your project reaches the browser and the server at their next datafile, so the two never disagree. A schema whose conditions read who is asking, such as `longerNames` reading `plan`, needs the request's context. Pass it as the third argument of `parse`:
 
 ```java
-@PostMapping("/sign-up")
-public ResponseEntity<?> signUp(@RequestBody Map<String, Object> body) {
-    try {
-        Object value = s.parse("signUp", body);
-        return ResponseEntity.ok(accounts.create(value));
-    } catch (SchemaValidationException error) {
-        return ResponseEntity.badRequest().body(error.flatten());
-    }
-}
+Object value = s.parse("signUp", body, Map.of("plan", user.getPlan()));
 ```
 
-The handler gets [what was checked](https://featurevisor.com/docs/schemas/#send-what-was-checked), without any field the schema leaves out, whatever the request sent.
-
-To get your own class instead of a map, give `parse` the type. It validates, then converts what was checked with Jackson, so the class is what you get whether the rules changed the value or not:
-
-```java
-SignUp request = s.parse("signUp", body, SignUp.class);
-List<Row> rows = s.parse("rows", body, new TypeReference<List<Row>>() {});
-```
-
-A value that cannot become the type throws an `IllegalArgumentException`.
-
-A rule changed in your project reaches the browser and the server at their next datafile, so the two never disagree.
+JavaScript also has `formAction`, which answers a form posted to a server action, and generated types per schema. Neither has a counterpart in this SDK.
 
 ### Listen for changes
 
-`subscribe` calls back when a new datafile changes the schema, through a schema it references too, and returns a `FeaturevisorUnsubscribe` that stops it:
+Code without hooks renders again from `subscribe`, which calls back when a new datafile changes the schema, and returns a `FeaturevisorUnsubscribe` that stops it. A change to a schema it references counts. So does a change to a segment, flag or global variable its conditions read, such as `paying` or `strictNames`, since a schema's [`hash`](#get-a-handle) covers them:
 
 ```java
-FeaturevisorUnsubscribe stop = s.get("signUp").field("country")
-    .subscribe(() -> renderChoices());
+SchemaHandle country = s.get("signUp").field("country");
+
+FeaturevisorUnsubscribe stop = country.subscribe(() -> render(country.getOptions()));
 ```
 
-A datafile whose schema is unchanged calls nothing. `s.close()` stops every listener the instance started and removes its module from the Featurevisor instance.
+A datafile that changes none of these calls nothing. `s.close()` stops every listener the instance started and removes its module from the Featurevisor instance.
+
+### Values in other shapes
+
+A decimal type, such as `BigDecimal` or `BigInteger`, is read as a double, as JavaScript reads every number. One too large for a double is not finite, and fails `type`, and two integers a double cannot tell apart are the same. A class with getters, a record or an enum goes through Jackson's `convertValue`. A map with keys that are not text reads them as their text, and two keys that read alike, such as `1` and `"1"`, fail the value closed with a `refineError` issue rather than one taking the other's place. So does a value nested too deeply to read, so a hostile request body is a bad request and never an exception.
+
+What a request names is bounded, so one request cannot make validation do unbounded work:
+
+- 1,024 field handles are kept for a handle, then it starts again, and only paths of 256 characters or fewer are kept, in the parsed paths and in a handle's field handles
+- 1,024 missing keys are reported, then the report starts again
+- 256 steps in a form name, and a longer name is left out
+- 1,024 rows past the end of a list, so a field further out is validated on its own
+- 128 references deep, which is how deep a tree of nodes that each reference the tree's schema can go
 
 ### Patterns
 
@@ -1186,26 +1289,27 @@ Schema patterns are JavaScript regular expressions with the `u` flag, and they m
 
 White space is JavaScript's too, for `trim` and for a blank field: tab, line feed, vertical tab, form feed, carriage return, space, U+00A0, U+1680, U+2000 to U+200A, U+2028, U+2029, U+202F, U+205F, U+3000 and U+FEFF. Java's own `trim` and `strip` leave some of them in.
 
-### Values in other shapes
+### When validation fails closed
 
-A decimal type, such as `BigDecimal` or `BigInteger`, is read as a double, as JavaScript reads every number. One too large for a double is not finite, and fails `type`, and two integers a double cannot tell apart are the same. A class with getters, a record or an enum goes through Jackson's `convertValue`. A map with keys that are not text reads them as their text, and two keys that read alike, such as `1` and `"1"`, fail the value closed with a `refineError` issue rather than one taking the other's place. So does a value nested too deeply to read, so a hostile request body is a bad request and never an exception. A field path, a form name or a pattern a request names is bounded: a name has at most 256 steps, only paths of 256 characters or fewer are kept, in the parsed paths and in a handle's field handles, and a handle keeps at most 1,024 field handles, then starts again. A row in a field path must be within 1,024 of the end of its list to be placed in a view, and a field further out is validated on its own.
+A schema that cannot answer fails the value closed rather than letting it through: a key the datafile lacks, a pattern that does not compile, a mutation that cannot be applied, a rule from a newer release, a limit with no value and a check that throws. Each reports a diagnostic, and the value fails with the issue [Read the issues](#read-the-issues) lists for it. A `type` the package does not know fails every value with a `type` issue. `required` lists keys that must be there whatever `properties` holds, so an object with `additionalProperties` only, or no `properties` at all, still reports each missing key. A field handle for a field the schema lacks reports its `schemaNotFound` issue, with `field`, and no `schema_not_found` diagnostic, which is for a schema the datafile lacks.
 
-### When a schema fails values closed
+#### Schema diagnostics
 
-A schema that cannot answer fails the value closed and says why with an `ERROR` [diagnostic](#diagnostics), once per schema and datafile revision:
+A schemas instance reports through the same [diagnostics](#diagnostics), so a schema that fails values closed shows up where flags' errors do:
 
-- `schema_pattern_unsupported`: a pattern does not compile.
-- `schema_mutation_error`: a mutation's operations cannot be applied. The value fails with `refineError`.
-- `schema_reference_depth`: the value is nested more than 128 references deep, which is how deep a tree of nodes that each reference the tree's schema can go. The 129th fails with `refineError`.
-- `schema_keyword_unsupported`: a keyword, a `format` or a source of a limit this release does not read, from a newer release. The values it applies to fail with `refineError`. Upgrade the package.
-- `schema_read_missing` and `schema_read_invalid`: a limit read from an attribute, a variable or a table has no value, or a value its keyword cannot use, such as a minimum that is text. The value fails with `refineError`, unless the limit says what to do without one with `ifMissing`. `details` holds `schemaKey`, `keyword` and `read`.
-- `schema_check_error`: a [check in code](#check-in-code) or an option source's lookup threw, or completed exceptionally. The value fails with `refineError`. `details` holds `schemaKey`, `check` and `path`, and `originalError` the exception. A check that fails because the validation was cancelled reports nothing.
+| Code                         | Reported when                                                                                                                                     |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `schema_not_found`           | A key the datafile does not have is validated, at `WARN`                                                                                          |
+| `schema_pattern_unsupported` | A pattern does not compile                                                                                                                        |
+| `schema_mutation_error`      | A mutation cannot be applied, with the error in `originalError`                                                                                   |
+| `schema_reference_depth`     | A value nests a schema's references to itself more than 128 deep                                                                                  |
+| `schema_check_error`         | A [check in code](#check-in-code) or a lookup fails, with its error                                                                               |
+| `schema_read_missing`        | A [limit read from elsewhere](https://featurevisor.com/docs/schemas/mutations/#read-limits-from-elsewhere) has no value, and no `ifMissing`       |
+| `schema_read_invalid`        | A limit reads a value it cannot use, such as text for a `maximum`                                                                                 |
+| `schema_keyword_unsupported` | The schema has a rule or a `format` this release of the package does not know                                                                     |
+| `schema_read_skipped`        | `ifMissing: skip` let a value pass without its limit, at `DEBUG`                                                                                  |
 
-A limit that `ifMissing: skip` leaves out reports `schema_read_skipped` at `DEBUG` each time, so telemetry can count the validations that ran without it.
-
-A `type` the package does not know fails every value with a `type` issue. `required` lists keys that must be there whatever `properties` holds, so an object with `additionalProperties` only, or no `properties` at all, still reports each missing key.
-
-A field handle for a field the schema lacks reports its `schemaNotFound` issue, with `field`, and no `schema_not_found` diagnostic, which is for a schema the datafile lacks. Java has no "no value" for a field handle to validate, since `null` is a value, so a field validated alone is never read as absent. Validate the whole value to have `required` reported.
+Each but the last fails the value closed, with the issue [Read the issues](#read-the-issues) lists for it. They are reported once until the next datafile, for each schema and what went wrong in it. `schema_read_skipped` is reported every time, so telemetry can count what passed without its limit. `details` holds `schemaKey` and what applies, such as `keyword`, `read`, `check` or `path`.
 
 ## Close
 
