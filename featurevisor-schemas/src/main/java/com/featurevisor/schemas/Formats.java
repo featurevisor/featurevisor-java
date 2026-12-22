@@ -2,6 +2,7 @@ package com.featurevisor.schemas;
 
 import com.featurevisor.sdk.CompareVersions;
 import com.featurevisor.sdk.Conditions;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -12,7 +13,7 @@ final class Formats {
     private Formats() {}
 
     /** The {@code format} values this release checks. */
-    static final List<String> NAMES = List.of("date-time", "date", "semver");
+    static final List<String> NAMES = Arrays.asList("date-time", "date", "semver");
 
     /** Whether text meets a format, which any text does for one this release does not read. */
     static boolean matches(Object format, String text) {

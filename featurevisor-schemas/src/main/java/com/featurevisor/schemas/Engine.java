@@ -118,7 +118,7 @@ final class Engine {
     }
 
     /** What sits beside a reference and belongs to the use, so a path to it stays there. */
-    private static final List<String> BESIDE_REFERENCE = List.of("schema", "messages", "annotations", "excluded");
+    private static final List<String> BESIDE_REFERENCE = Arrays.asList("schema", "messages", "annotations", "excluded");
 
     /** How much of an operation's path leads to a reference that the rest goes on past, or null. */
     static List<?> pastReference(Object rules, List<?> path) {
@@ -1276,7 +1276,7 @@ final class Engine {
         OVERRIDES));
 
     /** The keywords that hold a list, so anything else in one is from a newer release, such as a read. */
-    private static final List<String> LIST_KEYWORDS = List.of("required", "oneOf", "mutations", "issues");
+    private static final List<String> LIST_KEYWORDS = Arrays.asList("required", "oneOf", "mutations", "issues");
 
     /** The values each keyword that says how a field is read can hold. */
     private static final Map<String, List<Object>> READING_KEYWORDS = new LinkedHashMap<>();

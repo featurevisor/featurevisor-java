@@ -3,6 +3,7 @@ package com.featurevisor.schemas;
 import com.featurevisor.sdk.ConditionReader;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -20,14 +21,14 @@ final class Keywords {
     }
 
     /** The keywords whose value a schema can read when it validates, rather than hold. */
-    static final List<String> READ_KEYWORDS = List.of("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum",
+    static final List<String> READ_KEYWORDS = Arrays.asList("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum",
         "minLength", "maxLength", "minItems", "maxItems", "enum");
     /** Those that hold a number and cannot read one, or text, in this release. */
-    private static final List<String> FIXED_KEYWORDS = List.of("multipleOf", "pattern", "uniqueItems", "type");
-    private static final List<String> SOURCE_KEYS = List.of("attribute", "variable", "feature", "path", "lookup", "key",
+    private static final List<String> FIXED_KEYWORDS = Arrays.asList("multipleOf", "pattern", "uniqueItems", "type");
+    private static final List<String> SOURCE_KEYS = Arrays.asList("attribute", "variable", "feature", "path", "lookup", "key",
         "ifMissing");
     /** What a source outside the schema is named by. */
-    private static final List<String> SOURCE_FIELDS = List.of("attribute", "variable", "feature", "path");
+    private static final List<String> SOURCE_FIELDS = Arrays.asList("attribute", "variable", "feature", "path");
 
     /** Why a read gave no value a keyword can use. */
     static final class Problem {

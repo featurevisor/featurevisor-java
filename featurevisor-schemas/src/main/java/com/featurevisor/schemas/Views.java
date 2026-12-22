@@ -521,7 +521,7 @@ final class Views {
     }
 
     /** The keywords that list an object's fields, so a change to one changes those fields rather than the object. */
-    private static final List<String> LISTS_FIELDS = List.of("required", "dependentRequired");
+    private static final List<String> LISTS_FIELDS = Arrays.asList("required", "dependentRequired");
 
     /**
      * The fields, relative to a node, that one of its mutation's operations changes: the field it
