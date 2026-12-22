@@ -15,8 +15,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
-/** What the first round of the tutorial loop changed that the shared fixtures do not pin: checks, reads and versions. */
-class SchemasRoundOneTest {
+/** What the shared fixtures cannot hold of checks in code: their params and order, what they read, and versions. */
+class SchemasChecksTest {
     private static Featurevisor instance(String schemas, Map<String, Object> context) {
         return Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
             .datafileString("{\"schemaVersion\":\"4\",\"revision\":\"1\",\"segments\":{},\"features\":{},\"variables\":{},\"schemas\":" + schemas + "}")

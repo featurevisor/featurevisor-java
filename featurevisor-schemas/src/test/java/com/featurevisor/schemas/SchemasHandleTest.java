@@ -13,8 +13,8 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
-/** What the second round of the tutorial loop changed that the shared fixtures do not pin: checks, dependents, versions. */
-class SchemasRoundTwoTest {
+/** What the shared fixtures cannot hold of a handle: when its checks run, rows as dependents, subscribers and row indexes. */
+class SchemasHandleTest {
     private static Featurevisor instance(String schemas, Map<String, Object> context) {
         return Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
             .datafileString("{\"schemaVersion\":\"4\",\"revision\":\"1\",\"segments\":{},\"features\":{},\"variables\":{},\"schemas\":" + schemas + "}")
