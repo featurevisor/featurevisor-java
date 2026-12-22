@@ -186,4 +186,33 @@ class SchemasFormsTest {
             () -> new CliSchemaSpecValidator().constraints(f, "signUp", map(), List.of("name")));
         assertTrue(notAList.getMessage().contains("is a list"));
     }
+
+    private static String datafileOf(String revision, String schemas) {
+        return "{\"schemaVersion\":\"4\",\"revision\":\"" + revision + "\",\"segments\":{},\"features\":{},\"variables\":{},\"schemas\":" + schemas + "}";
+    }
+
+    @Test
+    void aNewDatafileChangesHowAHandleReadsWhatItIsGiven() {
+        Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
+            .datafileString(datafileOf("1", "{\"name\":{\"hash\":\"a\",\"type\":\"string\"}}")).logLevel(FeaturevisorLogLevel.FATAL));
+        Schemas schemas = Schemas.create(f);
+        SchemaHandle handle = schemas.get("name");
+        assertEquals(" Ada ", handle.parse(" Ada "));
+        // The same handle reads a schema that trims once the datafile has one, and again as it was after another.
+        f.setDatafile(datafileOf("2", "{\"name\":{\"hash\":\"b\",\"type\":\"string\",\"trim\":true}}"));
+        assertEquals("Ada", handle.parse(" Ada "));
+        f.setDatafile(datafileOf("3", "{\"name\":{\"hash\":\"c\",\"type\":\"string\"}}"));
+        assertEquals(" Ada ", handle.parse(" Ada "));
+    }
+
+    @Test
+    void aFormatThatIsNullFailsClosedLikeAnyOtherName() {
+        List<String> codes = new ArrayList<>();
+        Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
+            .datafileString(datafileOf("1", "{\"email\":{\"hash\":\"e\",\"type\":\"string\",\"format\":null}}"))
+            .logLevel(FeaturevisorLogLevel.ERROR).onDiagnostic(diagnostic -> codes.add(diagnostic.getCode())));
+        ValidationResult result = Schemas.create(f).validate("email", "user-1@example.com");
+        assertEquals("refineError", result.getIssues().get(0).getCode());
+        assertEquals(List.of("schema_keyword_unsupported"), codes);
+    }
 }
