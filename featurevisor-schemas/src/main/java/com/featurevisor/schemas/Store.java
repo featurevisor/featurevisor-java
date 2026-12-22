@@ -260,7 +260,7 @@ final class Store implements Resolver {
      * {@code input} leaves reading the value at the node, and a reader for what its keywords name.
      */
     static final class Scope implements Matcher, Keywords.Reader {
-        final Map<String, Object> context;
+        private Map<String, Object> context;
         private final PackageEvaluationScope evaluation;
         /** Set once a condition failed the schema's evaluation, after which nothing it answers counts. */
         boolean failed;
@@ -294,6 +294,13 @@ final class Store implements Resolver {
         Scope(Map<String, Object> context, PackageEvaluationScope evaluation) {
             this.context = context;
             this.evaluation = evaluation;
+        }
+
+        /** The context the evaluation's modules left, asked of the evaluation when first needed. */
+        Map<String, Object> context() {
+            Map<String, Object> found = context;
+            if (found == null) context = found = evaluation.getContext();
+            return found;
         }
 
         /** What a keyword reads in the evaluation, or null for an evaluation that never began. */
@@ -332,7 +339,7 @@ final class Store implements Resolver {
      */
     <T> T read(String key, Map<String, Object> context, Function<Scope, T> callback) {
         return api.read(new PackageEvaluationRequest("schema", key).context(context), scope ->
-            callback.apply(new Scope(scope.getContext(), scope)));
+            callback.apply(new Scope(null, scope)));
     }
 
     /**
@@ -362,7 +369,7 @@ final class Store implements Resolver {
 
         @Override
         public PackageAnswer apply(PackageEvaluationScope scope) {
-            Scope schema = new Scope(scope.getContext(), scope);
+            Scope schema = new Scope(null, scope);
             try {
                 return callback.apply(schema);
             } catch (RuntimeException | Error error) {

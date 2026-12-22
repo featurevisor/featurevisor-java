@@ -434,7 +434,7 @@ public final class SchemaHandle {
         if (answered.run == null) answered.run = run(new Store.Scope(merged != null ? merged : Map.of(), null), context.store.entry(key));
         Run run = answered.run;
         if ("valid".equals(evaluation.getReason())) {
-            run.issues.clear();
+            if (!run.issues.isEmpty()) run.issues.clear();
         } else if (Evaluation.REASON_ERROR.equals(evaluation.getReason()) || run.issues.isEmpty()) {
             run.issues.clear();
             answered.located = null;
@@ -1321,7 +1321,7 @@ public final class SchemaHandle {
                 View used = given != null ? new View(view.values, view.context, view.from) : view;
                 input = valuesOf(used, root.node, Views.adjuster(store, scope));
             }
-            return new CheckInfo(input, scope.context);
+            return new CheckInfo(input, scope.context());
         });
     }
 

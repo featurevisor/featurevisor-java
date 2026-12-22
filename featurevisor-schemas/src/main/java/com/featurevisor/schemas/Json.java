@@ -231,6 +231,8 @@ final class Json {
         if (Double.isInfinite(number)) return number > 0 ? "Infinity" : "-Infinity";
         if (number == 0) return "0";
         double magnitude = Math.abs(number);
+        // A whole number a long holds exactly is its digits.
+        if (magnitude < 9007199254740992.0 && number == Math.rint(number)) return Long.toString((long) number);
         if (magnitude >= 1e21 || magnitude < 1e-6) {
             String text = Double.toString(number);
             int exponent = text.indexOf('E');

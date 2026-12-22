@@ -2,7 +2,6 @@ package com.featurevisor.schemas;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.regex.Pattern;
 
 /** Field paths as form libraries write them: {@code address.city}, {@code items.0.name}, {@code items[].name}, {@code labels.*}. */
 final class Paths {
@@ -38,12 +37,27 @@ final class Paths {
         }
     }
 
-    private static final Pattern INDEX = Pattern.compile("0|[1-9][0-9]*");
+    /** The paths read so far, which a form names over and over, so a few thousand names a request makes cannot fill memory. */
+    private static final int MAX_PARSED = 1024;
+    private static final java.util.concurrent.ConcurrentHashMap<String, List<Step>> PARSED = new java.util.concurrent.ConcurrentHashMap<>();
 
-    /** A number after a dot or in brackets is an index, so {@code items.0} and {@code items[0]} are the same. */
+    /**
+     * A number after a dot or in brackets is an index, so {@code items.0} and {@code items[0]} are the same.
+     * The steps are the same list each time for a path, and cannot be changed.
+     */
     static List<Step> parse(String path) {
+        if (path == null || path.isEmpty()) return List.of();
+        List<Step> steps = PARSED.get(path);
+        if (steps == null) {
+            steps = java.util.Collections.unmodifiableList(read(path));
+            if (PARSED.size() >= MAX_PARSED) PARSED.clear();
+            PARSED.put(path, steps);
+        }
+        return steps;
+    }
+
+    private static List<Step> read(String path) {
         List<Step> steps = new ArrayList<>();
-        if (path == null || path.isEmpty()) return steps;
         int index = 0;
         StringBuilder key = new StringBuilder();
         while (index < path.length()) {
@@ -74,7 +88,10 @@ final class Paths {
     }
 
     static boolean isIndex(String text) {
-        return text.length() < 10 && INDEX.matcher(text).matches();
+        int length = text.length();
+        if (length == 0 || length >= 10 || (text.charAt(0) == '0' && length > 1)) return false;
+        for (int at = 0; at < length; at++) if (text.charAt(at) < '0' || text.charAt(at) > '9') return false;
+        return true;
     }
 
     private static void flush(StringBuilder key, List<Step> steps) {

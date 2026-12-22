@@ -50,7 +50,7 @@ final class Run {
     /** What wording the form and the instance bring, made when an issue first needs it. */
     Messages.Sources sources() {
         Messages.Sources found = sources;
-        if (found == null) sources = found = new Messages.Sources(form, app, new MessageInfo(() -> scope.context));
+        if (found == null) sources = found = new Messages.Sources(form, app, new MessageInfo(scope::context));
         return found;
     }
 

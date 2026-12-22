@@ -38,10 +38,8 @@ final class Engine {
         if (SHAPE_CODES.contains(code)) run.shape(at.path());
         if (run.trial) return;
         // The field's title, so a message can say `{title} is required`.
-        if (at.title != null) {
-            params = new LinkedHashMap<>(params);
-            params.put("title", at.title);
-        }
+        // The params are this issue's own, so the title goes in them.
+        if (at.title != null) params.put("title", at.title);
         String message = Messages.choose(code, params, at, run.sources(), ownMessage);
         run.issues.add(new SchemaIssue(message, new ArrayList<>(at.path()), code, params, run.schema, null));
     }
@@ -75,7 +73,7 @@ final class Engine {
     }
 
     static Map<String, Object> params(Object... pairs) {
-        Map<String, Object> params = new LinkedHashMap<>();
+        Map<String, Object> params = new LinkedHashMap<>(8);
         for (int index = 0; index < pairs.length; index += 2) params.put((String) pairs[index], pairs[index + 1]);
         return params;
     }

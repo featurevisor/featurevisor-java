@@ -13,10 +13,6 @@ import java.util.function.BiFunction;
 final class Derived {
     private Derived() {}
 
-    private static Set<Object> identitySet() {
-        return Collections.newSetFromMap(new IdentityHashMap<>());
-    }
-
     /**
      * The branch a nullable field's rules come from: a {@code oneOf} whose other
      * branches only allow {@code null}, such as {@code oneOf: [{ type: string }, { const: null }]}.
@@ -56,7 +52,7 @@ final class Derived {
     }
 
     /** Whether a node takes {@code null}: a {@code const: null}, an {@code enum} listing it, or a {@code oneOf} branch that does. */
-    static boolean takesNull(Object node, Resolver resolve, Set<Object> seen) {
+    static boolean takesNull(Object node, Resolver resolve, Seen seen) {
         Map<String, Object> resolved = Engine.resolveNode(node, resolve);
         if (resolved == null || !seen.add(resolved)) return false;
         if (resolved.containsKey("const")) return resolved.get("const") == null;
@@ -133,7 +129,7 @@ final class Derived {
     static FieldConstraints constraints(Object node, boolean required, Resolver resolve) {
         Map<String, Object> resolved = Engine.resolveNode(node, resolve);
         Map<String, Object> rules = resolved == null ? null : nonNullBranch(resolved, resolve);
-        boolean isRequired = required && !takesNull(resolved, resolve, identitySet()) && (rules == null || emptyFails(rules, resolve));
+        boolean isRequired = required && !takesNull(resolved, resolve, new Seen()) && (rules == null || emptyFails(rules, resolve));
         if (rules == null) return isRequired ? new FieldConstraints(true, null, null, null, null, null, false) : FieldConstraints.NONE;
         Object type = rules.get("type");
         Integer minLength = null, maxLength = null;
@@ -160,12 +156,12 @@ final class Derived {
     private static <T> Map<String, T> byPath(Object node, Resolver resolve, BiFunction<Object, Boolean, T> read) {
         Map<String, Object> resolved = rulesOf(node, resolve);
         Map<String, T> result = new LinkedHashMap<>();
-        if (isObjectNode(resolved)) walk(resolved, "", resolve, read, result, identitySet());
+        if (isObjectNode(resolved)) walk(resolved, "", resolve, read, result, new Seen());
         return Collections.unmodifiableMap(result);
     }
 
     private static <T> void walk(Map<String, Object> node, String prefix, Resolver resolve,
-            BiFunction<Object, Boolean, T> read, Map<String, T> result, Set<Object> seen) {
+            BiFunction<Object, Boolean, T> read, Map<String, T> result, Seen seen) {
         // The objects on the way to this one, so a schema that comes back to itself stops,
         // while one used by two fields, such as an address, is walked for each.
         if (!seen.add(node)) return;
@@ -177,7 +173,7 @@ final class Derived {
     }
 
     private static <T> void walkFields(Map<String, Object> node, String prefix, Resolver resolve,
-            BiFunction<Object, Boolean, T> read, Map<String, T> result, Set<Object> seen) {
+            BiFunction<Object, Boolean, T> read, Map<String, T> result, Seen seen) {
         Map<String, Object> properties = Json.map(node.get("properties"));
         if (properties == null) return;
         List<?> required = node.get("required") instanceof List ? (List<?>) node.get("required") : List.of();
@@ -202,7 +198,7 @@ final class Derived {
      * annotations in a {@code oneOf} of consts. Null when the node lists no
      * choices. A multiple select's choices are its items'.
      */
-    private static List<SchemaOption> choicesOf(Object node, Resolver resolve, boolean branch, Set<Object> seen) {
+    private static List<SchemaOption> choicesOf(Object node, Resolver resolve, boolean branch, Seen seen) {
         Map<String, Object> resolved = Engine.resolveNode(node, resolve);
         // The nodes on the way, so a loop stops while two branches naming one schema both count.
         if (resolved == null || !seen.add(resolved)) return null;
@@ -214,7 +210,7 @@ final class Derived {
     }
 
     private static List<SchemaOption> choicesFrom(Object node, Map<String, Object> resolved, Resolver resolve,
-            boolean branch, Set<Object> seen) {
+            boolean branch, Seen seen) {
         if (resolved.get("enum") instanceof List) {
             List<SchemaOption> choices = new ArrayList<>();
             for (Object value : (List<?>) resolved.get("enum")) choices.add(new SchemaOption(value, Engine.optionEntry(resolved, value)));
@@ -245,7 +241,7 @@ final class Derived {
     }
 
     private static List<Object> valuesOf(Object node, Resolver resolve) {
-        List<SchemaOption> choices = choicesOf(node, resolve, false, identitySet());
+        List<SchemaOption> choices = choicesOf(node, resolve, false, new Seen());
         if (choices == null) return null;
         List<Object> values = new ArrayList<>();
         for (SchemaOption choice : choices) values.add(choice.getValue());
@@ -254,14 +250,14 @@ final class Derived {
 
     /** A node's own choices, empty when it lists none. */
     static List<SchemaOption> options(Object node, Resolver resolve) {
-        List<SchemaOption> choices = choicesOf(node, resolve, false, identitySet());
+        List<SchemaOption> choices = choicesOf(node, resolve, false, new Seen());
         return choices == null ? List.of() : Collections.unmodifiableList(choices);
     }
 
     /** An object's fields' choices by dot path, only for fields that list some. */
     static Map<String, List<SchemaOption>> fieldOptions(Object node, Resolver resolve) {
         return byPath(node, resolve, (property, required) -> {
-            List<SchemaOption> choices = choicesOf(property, resolve, false, identitySet());
+            List<SchemaOption> choices = choicesOf(property, resolve, false, new Seen());
             return choices == null ? null : Collections.unmodifiableList(choices);
         });
     }
@@ -321,11 +317,11 @@ final class Derived {
 
     /** What a node's rules say a field renders as, or null for a {@code oneOf} of shapes. */
     static RenderAs renderAs(Object node, Resolver resolve) {
-        return renderAs(node, resolve, identitySet());
+        return renderAs(node, resolve, new Seen());
     }
 
     /** With the nodes on the way, so a schema that comes back to itself, such as a list of such lists, stops. */
-    private static RenderAs renderAs(Object node, Resolver resolve, Set<Object> seen) {
+    private static RenderAs renderAs(Object node, Resolver resolve, Seen seen) {
         Map<String, Object> resolved = Engine.resolveNode(node, resolve);
         if (resolved == null || !seen.add(resolved)) return null;
         try {
@@ -335,7 +331,7 @@ final class Derived {
         }
     }
 
-    private static RenderAs renderAsOf(Map<String, Object> resolved, Resolver resolve, Set<Object> seen) {
+    private static RenderAs renderAsOf(Map<String, Object> resolved, Resolver resolve, Seen seen) {
         if (resolved.get("enum") instanceof List || resolved.containsKey("const") || Engine.isConstList(resolved, resolve)) {
             return isBooleanChoice(valuesOf(resolved, resolve)) ? RenderAs.BOOLEAN : RenderAs.SELECT;
         }

@@ -62,7 +62,7 @@ final class FormData {
     private static Object readText(String raw, String type) {
         if ("integer".equals(type) || "number".equals(type)) {
             String trimmed = Reading.trim(raw);
-            if (!NUMBER.matcher(trimmed).matches()) return raw;
+            if (!isDigits(trimmed) && !NUMBER.matcher(trimmed).matches()) return raw;
             double number = Double.parseDouble(trimmed);
             // One a number cannot hold stays the text it was, which its rules refuse, rather than another number.
             boolean whole = number == Math.rint(number) && !Double.isInfinite(number);
@@ -75,6 +75,14 @@ final class FormData {
             if (raw.equals("false")) return false;
         }
         return raw;
+    }
+
+    /** Whether text is only digits, with a sign or without, which needs no pattern to read as a number. */
+    private static boolean isDigits(String text) {
+        int start = !text.isEmpty() && (text.charAt(0) == '-' || text.charAt(0) == '+') ? 1 : 0;
+        if (text.length() == start) return false;
+        for (int at = start; at < text.length(); at++) if (text.charAt(at) < '0' || text.charAt(at) > '9') return false;
+        return true;
     }
 
     /** The value in a map or list for a step, or {@link ConditionReader#ABSENT}, through own entries only. */
@@ -297,7 +305,7 @@ final class FormData {
 
             if (raw.isEmpty()) {
                 // Clearing a nullable field is how a form sets it to null.
-                if (Derived.takesNull(field.node, resolve, java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>()))
+                if (Derived.takesNull(field.node, resolve, new Seen())
                         && !"array".equals(fieldType(field.node, resolve))) {
                     setAt(result, steps, null, room, false);
                 } else {
