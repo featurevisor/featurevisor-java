@@ -20,12 +20,12 @@ public final class SchemasOptions {
     }
 
     /** A message in code for an issue code. */
-    public SchemasOptions message(String code, SchemaMessage message) {
+    public SchemasOptions message(String code, Message message) {
         messages.put(code, message);
         return this;
     }
 
-    public SchemasOptions translator(IssueTranslator translator) {
+    public SchemasOptions translate(IssueTranslator translator) {
         this.translator = translator;
         return this;
     }

@@ -27,13 +27,13 @@ public final class HandleOptions {
         return put(field, code, template);
     }
 
-    public HandleOptions message(String field, String code, SchemaMessage message) {
+    public HandleOptions message(String field, String code, Message message) {
         return put(field, code, message);
     }
 
     /**
      * A form's messages in the shape a schema's own {@code messages} have, the same as JavaScript takes: a key
-     * holding a message, text or a {@link SchemaMessage}, is an issue code, and a key holding a map is a field
+     * holding a message, text or a {@link Message}, is an issue code, and a key holding a map is a field
      * path, read as {@link SchemaHandle#field} reads one. So {@code "address.city"} written out and
      * {@code address} holding {@code city} word the same field, and {@code items[]} or {@code []} words every item.
      */
@@ -49,10 +49,10 @@ public final class HandleOptions {
                 List<String> inside = new ArrayList<>(at);
                 inside.addAll(Paths.messagePath(entry.getKey()));
                 nested(inside, (Map<String, ?>) each);
-            } else if (each instanceof String || each instanceof SchemaMessage) {
+            } else if (each instanceof String || each instanceof Message) {
                 put(at, entry.getKey(), each);
             } else {
-                throw new IllegalArgumentException("The message for " + entry.getKey() + " is neither text, a SchemaMessage nor a map of fields");
+                throw new IllegalArgumentException("The message for " + entry.getKey() + " is neither text, a Message nor a map of fields");
             }
         }
         return this;

@@ -81,7 +81,7 @@ class SchemasTest {
         Schemas schemas = Schemas.create(instance());
         assertTrue(schemas.validate("signUp", valid()).isValid());
         assertTrue(schemas.isValid("signUp", JSON.valueToTree(valid())));
-        ValidationResult result = schemas.validate("signUp", new Request("ad", "short"));
+        SchemaResult result = schemas.validate("signUp", new Request("ad", "short"));
         assertEquals(List.of("minLength", "minLength"), codes(result));
         assertEquals(List.of(List.of("username"), List.of("password")), paths(result));
         // A list can be an array or a collection too.
@@ -95,14 +95,14 @@ class SchemasTest {
         Schemas schemas = Schemas.create(instance());
         Map<String, Object> value = valid();
         assertSame(value, schemas.parse("signUp", value));
-        SchemaValidationException error = assertThrows(SchemaValidationException.class,
+        SchemaException error = assertThrows(SchemaException.class,
             () -> schemas.parse("signUp", Map.of("password", "x")));
         assertEquals("signUp", error.getSchema());
         // A titled field words its own issue.
         assertEquals("signUp: 2 issues. Username is required.", error.getMessage());
-        assertEquals(List.of("Username is required."), error.flatten().getFieldErrors().get("username"));
+        assertEquals(List.of("Username is required."), error.getFlattened().getFieldErrors().get("username"));
         assertEquals(List.of("Value at \"password\" must be at least 8 characters long (got 1)."),
-            error.flatten().getFieldErrors().get("password"));
+            error.getFlattened().getFieldErrors().get("password"));
     }
 
     @Test
@@ -111,7 +111,7 @@ class SchemasTest {
             .message("required", "{title} is needed")
             .message("minLength", (params, info) -> "At least " + params.get("minLength"));
         Schemas schemas = Schemas.create(instance(), options);
-        ValidationResult result = schemas.validate("signUp", Map.of("password", "x"));
+        SchemaResult result = schemas.validate("signUp", Map.of("password", "x"));
         assertEquals(List.of("Username is needed", "At least 8"), messages(result));
 
         HandleOptions form = new HandleOptions().message("password", "minLength", "Use {minLength} characters or more");
@@ -119,7 +119,7 @@ class SchemasTest {
             messages(schemas.get("signUp", form).validate(Map.of("password", "x"))));
 
         Schemas translated = Schemas.create(instance(), new SchemasOptions()
-            .translator((issue, info) -> issue.getCode().equals("required") ? "Vereist" : null));
+            .translate((issue, info) -> issue.getCode().equals("required") ? "Vereist" : null));
         assertEquals("Vereist", translated.validate("signUp", Map.of("password", "long enough")).getIssues().get(0).getMessage());
     }
 
@@ -134,14 +134,14 @@ class SchemasTest {
 
         assertTrue(signUp.validate(valid()).isValid());
         Map<String, Object> wrong = Map.of("username", "taken", "password", "long enough", "confirm", "other", "city", "Utrecht");
-        ValidationResult result = signUp.validateAsync(wrong).join();
+        SchemaResult result = signUp.validateAsync(wrong).join();
         assertEquals(List.of("refine", "refine", "refineError"), codes(result));
         assertEquals("Passwords must match", result.getIssues().get(0).getMessage());
         assertEquals(Map.of("refine", "usernameFree", "title", "Username"), result.getIssues().get(1).getParams());
         assertEquals("Value at \"city\" could not be checked.", result.getIssues().get(2).getMessage());
 
         // A rule's issue at the field, or in a field a check reads, holds the check back.
-        ValidationResult held = signUp.validate(Map.of("username", "ab", "password", "short", "confirm", "other"));
+        SchemaResult held = signUp.validate(Map.of("username", "ab", "password", "short", "confirm", "other"));
         assertEquals(List.of("minLength", "minLength"), codes(held));
     }
 
@@ -172,7 +172,7 @@ class SchemasTest {
         assertEquals("nl", signUp.field("country").lookup("nl").join().getValue());
 
         Map<String, Object> value = Map.of("username", "ada", "password", "long enough", "city", "amstelveen");
-        ValidationResult result = signUp.validate(value);
+        SchemaResult result = signUp.validate(value);
         assertEquals(List.of("enum"), codes(result));
         assertEquals(Map.of("optionSource", "cities"), result.getIssues().get(0).getParams());
         assertEquals("Value at \"city\" is not one of its choices.", result.getIssues().get(0).getMessage());
@@ -207,7 +207,7 @@ class SchemasTest {
     @Test
     void aMissingSchemaOrFieldIsAnIssueReportedOnce() {
         Schemas schemas = Schemas.create(instance());
-        ValidationResult missing = schemas.validate("nothing", Map.of());
+        SchemaResult missing = schemas.validate("nothing", Map.of());
         assertEquals(List.of("schemaNotFound"), codes(missing));
         assertEquals("Schema \"nothing\" was not found.", missing.getIssues().get(0).getMessage());
         schemas.validate("nothing", Map.of());
@@ -292,19 +292,19 @@ class SchemasTest {
         assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS));
     }
 
-    private static List<String> codes(ValidationResult result) {
+    private static List<String> codes(SchemaResult result) {
         List<String> codes = new ArrayList<>();
         for (SchemaIssue issue : result.getIssues()) codes.add(issue.getCode());
         return codes;
     }
 
-    private static List<Object> paths(ValidationResult result) {
+    private static List<Object> paths(SchemaResult result) {
         List<Object> paths = new ArrayList<>();
         for (SchemaIssue issue : result.getIssues()) paths.add(issue.getPath());
         return paths;
     }
 
-    private static List<String> messages(ValidationResult result) {
+    private static List<String> messages(SchemaResult result) {
         List<String> messages = new ArrayList<>();
         for (SchemaIssue issue : result.getIssues()) messages.add(issue.getMessage());
         return messages;
@@ -403,7 +403,7 @@ class SchemasTest {
         }
     }
 
-    private static List<String> codesAt(ValidationResult result) {
+    private static List<String> codesAt(SchemaResult result) {
         List<String> codes = new ArrayList<>();
         for (SchemaIssue issue : result.getIssues()) {
             StringBuilder path = new StringBuilder();

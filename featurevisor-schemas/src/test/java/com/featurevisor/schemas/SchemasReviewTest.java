@@ -71,7 +71,7 @@ class SchemasReviewTest {
             + "\"items\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\",\"minLength\":2}}}}}}}"));
         SchemaHandle view = s.get("f").withInput(map("items", new ArrayList<>(List.of(map("name", "Ada")))));
         long start = System.nanoTime();
-        ValidationResult result = view.field("items.999999999.name").validate("A");
+        SchemaResult result = view.field("items.999999999.name").validate("A");
         assertEquals(List.of("minLength"), result.getIssues().stream().map(SchemaIssue::getCode).collect(java.util.stream.Collectors.toList()));
         assertTrue(view.field("items.999999999.name").validate("Ada").isValid());
         assertTrue(System.nanoTime() - start < 2_000_000_000L);
@@ -112,10 +112,10 @@ class SchemasReviewTest {
     @Test
     void aTranslatorThatThrowsFailsTheFutureOfAHandleWhoseChecksCanWait() throws Exception {
         Schemas s = Schemas.create(instance("{\"f\":{\"hash\":\"a\",\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}},\"required\":[\"name\"]}}"),
-            new SchemasOptions().translator((issue, info) -> { throw new IllegalStateException("no translation"); }));
+            new SchemasOptions().translate((issue, info) -> { throw new IllegalStateException("no translation"); }));
         HandleOptions options = new HandleOptions().refine(Refinement.async("taken", "name", (value, info) -> CompletableFuture.completedFuture(true)));
         SchemaHandle handle = s.get("f", options);
-        CompletableFuture<ValidationResult> future = handle.validateAsync(map());
+        CompletableFuture<SchemaResult> future = handle.validateAsync(map());
         ExecutionException failed = org.junit.jupiter.api.Assertions.assertThrows(ExecutionException.class, future::get);
         assertEquals("no translation", failed.getCause().getMessage());
     }

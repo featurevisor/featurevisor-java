@@ -47,7 +47,7 @@ final class Members {
         return byField;
     }
 
-    static Map<String, Object> progress(Progress progress) {
+    static Map<String, Object> progress(SchemaProgress progress) {
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("required", progress.getRequired());
         map.put("missing", progress.getMissing());

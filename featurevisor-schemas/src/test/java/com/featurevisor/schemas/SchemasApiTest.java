@@ -45,10 +45,10 @@ class SchemasApiTest {
     @Test
     void writesJavaScriptsShapeForAFailingSignUp() throws Exception {
         SchemaHandle signUp = schemas().get("signUp");
-        ValidationResult result = signUp.validate(map("accountType", "business", "displayName", "A"));
+        SchemaResult result = signUp.validate(map("accountType", "business", "displayName", "A"));
         assertEquals(JSON.readTree("{\"formErrors\":[],\"fieldErrors\":{"
             + "\"taxId\":[\"VAT number is required.\"],\"displayName\":[\"Use at least 2 characters\"]}}"),
-            json(result.flatten()).deepCopy());
+            json(result.getFlattened()).deepCopy());
         for (SchemaIssue each : result.getIssues()) {
             JsonNode issue = json(each);
             List<String> names = new ArrayList<>();
@@ -76,11 +76,11 @@ class SchemasApiTest {
         List<SchemaIssue> all = new ArrayList<>(signUp.validate(map("accountType", "personal", "displayName", "A")).getIssues());
         all.add(0, SchemaIssue.of(List.of("taxId"), IssueCode.REQUIRED, "Needed"));
         all.add(SchemaIssue.of(List.of(), "taken", "Whole"));
-        FlattenedIssues flat = Schemas.flatten(Schemas.orderIssues(all, signUp));
+        FlattenedIssues flat = Schemas.flattenIssues(Schemas.orderIssues(all, signUp));
         assertEquals(List.of("Whole"), flat.getFormErrors());
         assertEquals(List.of("displayName", "taxId"), new ArrayList<>(flat.getFieldErrors().keySet()));
-        assertEquals(flat, Schemas.flatten(Schemas.orderIssues(all, signUp)));
-        assertEquals(flat.hashCode(), Schemas.flatten(Schemas.orderIssues(all, signUp)).hashCode());
+        assertEquals(flat, Schemas.flattenIssues(Schemas.orderIssues(all, signUp)));
+        assertEquals(flat.hashCode(), Schemas.flattenIssues(Schemas.orderIssues(all, signUp)).hashCode());
         assertEquals(json(flat), JSON.readTree(flat.toString()));
         assertEquals("required", IssueCode.REQUIRED);
     }
@@ -105,7 +105,7 @@ class SchemasApiTest {
         Map<String, Object> typed = s.get("signUp").parse(map("accountType", "personal", "displayName", "Ada"),
             new TypeReference<Map<String, Object>>() {});
         assertEquals("Ada", typed.get("displayName"));
-        assertThrows(SchemaValidationException.class, () -> s.parse("signUp", map("accountType", "personal"), SignUp.class));
+        assertThrows(SchemaException.class, () -> s.parse("signUp", map("accountType", "personal"), SignUp.class));
     }
 
     @Test
@@ -184,7 +184,7 @@ class SchemasApiTest {
         assertEquals(false, s.isValidAsync("signUp", map()).get());
         assertEquals("Ada", ((Map<?, ?>) signUp.parseAsync(good).get()).get("displayName"));
         ExecutionException failed = assertThrows(ExecutionException.class, () -> s.parseAsync("signUp", map()).get());
-        assertTrue(failed.getCause() instanceof SchemaValidationException);
+        assertTrue(failed.getCause() instanceof SchemaException);
         List<Object> pairs = List.of(new String[] {"displayName", "Ada"}, java.util.Map.entry("accountType", "personal"), List.of("taxId", ""));
         assertEquals(Members.canonical(signUp.fromFormData("displayName=Ada&accountType=personal&taxId=")),
             Members.canonical(signUp.fromFormData(pairs)));

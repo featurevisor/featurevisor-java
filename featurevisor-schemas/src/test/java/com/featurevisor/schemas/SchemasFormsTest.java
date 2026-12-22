@@ -115,7 +115,7 @@ class SchemasFormsTest {
         long started = System.nanoTime();
         assertTrue(schemas.get("signUp").validate(map("name", "Ada", "tags", tags)).isValid());
         tags.add("tag-7");
-        ValidationResult repeated = schemas.get("signUp").validate(map("name", "Ada", "tags", tags));
+        SchemaResult repeated = schemas.get("signUp").validate(map("name", "Ada", "tags", tags));
         assertEquals(List.of("tags"), repeated.getIssues().get(0).getPath());
         assertEquals(200_000, repeated.getIssues().get(0).getParams().get("index"));
         assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) < 5_000);
@@ -133,7 +133,7 @@ class SchemasFormsTest {
                 answers.add(pool.submit(() -> {
                     Map<String, Object> value = map("name", " Ada " + at % 2 + " ", "code", "x", "age", "");
                     SchemaHandle view = handle.withInput(value);
-                    ValidationResult result = handle.validate(value);
+                    SchemaResult result = handle.validate(value);
                     return result.getValue() + " " + view.getPayload() + " " + view.getProgress() + " " + view.field("code").isExcluded()
                         + " " + handle.startingValues(value) + " " + handle.getDependents("name");
                 }));
@@ -212,7 +212,7 @@ class SchemasFormsTest {
         Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
             .datafileString(datafileOf("1", "{\"email\":{\"hash\":\"e\",\"type\":\"string\",\"format\":null}}"))
             .logLevel(FeaturevisorLogLevel.ERROR).onDiagnostic(diagnostic -> codes.add(diagnostic.getCode())));
-        ValidationResult result = Schemas.create(f).validate("email", "user-1@example.com");
+        SchemaResult result = Schemas.create(f).validate("email", "user-1@example.com");
         assertEquals("refineError", result.getIssues().get(0).getCode());
         assertEquals(List.of("schema_keyword_unsupported"), codes);
     }
@@ -223,7 +223,7 @@ class SchemasFormsTest {
             + "\"a\":{\"hash\":\"a\",\"oneOf\":[{\"schema\":\"a\"},{\"const\":null}]}}";
         Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
             .datafileString(datafileOf("1", schemas)).logLevel(FeaturevisorLogLevel.FATAL));
-        ValidationResult result = Schemas.create(f).get("root").field("x.y").validate(1);
+        SchemaResult result = Schemas.create(f).get("root").field("x.y").validate(1);
         assertEquals("schemaNotFound", result.getIssues().get(0).getCode());
     }
 
@@ -246,7 +246,7 @@ class SchemasFormsTest {
             .datafileString(datafileOf("1", schemas)).logLevel(FeaturevisorLogLevel.FATAL));
         List<Object> deep = new ArrayList<>();
         for (int level = 0; level < 20_000; level++) deep = new ArrayList<>(List.of(deep));
-        ValidationResult result = Schemas.create(f).get("s").validate(List.of(deep, deep));
+        SchemaResult result = Schemas.create(f).get("s").validate(List.of(deep, deep));
         assertEquals("uniqueItems", result.getIssues().get(0).getCode());
     }
 
@@ -271,7 +271,7 @@ class SchemasFormsTest {
             wrapper.add(deep);
             deep = wrapper;
         }
-        ValidationResult result = s.validate("plain", map("name", deep));
+        SchemaResult result = s.validate("plain", map("name", deep));
         assertEquals("refineError", result.getIssues().get(0).getCode());
         assertFalse(result.isValid());
     }

@@ -73,7 +73,7 @@ class SchemasConformanceTest {
 
         // Twice, so a compiled schema answers as a fresh one does.
         for (int run = 0; run < 2; run++) {
-            ValidationResult result = schemas.validate(testCase.get("schema").asText(), value);
+            SchemaResult result = schemas.validate(testCase.get("schema").asText(), value);
             List<String> actual = new ArrayList<>();
             for (SchemaIssue issue : result.getIssues()) {
                 Map<String, Object> portable = new LinkedHashMap<>();

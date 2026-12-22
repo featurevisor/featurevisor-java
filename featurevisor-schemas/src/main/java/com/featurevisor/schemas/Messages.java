@@ -101,8 +101,8 @@ final class Messages {
 
     /** What a message says, or null for a function that answers no text, which the next message then words. */
     private static String apply(Object message, Map<String, Object> params, MessageInfo info) {
-        return message instanceof SchemaMessage
-            ? ((SchemaMessage) message).format(Collections.unmodifiableMap(params), info)
+        return message instanceof Message
+            ? ((Message) message).format(Collections.unmodifiableMap(params), info)
             : fillTemplate((String) message, params);
     }
 
@@ -283,7 +283,7 @@ final class Messages {
 
         Map<String, Object> formMessages = sources.form == null ? null : navigate(sources.form, lookup.mpath(), 0);
         Object form = formMessages == null ? null : formMessages.get(code);
-        if ((form instanceof String || form instanceof SchemaMessage) && fits(form, listless)) {
+        if ((form instanceof String || form instanceof Message) && fits(form, listless)) {
             String said = apply(form, params, sources.info);
             if (said != null) return said;
         }

@@ -57,7 +57,7 @@ public final class SchemaIssue {
 
     /**
      * An issue of the application's own, such as {@code "That email is registered"} from a unique index, to
-     * merge with a result's, {@link Schemas#orderIssues order} and {@link Schemas#flatten flatten}. Its schema
+     * merge with a result's, {@link Schemas#orderIssues order} and {@link Schemas#flattenIssues flattenIssues}. Its schema
      * is empty and its params are.
      */
     public static SchemaIssue of(List<?> path, String code, String message) {

@@ -816,11 +816,11 @@ final class Views {
      * mutations applied for the value at it, inside the objects and rows the value holds, and those of
      * them without a value. A field with no key is absent, as validation reads it.
      */
-    static Progress progressOf(Object node, Object value, Adjust adjust, Resolver resolve) {
+    static SchemaProgress progressOf(Object node, Object value, Adjust adjust, Resolver resolve) {
         List<String> required = new ArrayList<>();
         List<String> missing = new ArrayList<>();
         progressIn(node, "", value, new ArrayList<>(), adjust, resolve, required, missing);
-        return new Progress(required, missing);
+        return new SchemaProgress(required, missing);
     }
 
     private static void progressIn(Object current, String at, Object value, List<String> seen, Adjust adjust, Resolver resolve,

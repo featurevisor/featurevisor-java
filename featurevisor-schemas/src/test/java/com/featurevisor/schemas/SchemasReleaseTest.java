@@ -46,7 +46,7 @@ class SchemasReleaseTest {
         }
     }
 
-    private static List<String> codes(ValidationResult result) {
+    private static List<String> codes(SchemaResult result) {
         List<String> codes = new ArrayList<>();
         for (SchemaIssue issue : result.getIssues()) codes.add(issue.getCode());
         return codes;
@@ -126,7 +126,7 @@ class SchemasReleaseTest {
         CompletableFuture<Boolean> answer = new CompletableFuture<>();
         Refinement slow = Refinement.async("slow", "name", (value, info) -> answer);
         SchemaHandle form = Schemas.create(f).get("form", new HandleOptions().refine(slow));
-        CompletableFuture<ValidationResult> result = form.validateAsync(Map.of("name", "a"));
+        CompletableFuture<SchemaResult> result = form.validateAsync(Map.of("name", "a"));
         result.cancel(true);
         answer.completeExceptionally(new IllegalStateException("late"));
         assertEquals(0, count("schema_check_error"));
@@ -137,7 +137,7 @@ class SchemasReleaseTest {
         Featurevisor f = instance("{\"form\":{\"hash\":\"a\",\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}},"
             + "\"mutations\":[{\"key\":\"strict\",\"conditions\":[{\"attribute\":\"country\",\"operator\":\"equals\",\"value\":\"nl\"}],\"operations\":[{\"op\":\"set\",\"path\":[\"properties\",\"name\",\"minLength\"],\"value\":5}]}]}}");
         List<String> seen = new ArrayList<>();
-        Schemas s = Schemas.create(f, new SchemasOptions().translator((issue, info) -> {
+        Schemas s = Schemas.create(f, new SchemasOptions().translate((issue, info) -> {
             seen.add(issue.getCode() + ":" + issue.getMutation());
             return null;
         }));

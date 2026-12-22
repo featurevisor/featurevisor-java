@@ -50,7 +50,7 @@ class BuiltDatafileTest {
             Map<String, Object> context = JSON.convertValue(testCase.get("context"), Map.class);
             Schemas schemas = Schemas.create(instance(context));
             String schema = testCase.get("schema").asText();
-            ValidationResult result = schemas.validate(schema, JSON.convertValue(testCase.get("value"), Object.class));
+            SchemaResult result = schemas.validate(schema, JSON.convertValue(testCase.get("value"), Object.class));
             List<Object> actual = new ArrayList<>();
             for (SchemaIssue issue : result.getIssues()) {
                 Map<String, Object> plain = new LinkedHashMap<>();
@@ -221,9 +221,9 @@ class BuiltDatafileTest {
         for (JsonNode testCase : fixture().get("cases")) {
             Map<String, Object> context = JSON.convertValue(testCase.get("context"), Map.class);
             Schemas schemas = Schemas.create(instance(context));
-            ValidationResult result = schemas.validate(testCase.get("schema").asText(), JSON.convertValue(testCase.get("value"), Object.class));
+            SchemaResult result = schemas.validate(testCase.get("schema").asText(), JSON.convertValue(testCase.get("value"), Object.class));
             assertEquals(Members.canonical(testCase.get("issues")), Members.canonical(JSON.convertValue(result.getIssues(), Object.class)), testCase.toString());
-            assertEquals(Members.canonical(testCase.get("flattened")), Members.canonical(JSON.convertValue(result.flatten(), Object.class)), testCase.toString());
+            assertEquals(Members.canonical(testCase.get("flattened")), Members.canonical(JSON.convertValue(result.getFlattened(), Object.class)), testCase.toString());
             // A result is {"value"} when it passes and {"issues"} when it fails, and nothing else.
             JsonNode written = JSON.valueToTree(result);
             assertEquals(result.isValid() ? List.of("value") : List.of("issues"), names(written));
@@ -246,7 +246,7 @@ class BuiltDatafileTest {
             List<Object> pairs = new ArrayList<>();
             for (SchemaIssue issue : ordered) pairs.add(List.of(issue.getPath(), issue.getCode()));
             assertEquals(Members.canonical(merged.get("ordered")), Members.canonical(pairs), merged.toString());
-            assertEquals(Members.canonical(merged.get("flattened")), Members.canonical(JSON.convertValue(Schemas.flatten(ordered), Object.class)), merged.toString());
+            assertEquals(Members.canonical(merged.get("flattened")), Members.canonical(JSON.convertValue(Schemas.flattenIssues(ordered), Object.class)), merged.toString());
         }
     }
 
@@ -256,7 +256,7 @@ class BuiltDatafileTest {
         for (JsonNode far : fixture().get("farIndexes")) {
             Schemas schemas = Schemas.create(instance(Map.of()));
             SchemaHandle view = schemas.get(far.get("schema").asText()).withInput(JSON.convertValue(far.get("input"), Object.class));
-            ValidationResult result = view.field(far.get("field").asText()).validate(JSON.convertValue(far.get("value"), Object.class));
+            SchemaResult result = view.field(far.get("field").asText()).validate(JSON.convertValue(far.get("value"), Object.class));
             assertEquals(Members.canonical(far.get("issues")), Members.canonical(JSON.convertValue(result.getIssues(), Object.class)), far.toString());
         }
     }
@@ -265,7 +265,7 @@ class BuiltDatafileTest {
     void translatesTheLastStepOfTheWording() throws Exception {
         for (JsonNode translated : fixture().get("translations")) {
             Schemas schemas = Schemas.create(instance(Map.of()), new SchemasOptions()
-                .translator((issue, info) -> issue.getCode().equals("required") ? null : issue.getCode() + "|" + issue.getMessage()));
+                .translate((issue, info) -> issue.getCode().equals("required") ? null : issue.getCode() + "|" + issue.getMessage()));
             List<String> messages = new ArrayList<>();
             for (SchemaIssue issue : schemas.validate(translated.get("schema").asText(), JSON.convertValue(translated.get("value"), Object.class)).getIssues()) {
                 messages.add(issue.getMessage());

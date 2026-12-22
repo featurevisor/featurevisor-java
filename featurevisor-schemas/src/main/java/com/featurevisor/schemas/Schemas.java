@@ -17,8 +17,8 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * <pre>{@code
  * Schemas schemas = Schemas.create(f);
- * ValidationResult result = schemas.validate("signUp", request);
- * if (!result.isValid()) return badRequest(result.flatten());
+ * SchemaResult result = schemas.validate("signUp", request);
+ * if (!result.isValid()) return badRequest(result.getFlattened());
  * }</pre>
  */
 public final class Schemas implements AutoCloseable {
@@ -68,11 +68,11 @@ public final class Schemas implements AutoCloseable {
         return options.handle(context, key, store.entry(key) != null);
     }
 
-    public ValidationResult validate(String key, Object value) {
+    public SchemaResult validate(String key, Object value) {
         return get(key).validate(value);
     }
 
-    public ValidationResult validate(String key, Object value, Map<String, Object> context) {
+    public SchemaResult validate(String key, Object value, Map<String, Object> context) {
         return get(key).validate(value, context);
     }
 
@@ -84,7 +84,7 @@ public final class Schemas implements AutoCloseable {
         return get(key).isValid(value, context);
     }
 
-    /** The value, or a {@link SchemaValidationException} with the issues found. */
+    /** The value, or a {@link SchemaException} with the issues found. */
     public Object parse(String key, Object value) {
         return get(key).parse(value);
     }
@@ -109,7 +109,7 @@ public final class Schemas implements AutoCloseable {
         return get(key).parseAsync(value, context);
     }
 
-    /** The value as the rules read it, converted to a type, or a {@link SchemaValidationException}. */
+    /** The value as the rules read it, converted to a type, or a {@link SchemaException}. */
     public <T> T parse(String key, Object value, Class<T> type) {
         return get(key).parse(value, type);
     }
@@ -142,7 +142,7 @@ public final class Schemas implements AutoCloseable {
      * Any list of issues by field, for an error response: a result's and an application's own, as
      * {@link SchemaIssue#of} makes them, after {@link #orderIssues}.
      */
-    public static FlattenedIssues flatten(List<? extends SchemaIssue> issues) {
+    public static FlattenedIssues flattenIssues(List<? extends SchemaIssue> issues) {
         return FlattenedIssues.of(issues);
     }
 

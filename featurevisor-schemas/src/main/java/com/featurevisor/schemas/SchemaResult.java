@@ -8,11 +8,11 @@ import java.util.List;
 import java.util.Map;
 
 /** What validating a value found: the value when it passes, or its issues. */
-public final class ValidationResult {
+public final class SchemaResult {
     private final Object value;
     private final List<SchemaIssue> issues;
 
-    ValidationResult(Object value, List<SchemaIssue> issues) {
+    SchemaResult(Object value, List<SchemaIssue> issues) {
         this.value = value;
         this.issues = issues.isEmpty() ? Collections.<SchemaIssue>emptyList() : Collections.unmodifiableList(issues);
     }
@@ -47,10 +47,10 @@ public final class ValidationResult {
     }
 
     /** The issues by field, for showing them next to inputs or in an error response. */
-    public FlattenedIssues flatten() { return FlattenedIssues.of(issues); }
+    public FlattenedIssues getFlattened() { return FlattenedIssues.of(issues); }
 
     @Override
     public String toString() {
-        return isValid() ? "ValidationResult{valid}" : "ValidationResult" + issues;
+        return isValid() ? "SchemaResult{valid}" : "SchemaResult" + issues;
     }
 }

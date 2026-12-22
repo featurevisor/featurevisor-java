@@ -7,13 +7,13 @@ import java.util.List;
  * What a form has yet to fill: every field required now, by dots with each row's index, such as
  * {@code guests.1.email}, and those of them without a value.
  */
-public final class Progress {
-    static final Progress NONE = new Progress(List.of(), List.of());
+public final class SchemaProgress {
+    static final SchemaProgress NONE = new SchemaProgress(List.of(), List.of());
 
     private final List<String> required;
     private final List<String> missing;
 
-    Progress(List<String> required, List<String> missing) {
+    SchemaProgress(List<String> required, List<String> missing) {
         this.required = Collections.unmodifiableList(required);
         this.missing = Collections.unmodifiableList(missing);
     }
@@ -26,12 +26,12 @@ public final class Progress {
 
     @Override
     public boolean equals(Object other) {
-        return other instanceof Progress && required.equals(((Progress) other).required) && missing.equals(((Progress) other).missing);
+        return other instanceof SchemaProgress && required.equals(((SchemaProgress) other).required) && missing.equals(((SchemaProgress) other).missing);
     }
 
     @Override
     public int hashCode() { return 31 * required.hashCode() + missing.hashCode(); }
 
     @Override
-    public String toString() { return "Progress{required=" + required + ", missing=" + missing + "}"; }
+    public String toString() { return "SchemaProgress{required=" + required + ", missing=" + missing + "}"; }
 }

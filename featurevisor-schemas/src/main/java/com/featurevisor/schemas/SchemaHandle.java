@@ -27,7 +27,7 @@ import java.util.function.Supplier;
  *
  * <pre>{@code
  * SchemaHandle signUp = schemas.get("signUp");
- * ValidationResult result = signUp.validate(request);
+ * SchemaResult result = signUp.validate(request);
  * FieldConstraints email = signUp.field("email").getConstraints();
  * }</pre>
  */
@@ -209,7 +209,7 @@ public final class SchemaHandle {
     // Validation
 
     /** Validates a value: maps, lists and primitives, a Jackson {@code JsonNode}, or an object Jackson can convert. */
-    public ValidationResult validate(Object value) {
+    public SchemaResult validate(Object value) {
         return validate(value, null);
     }
 
@@ -218,7 +218,7 @@ public final class SchemaHandle {
      * that answer later are waited for, so prefer {@link #validateAsync} for those
      * where blocking a thread matters.
      */
-    public ValidationResult validate(Object value, Map<String, Object> context) {
+    public SchemaResult validate(Object value, Map<String, Object> context) {
         Object input;
         try {
             input = Json.plain(value);
@@ -230,7 +230,7 @@ public final class SchemaHandle {
         List<Check> checks = located == null ? List.of() : checks();
         // Rules that answer at once make no future.
         if (checks.isEmpty()) return result(value, input, answered.read, answered.run.issues);
-        CompletableFuture<ValidationResult> result = runChecks(value, input, answered.read, context, answered.run, located, checks);
+        CompletableFuture<SchemaResult> result = runChecks(value, input, answered.read, context, answered.run, located, checks);
         try {
             return result.get();
         } catch (InterruptedException interrupted) {
@@ -245,7 +245,7 @@ public final class SchemaHandle {
         }
     }
 
-    public CompletableFuture<ValidationResult> validateAsync(Object value) {
+    public CompletableFuture<SchemaResult> validateAsync(Object value) {
         return validateAsync(value, null);
     }
 
@@ -254,7 +254,7 @@ public final class SchemaHandle {
      * rules and checks that answer at once run on the calling thread. Cancelling the
      * future stops waiting for the checks, and does not reach the application's own work.
      */
-    public CompletableFuture<ValidationResult> validateAsync(Object value, Map<String, Object> context) {
+    public CompletableFuture<SchemaResult> validateAsync(Object value, Map<String, Object> context) {
         Object input;
         try {
             input = Json.plain(value);
@@ -276,10 +276,10 @@ public final class SchemaHandle {
     }
 
     /** A value too deep to read, or with two keys that read alike, is no value a rule can judge, so it fails closed. */
-    private ValidationResult unreadable(Object value) {
+    private SchemaResult unreadable(Object value) {
         Position root = new Position(new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), null);
         String message = Messages.defaultMessage("refineError", new LinkedHashMap<>(), root);
-        return new ValidationResult(value,
+        return new SchemaResult(value,
             List.of(new SchemaIssue(message, new ArrayList<>(), "refineError", new LinkedHashMap<>(), key, null)));
     }
 
@@ -287,10 +287,10 @@ public final class SchemaHandle {
      * A validation's result: the value as the rules read it when it passes, which is the value given where
      * they read all of it as it is, a request object included, and the value given otherwise.
      */
-    private static ValidationResult result(Object value, Object input, Object read, List<SchemaIssue> issues) {
-        if (!issues.isEmpty()) return new ValidationResult(value, issues);
+    private static SchemaResult result(Object value, Object input, Object read, List<SchemaIssue> issues) {
+        if (!issues.isEmpty()) return new SchemaResult(value, issues);
         boolean same = read == input || (read instanceof String && read.equals(input));
-        return new ValidationResult(same ? value : read, issues);
+        return new SchemaResult(same ? value : read, issues);
     }
 
     public boolean isValid(Object value) {
@@ -303,7 +303,7 @@ public final class SchemaHandle {
 
     /**
      * The value as the rules read it, converted to a type with Jackson, so a handler gets its own class, whether
-     * the rules changed the value or not. A {@link SchemaValidationException} with the issues found when it
+     * the rules changed the value or not. A {@link SchemaException} with the issues found when it
      * does not pass, and an {@link IllegalArgumentException} when the value cannot become the type.
      */
     public <T> T parse(Object value, Class<T> type) {
@@ -322,7 +322,7 @@ public final class SchemaHandle {
         return Json.convert(parse(value, context), type);
     }
 
-    /** The value as the rules read it, or a {@link SchemaValidationException} with the issues found. */
+    /** The value as the rules read it, or a {@link SchemaException} with the issues found. */
     public Object parse(Object value) {
         return parse(value, (Map<String, Object>) null);
     }
@@ -333,17 +333,17 @@ public final class SchemaHandle {
     }
 
     public CompletableFuture<Boolean> isValidAsync(Object value, Map<String, Object> context) {
-        return validateAsync(value, context).thenApply(ValidationResult::isValid);
+        return validateAsync(value, context).thenApply(SchemaResult::isValid);
     }
 
-    /** The value as the rules read it, or a future that fails with a {@link SchemaValidationException}. */
+    /** The value as the rules read it, or a future that fails with a {@link SchemaException}. */
     public CompletableFuture<Object> parseAsync(Object value) {
         return parseAsync(value, (Map<String, Object>) null);
     }
 
     public CompletableFuture<Object> parseAsync(Object value, Map<String, Object> context) {
         return validateAsync(value, context).thenApply(result -> {
-            if (!result.isValid()) throw new SchemaValidationException(key, result.getIssues());
+            if (!result.isValid()) throw new SchemaException(key, result.getIssues());
             return result.getValue();
         });
     }
@@ -357,8 +357,8 @@ public final class SchemaHandle {
     }
 
     public Object parse(Object value, Map<String, Object> context) {
-        ValidationResult result = validate(value, context);
-        if (!result.isValid()) throw new SchemaValidationException(key, result.getIssues());
+        SchemaResult result = validate(value, context);
+        if (!result.isValid()) throw new SchemaException(key, result.getIssues());
         return result.getValue();
     }
 
@@ -701,7 +701,7 @@ public final class SchemaHandle {
         return answer instanceof Optional ? ((Optional<?>) answer).orElse(null) : answer;
     }
 
-    private CompletableFuture<ValidationResult> runChecks(Object original, Object plain, Object read, Map<String, Object> given,
+    private CompletableFuture<SchemaResult> runChecks(Object original, Object plain, Object read, Map<String, Object> given,
             Run run, Located located, List<Check> checks) {
         Map<String, Object> contextValue = run.sources().info.getContext();
         List<SchemaIssue> ruleIssues = new ArrayList<>(run.issues);
@@ -750,14 +750,14 @@ public final class SchemaHandle {
             }
         }
 
-        Supplier<ValidationResult> finish = () -> {
+        Supplier<SchemaResult> finish = () -> {
             List<SchemaIssue> issues = new ArrayList<>(ruleIssues);
             for (List<SchemaIssue> slot : slots) issues.addAll(slot);
             return result(original, plain, read, issues);
         };
         // Checks that answered at once have nothing left to wait for.
         if (pending.isEmpty()) return CompletableFuture.completedFuture(finish.get());
-        CompletableFuture<ValidationResult> result = CompletableFuture.allOf(pending.toArray(new CompletableFuture[0]))
+        CompletableFuture<SchemaResult> result = CompletableFuture.allOf(pending.toArray(new CompletableFuture[0]))
             .thenApply(done -> finish.get());
         // Cancelling the validation stops waiting for the checks. It does not reach the application's own work.
         result.whenComplete((done, error) -> {
@@ -1030,20 +1030,20 @@ public final class SchemaHandle {
      * of them without a value. It describes, and validates nothing. Without an input, the fields the
      * value itself requires, all missing.
      */
-    public Progress getProgress() {
+    public SchemaProgress getProgress() {
         return derive("progress", described -> {
             Store store = context.store;
             Resolver.Resolved root = store.resolve(key);
-            if (root == null) return Progress.NONE;
+            if (root == null) return SchemaProgress.NONE;
             return store.read(key, view == null ? null : view.context, scope -> {
                 Views.Adjust matching = Views.adjuster(store, scope);
                 Views.Adjust adjust = view != null ? Views.adjustOnce(matching, sharedOf(view, root.node).adjusted) : matching;
                 Store.Walk walk = view == null ? null : new Store.Walk(valuesOf(view, root.node, adjust), view.from, adjust);
                 Store.Location field = Store.locate(store, root.node, steps, List.of(), List.of(), walk);
-                if (field == null) return Progress.NONE;
+                if (field == null) return SchemaProgress.NONE;
                 return Views.progressOf(field.node, view != null ? field.value : new LinkedHashMap<String, Object>(), adjust, store);
             });
-        }, Progress.NONE, false);
+        }, SchemaProgress.NONE, false);
     }
 
     /** Whether the field does not apply now, itself or with one it sits in: not judged, and not sent. */

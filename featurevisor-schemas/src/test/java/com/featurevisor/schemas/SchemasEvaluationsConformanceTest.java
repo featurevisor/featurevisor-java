@@ -85,7 +85,7 @@ class SchemasEvaluationsConformanceTest {
                 observations.add(observation);
             })) != null, name);
             Schemas s = Schemas.create(f);
-            ValidationResult result = s.get(testCase.get("schema").asText()).validate(JSON.convertValue(testCase.get("value"), Object.class));
+            SchemaResult result = s.get(testCase.get("schema").asText()).validate(JSON.convertValue(testCase.get("value"), Object.class));
 
             List<Map<String, Object>> expectedIssues = JSON.convertValue(testCase.get("issues"), List.class);
             List<Map<String, Object>> actualIssues = new ArrayList<>();

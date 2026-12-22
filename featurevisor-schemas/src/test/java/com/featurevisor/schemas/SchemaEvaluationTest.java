@@ -133,7 +133,7 @@ class SchemaEvaluationTest {
         SchemaHandle signUp = s.get("signUp", new HandleOptions().refine(
             Refinement.of("notTaken", "email", (value, info) -> !"taken@example.com".equals(value)).reads("country")));
 
-        ValidationResult result = signUp.withInput(Map.of("country", "NL")).field("email").validate("taken@example.com");
+        SchemaResult result = signUp.withInput(Map.of("country", "NL")).field("email").validate("taken@example.com");
 
         assertEquals(List.of("refine"), result.getIssues().stream().map(SchemaIssue::getCode).collect(java.util.stream.Collectors.toList()));
         // The rules answer once. The issues the check's reads have are read, not answered.
@@ -148,11 +148,11 @@ class SchemaEvaluationTest {
                 "schema".equals(evaluation.getType()) && turn[0] != null ? evaluation.copy().reason(turn[0]) : evaluation)));
 
         turn[0] = "valid";
-        ValidationResult passed = s.get("signUp").validate(Map.of("email", "a"));
+        SchemaResult passed = s.get("signUp").validate(Map.of("email", "a"));
         assertTrue(passed.isValid());
 
         turn[0] = "invalid";
-        ValidationResult failed = s.get("signUp").validate(Map.of("email", "ada@example.com"));
+        SchemaResult failed = s.get("signUp").validate(Map.of("email", "ada@example.com"));
         assertEquals(1, failed.getIssues().size());
         assertEquals("refineError", failed.getIssues().get(0).getCode());
         assertEquals(List.of(), failed.getIssues().get(0).getPath());
@@ -165,7 +165,7 @@ class SchemaEvaluationTest {
         Schemas s = Schemas.create(instance(true, diagnostics, new FeaturevisorModule("audit")
             .observeEvaluation((evaluation, options) -> seen.add(evaluation.getReason()))));
 
-        ValidationResult result = s.get("signUp").validate(Map.of("email", "ada@example.com"));
+        SchemaResult result = s.get("signUp").validate(Map.of("email", "ada@example.com"));
 
         assertEquals(1, result.getIssues().size());
         assertEquals("refineError", result.getIssues().get(0).getCode());
@@ -182,7 +182,7 @@ class SchemaEvaluationTest {
             new FeaturevisorModule("broken").afterEvaluation((evaluation, options) -> "schema".equals(evaluation.getType()) ? null : evaluation),
             new FeaturevisorModule("audit").observeEvaluation((evaluation, options) -> seen.add(evaluation.getReason()))));
 
-        ValidationResult result = s.get("signUp").validate(Map.of("email", "ada@example.com"));
+        SchemaResult result = s.get("signUp").validate(Map.of("email", "ada@example.com"));
 
         assertEquals(List.of("refineError"), result.getIssues().stream().map(SchemaIssue::getCode).collect(java.util.stream.Collectors.toList()));
         assertEquals(1, count(diagnostics, "evaluation_error"));
@@ -192,9 +192,9 @@ class SchemaEvaluationTest {
     @Test
     void wordsTheIssueOfAValueFailedClosedThroughTheApplicationsTranslator() throws Exception {
         Schemas s = Schemas.create(instance(true, new ArrayList<>()),
-            new SchemasOptions().translator((issue, info) -> "translated " + issue.getCode()));
+            new SchemasOptions().translate((issue, info) -> "translated " + issue.getCode()));
 
-        ValidationResult result = s.get("signUp").validate(Map.of("email", "ada@example.com"));
+        SchemaResult result = s.get("signUp").validate(Map.of("email", "ada@example.com"));
 
         assertEquals(1, result.getIssues().size());
         assertEquals("refineError", result.getIssues().get(0).getCode());
@@ -205,18 +205,18 @@ class SchemaEvaluationTest {
     void stopsWordingIssuesOnceAConditionFailedAndNeverThrowsAnApplicationErrorAfterIt() throws Exception {
         AtomicInteger worded = new AtomicInteger();
         List<String> diagnostics = new ArrayList<>();
-        Schemas s = Schemas.create(instance(true, diagnostics), new SchemasOptions().translator((issue, info) -> {
+        Schemas s = Schemas.create(instance(true, diagnostics), new SchemasOptions().translate((issue, info) -> {
             worded.incrementAndGet();
             if (!issue.getCode().equals("refineError")) throw new IllegalStateException("translator broke");
             return null;
         }));
 
         // The value has an issue of its own, which nobody words once the cycle failed the evaluation.
-        ValidationResult whole = s.get("signUp").validate(Map.of("email", "a"));
+        SchemaResult whole = s.get("signUp").validate(Map.of("email", "a"));
         // In a view too, where a mutation's condition is matched while the field is located.
-        ValidationResult field = s.get("signUp").withInput(Map.of("country", "NL")).field("email").validate("a");
+        SchemaResult field = s.get("signUp").withInput(Map.of("country", "NL")).field("email").validate("a");
 
-        for (ValidationResult result : List.of(whole, field)) {
+        for (SchemaResult result : List.of(whole, field)) {
             assertEquals(List.of("refineError"), result.getIssues().stream().map(SchemaIssue::getCode).collect(java.util.stream.Collectors.toList()));
         }
         assertEquals(2, worded.get());
@@ -225,7 +225,7 @@ class SchemaEvaluationTest {
 
     @Test
     void aTranslatorErrorOnTheRootIssueOfAValueFailedClosedReachesTheCaller() throws Exception {
-        Schemas s = Schemas.create(instance(true, new ArrayList<>()), new SchemasOptions().translator((issue, info) -> {
+        Schemas s = Schemas.create(instance(true, new ArrayList<>()), new SchemasOptions().translate((issue, info) -> {
             throw new IllegalStateException("translator broke on " + issue.getCode());
         }));
 
@@ -241,7 +241,7 @@ class SchemaEvaluationTest {
         List<String> seen = new ArrayList<>();
         Featurevisor f = instance(false, new ArrayList<>(), new FeaturevisorModule("audit")
             .observeEvaluation((evaluation, options) -> seen.add(evaluation.getReason())));
-        Schemas s = Schemas.create(f, new SchemasOptions().translator((issue, info) -> {
+        Schemas s = Schemas.create(f, new SchemasOptions().translate((issue, info) -> {
             throw new IllegalStateException("translator broke");
         }));
 
@@ -282,7 +282,7 @@ class SchemaEvaluationTest {
 
         // The copy keeps the package's reason text, its key and its details, so the result follows.
         assertTrue(s.get("signUp").validate(Map.of("email", "ada@example.com")).isValid());
-        ValidationResult invalid = s.get("signUp").validate(Map.of("email", "a"));
+        SchemaResult invalid = s.get("signUp").validate(Map.of("email", "a"));
         assertEquals(List.of("minLength"), invalid.getIssues().stream().map(SchemaIssue::getCode).collect(java.util.stream.Collectors.toList()));
         assertEquals(List.of("email"), invalid.getIssues().get(0).getPath());
 
@@ -301,7 +301,7 @@ class SchemaEvaluationTest {
             return evaluation;
         })));
 
-        ValidationResult written = s.get("signUp").validate(Map.of("email", "ada@example.com"));
+        SchemaResult written = s.get("signUp").validate(Map.of("email", "ada@example.com"));
         assertEquals("refineError", written.getIssues().get(0).getCode());
         assertEquals(1, count(diagnostics, "evaluation_error"));
 
