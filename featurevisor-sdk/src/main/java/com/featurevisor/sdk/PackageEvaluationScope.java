@@ -24,4 +24,17 @@ public interface PackageEvaluationScope {
     default boolean matchConditions(Object conditions) {
         return matchConditions(conditions, Collections.emptyMap());
     }
+
+    /**
+     * Reads what a condition's {@code valueFrom} reads, in the same session: {@code { attribute }}
+     * from the context, {@code { variable, path }} for a global variable or
+     * {@code { feature, variable, path }} for a feature's, with sticky values and modules, as a
+     * dependency of the entry. {@link ConditionReader#ABSENT} when there is no value, which differs
+     * from {@code null}, a value that is there. A read that cannot be answered, such as a
+     * dependency cycle, fails the whole of {@link FeaturevisorModuleApi#evaluate}, and only
+     * itself in {@link FeaturevisorModuleApi#read}, which reports it and answers no value.
+     */
+    default Object read(Map<String, Object> source) {
+        throw new UnsupportedOperationException("This scope cannot read values");
+    }
 }

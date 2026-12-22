@@ -734,6 +734,53 @@ public class CLIReportingTest {
             + "\"settings\":{\"type\":\"object\",\"defaultValue\":{\"nullable\":null}}}}";
     }
 
+    @Test
+    void aSpecLintRefusesFailsEveryCaseWithItsOwnRefusalsWithoutBuildingAndTheOthersRun(@TempDir Path project) throws Exception {
+        // A matrix value in a description that nothing defines, which the runner's own preflight would not catch.
+        var own = "{\"path\":[\"assertions\",0,\"description\"],\"message\":\"Unknown matrix value \\\"row.plan\\\"\"}";
+        var spec = "{\"path\":[],\"message\":\"Another thing\"}";
+        var notRun = "{\"path\":[\"assertions\",1],\"message\":\"Not run, since lint refuses this spec at assertions.0.description\"}";
+        var tests = "[{\"segment\":\"all\",\"assertions\":["
+            + "{\"description\":\"The ${{ row.plan }} plan\",\"expectedToMatch\":true,\"_case\":{\"id\":\"first\",\"refusal\":[" + own + "," + spec + "]}},"
+            + "{\"description\":\"Another\",\"expectedToMatch\":true,\"_case\":{\"id\":\"second\",\"refusal\":[" + notRun + "," + spec + "]}},"
+            // A listing from before the field has none, so the case takes every refusal of the spec.
+            + "{\"description\":\"Third\",\"expectedToMatch\":true,\"_case\":{\"id\":\"third\"}}],"
+            + "\"_test\":{\"source\":\"tests/segments/paidMatrix.spec.yml\",\"set\":null,\"entityType\":\"segment\","
+            + "\"refusal\":[" + own + "," + spec + "]}},"
+            + "{\"segment\":\"all\",\"assertions\":[{\"expectedToMatch\":true}],"
+            + "\"_test\":{\"source\":\"tests/segments/all.spec.yml\",\"set\":null,\"entityType\":\"segment\"}}]";
+        CLI cli = new CLI((directory, command) -> {
+            if (command.contains(" config ")) return "{\"environments\":false}";
+            if (command.contains("--targets")) return "[]";
+            if (command.contains("--segments")) return "[{\"key\":\"all\",\"conditions\":\"*\"}]";
+            if (command.contains(" build ")) return "{\"schemaVersion\":\"2\",\"revision\":\"refused\",\"segments\":{},\"features\":{}}";
+            return executionProtocol(tests);
+        });
+        Execution execution = execute(cli, "test", "--json", "--projectDirectoryPath=" + project);
+        assertEquals(1, execution.code);
+        JsonNode report = json.readTree(execution.stdout);
+        assertFalse(report.get("passed").asBoolean());
+        JsonNode refused = report.at("/results/0/cases");
+        assertEquals(3, refused.size());
+        for (JsonNode each : refused) assertFalse(each.get("passed").asBoolean());
+        String first = "tests/segments/paidMatrix.spec.yml, assertions.0.description: Unknown matrix value \"row.plan\"";
+        String another = "tests/segments/paidMatrix.spec.yml: Another thing";
+        // The first case has its own refusals and the spec's, and the second the one that says nothing of it ran.
+        assertEquals(2, refused.get(0).get("errors").size());
+        assertEquals(first, refused.get(0).at("/errors/0/message").asText());
+        assertEquals(another, refused.get(0).at("/errors/1/message").asText());
+        assertEquals("invalid_test_spec", refused.get(0).at("/errors/0/details/code").asText());
+        assertEquals(2, refused.get(1).get("errors").size());
+        assertEquals("tests/segments/paidMatrix.spec.yml, assertions.1: Not run, since lint refuses this spec at assertions.0.description",
+            refused.get(1).at("/errors/0/message").asText());
+        assertEquals(another, refused.get(1).at("/errors/1/message").asText());
+        // A case without refusals of its own takes the spec's.
+        assertEquals(2, refused.get(2).get("errors").size());
+        assertEquals(first, refused.get(2).at("/errors/0/message").asText());
+        // The other spec runs as usual, and passes.
+        assertTrue(report.at("/results/1/cases/0/passed").asBoolean());
+    }
+
     private String executionProtocol(String tests) {
         return "{\"kind\":\"featurevisor.test-execution\",\"schemaVersion\":1,\"tests\":"
             + tests + "}";

@@ -33,7 +33,7 @@ class GlobalVariablesConformanceTest {
 
     @Test void evaluatesGlobalVariablesAndRequiredFeaturesFromSharedFixture() throws Exception {
         JsonNode root = fixture();
-        assertEquals(16, root.get("version").asInt());
+        assertEquals(17, root.get("version").asInt());
 
         JsonNode global = root.get("globalVariables");
         Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()

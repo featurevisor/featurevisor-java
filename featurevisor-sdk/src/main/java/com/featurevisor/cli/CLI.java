@@ -37,7 +37,7 @@ import com.featurevisor.sdk.FeaturevisorModule;
 @Command(
     name = "featurevisor",
     mixinStandardHelpOptions = true,
-    version = "5.3.0",
+    version = "5.4.0",
     description = "Featurevisor Java Library CLI - Test runner, benchmark, and distribution assessment",
     footer = {
         "Node.js owns project parsing, test expansion and datafile building; Java evaluates the inputs.",
@@ -1444,6 +1444,24 @@ public class CLI implements java.util.concurrent.Callable<Integer> {
             );
             @SuppressWarnings("unchecked") List<Map<String, Object>> assertions = test.get("assertions") instanceof List
                 ? (List<Map<String, Object>>) test.get("assertions") : Collections.emptyList();
+            List<Map<String, Object>> refusal = refusalOf(metadata);
+            if (!refusal.isEmpty()) {
+                // A spec lint refuses fails every case without building anything for it, and the others run.
+                @SuppressWarnings("unchecked") List<Map<String, Object>> cases = (List<Map<String, Object>>) spec.get("cases");
+                List<Map<String, Object>> refused = assertions.isEmpty() ? List.of(new LinkedHashMap<>()) : assertions;
+                int refusedIndex = 0;
+                for (Map<String, Object> assertion : refused) {
+                    // Each case carries the refusals that belong to it, and one without any takes the spec's all.
+                    Object own = assertion.get("_case") instanceof Map ? ((Map<?, ?>) assertion.get("_case")).get("refusal") : null;
+                    List<Map<String, Object>> owned = own instanceof List ? refusalOf(Map.of("refusal", own)) : List.of();
+                    TestResult result = refusedResult(metadata, owned.isEmpty() ? refusal : owned, type, refusedIndex);
+                    cases.add(reportCase(type, assertion, refusedIndex, reportSet, result));
+                    refusedIndex++;
+                }
+                spec.put("passed", false);
+                appendReportSpec(report, spec);
+                continue;
+            }
             int assertionIndex = 0;
             for (Map<String, Object> assertion : assertions) {
                 if (!assertionMatchesTargets(type, assertion)) {
@@ -1465,6 +1483,35 @@ public class CLI implements java.util.concurrent.Callable<Integer> {
         }
     }
 
+    /** What lint refused in a spec, each a path and a message, which the protocol's {@code _test.refusal} holds. */
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> refusalOf(Map<String, Object> metadata) {
+        List<Map<String, Object>> found = new ArrayList<>();
+        if (metadata.get("refusal") instanceof List) {
+            for (Object each : (List<?>) metadata.get("refusal")) if (each instanceof Map) found.add((Map<String, Object>) each);
+        }
+        return found;
+    }
+
+    /** A refused spec's case: one error for each thing lint said, worded as the source, the path and lint's message. */
+    private TestResult refusedResult(Map<String, Object> metadata, List<Map<String, Object>> refusal, String type, int index) {
+        StringBuilder messages = new StringBuilder();
+        List<TestError> errors = new ArrayList<>();
+        String source = String.valueOf(metadata.getOrDefault("source", ""));
+        for (Map<String, Object> entry : refusal) {
+            List<Object> path = entry.get("path") instanceof List ? new ArrayList<>((List<?>) entry.get("path")) : new ArrayList<>();
+            StringBuilder joined = new StringBuilder();
+            for (Object step : path) joined.append(joined.length() == 0 ? "" : ".").append(step);
+            String message = source + (path.isEmpty() ? "" : ", " + joined) + ": " + entry.get("message");
+            messages.append("      \u2718 ").append(message).append("\n");
+            // The report adds the assertion's own place, so it is taken off a path that starts with it.
+            List<Object> relative = path;
+            if (!type.equals("scenario") && path.size() >= 2 && "assertions".equals(path.get(0))) relative = new ArrayList<>(path.subList(2, path.size()));
+            errors.add(new TestError(message, "spec", relative, null, null, linkedMap("code", "invalid_test_spec")));
+        }
+        return new TestResult(true, messages.toString(), 0, errors);
+    }
+
     /** The owner a spec names: a feature, segment, variable, scenario or schema. */
     private static String testType(Map<String, Object> test) {
         if (test.containsKey("scenario")) return "scenario";
@@ -1483,6 +1530,9 @@ public class CLI implements java.util.concurrent.Callable<Integer> {
             if (discriminators != 1) {
                 throw new IOException("Test specification requires exactly one of feature, segment, variable, scenario, or schema");
             }
+            @SuppressWarnings("unchecked") Map<String, Object> metadata = test.get("_test") instanceof Map
+                ? (Map<String, Object>) test.get("_test") : Collections.emptyMap();
+            if (!refusalOf(metadata).isEmpty()) continue;
             if (!(test.get("assertions") instanceof List) || ((List<?>) test.get("assertions")).isEmpty()) {
                 throw new IOException("Test specification requires assertions");
             }
@@ -1599,10 +1649,27 @@ public class CLI implements java.util.concurrent.Callable<Integer> {
             messages.append("      ✘ ").append(message).append("\n");
             errors.add(new TestError(message, "schema", Collections.emptyList(), values[0], values[1], null));
         };
+        // What a form reads at each expected field, through `withInput`, compared once validated.
+        List<Map<String, Object>> constraintsFound = Collections.emptyList();
+        List<List<Object>> excludedFound = Collections.emptyList();
         Map<String, Object> schemas = datafile.getSection("schemas");
         if (schemas == null || !schemas.containsKey(schema)) {
-            fail.accept("Target \"" + assertion.get("target") + "\" does not deliver schema \"" + schema
-                + "\". Tag the schema for it, or list it in its includeSchemas.", new Object[] {schema, null});
+            Object target = assertion.get("target");
+            Object environment = assertion.get("environment");
+            String why;
+            if (target != null && "2".equals(datafile.getSchemaVersion())) {
+                why = "Target \"" + target + "\" builds datafiles with schema \"2\", which carry no schemas. Test schema \"" + schema
+                    + "\" without a target, or with one that builds schema \"4\".";
+            } else if (target != null) {
+                why = "Target \"" + target + "\" does not deliver schema \"" + schema
+                    + "\". Tag the schema for it, or list it in its includeSchemas.";
+            } else {
+                // A datafile without a target carries every schema, so this one could not be read.
+                why = "The datafile" + (environment instanceof String ? " for environment \"" + environment + "\"" : "") + " lacks schema \""
+                    + schema + "\", since its file could not be read. Run lint to see why.";
+            }
+            fail.accept(why, new Object[] {schema, null});
+            compareConstraints(assertion, constraintsFound, fail);
             return new TestResult(true, messages.toString(), 0, errors);
         }
         SchemaSpecValidator validator = schemaSpecValidator();
@@ -1617,10 +1684,30 @@ public class CLI implements java.util.concurrent.Callable<Integer> {
         Featurevisor sdk = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
             .datafile(datafile)
             .context(context)
+            .stickyFeatures((Map<String, Object>) assertion.get("stickyFeatures"))
+            .stickyVariables((Map<String, Object>) assertion.get("stickyVariables"))
             .logLevel(FeaturevisorLogLevel.FATAL));
         List<Map<String, Object>> issues;
         try {
             issues = validator.validate(sdk, schema, assertion.get("value"));
+            if (assertion.get("expectedConstraints") instanceof List) {
+                List<Object> paths = new ArrayList<>();
+                for (Object expected : (List<?>) assertion.get("expectedConstraints")) {
+                    paths.add(expected instanceof Map ? ((Map<?, ?>) expected).get("path") : null);
+                }
+                try {
+                    constraintsFound = validator.constraints(sdk, schema, assertion.get("value"), paths);
+                } catch (IllegalArgumentException | UnsupportedOperationException unreadable) {
+                    fail.accept(unreadable.getMessage(), new Object[] {assertion.get("expectedConstraints"), null});
+                }
+            }
+            if (assertion.get("expectedExcluded") instanceof List) {
+                try {
+                    excludedFound = validator.excluded(sdk, schema, assertion.get("value"));
+                } catch (IllegalArgumentException | UnsupportedOperationException unreadable) {
+                    fail.accept(unreadable.getMessage(), new Object[] {assertion.get("expectedExcluded"), null});
+                }
+            }
         } finally {
             sdk.close();
         }
@@ -1661,7 +1748,60 @@ public class CLI implements java.util.concurrent.Callable<Integer> {
                 fail.accept(message.toString(), new Object[] {assertion.get("expectedIssues"), issues});
             }
         }
+        compareConstraints(assertion, constraintsFound, fail);
+        compareExcluded(assertion, excludedFound, fail);
         return new TestResult(!errors.isEmpty(), messages.toString(), 0, errors);
+    }
+
+    /** Compares the fields a spec expects to be excluded with those found, as sets of paths, listing what is missing first. */
+    private void compareExcluded(Map<String, Object> assertion, List<List<Object>> found,
+            java.util.function.BiConsumer<String, Object[]> fail) {
+        if (!(assertion.get("expectedExcluded") instanceof List)) return;
+        List<String> expected = new ArrayList<>();
+        for (Object path : (List<?>) assertion.get("expectedExcluded")) expected.add(compactJson(path));
+        List<String> got = new ArrayList<>();
+        for (List<Object> path : found) got.add(compactJson(path));
+        StringBuilder lines = new StringBuilder();
+        for (String path : expected) if (!got.contains(path)) lines.append("\n       missing: ").append(path);
+        for (String path : got) if (!expected.contains(path)) lines.append("\n       unexpected: ").append(path);
+        if (lines.length() > 0) {
+            fail.accept("The excluded fields differ from expectedExcluded:" + lines, new Object[] {assertion.get("expectedExcluded"), found});
+        }
+    }
+
+    /**
+     * Compares the constraints a spec expects with those found, which only the members it names, and
+     * {@code required: false} for a field nothing requires. Fails once for them all.
+     */
+    private void compareConstraints(Map<String, Object> assertion, List<Map<String, Object>> found,
+            java.util.function.BiConsumer<String, Object[]> fail) {
+        if (!(assertion.get("expectedConstraints") instanceof List)) return;
+        List<?> expectedList = (List<?>) assertion.get("expectedConstraints");
+        StringBuilder lines = new StringBuilder();
+        for (int index = 0; index < expectedList.size(); index++) {
+            if (!(expectedList.get(index) instanceof Map)) continue;
+            Map<?, ?> expected = (Map<?, ?>) expectedList.get(index);
+            if (index < found.size() && found.get(index) == null) {
+                lines.append("\n       ").append(compactJson(expected.get("path"))).append(" names no field");
+                continue;
+            }
+            Map<String, Object> actual = index < found.size() ? found.get(index) : Collections.emptyMap();
+            // In one fixed order, which a map without order cannot keep as the spec wrote it.
+            for (String member : Arrays.asList("required", "minLength", "maxLength", "min", "max", "step", "multiple", "minItems", "maxItems")) {
+                if (!expected.containsKey(member)) continue;
+                Object want = expected.get(member);
+                Object got = actual.get(member);
+                if ("required".equals(member) && got == null) got = false;
+                if (got == null || want == null ? got != want : !jsonEquals(want, got)) {
+                    lines.append("\n       ").append(compactJson(expected.get("path"))).append(' ').append(member)
+                        .append(": expected ").append(compactJson(want)).append(", found ")
+                        .append(got == null ? "undefined" : compactJson(got));
+                }
+            }
+        }
+        if (lines.length() > 0) {
+            fail.accept("The constraints differ from expectedConstraints:" + lines, new Object[] {assertion.get("expectedConstraints"), found});
+        }
     }
 
     /** Whether an issue has every field an expected issue gives, params by JSON equality. */

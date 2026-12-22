@@ -27,14 +27,46 @@ public final class HandleOptions {
         return put(field, code, template);
     }
 
-    public HandleOptions message(String field, String code, SchemaMessage message) {
+    /** Words one code at one field with a function. */
+    public HandleOptions message(String field, String code, Message message) {
         return put(field, code, message);
     }
 
+    /**
+     * A form's messages in the shape a schema's own {@code messages} have, the same as JavaScript takes: a key
+     * holding a message, text or a {@link Message}, is an issue code, and a key holding a map is a field
+     * path, read as {@link SchemaHandle#field} reads one. So {@code "address.city"} written out and
+     * {@code address} holding {@code city} word the same field, and {@code items[]} or {@code []} words every item.
+     */
+    public HandleOptions messages(Map<String, ?> messages) {
+        return nested(new ArrayList<>(), messages);
+    }
+
     @SuppressWarnings("unchecked")
+    private HandleOptions nested(List<String> at, Map<String, ?> messages) {
+        for (Map.Entry<String, ?> entry : messages.entrySet()) {
+            Object each = entry.getValue();
+            if (each instanceof Map) {
+                List<String> inside = new ArrayList<>(at);
+                inside.addAll(Paths.messagePath(entry.getKey()));
+                nested(inside, (Map<String, ?>) each);
+            } else if (each instanceof String || each instanceof Message) {
+                put(at, entry.getKey(), each);
+            } else {
+                throw new IllegalArgumentException("The message for " + entry.getKey() + " is neither text, a Message nor a map of fields");
+            }
+        }
+        return this;
+    }
+
     private HandleOptions put(String field, String code, Object message) {
+        return put(Paths.messagePath(field), code, message);
+    }
+
+    @SuppressWarnings("unchecked")
+    private HandleOptions put(List<String> steps, String code, Object message) {
         Map<String, Object> node = messages;
-        for (String step : Paths.messagePath(field)) {
+        for (String step : steps) {
             Object child = node.get(step);
             if (!(child instanceof Map)) {
                 child = new LinkedHashMap<String, Object>();
@@ -46,38 +78,41 @@ public final class HandleOptions {
         return this;
     }
 
+    /** Adds checks in code. */
     public HandleOptions refine(Refinement... refinements) {
         Collections.addAll(this.refinements, refinements);
         return this;
     }
 
+    /** Adds sources of choices. */
     public HandleOptions optionSource(OptionSource... sources) {
         Collections.addAll(this.optionSources, sources);
         return this;
     }
 
     /**
-     * The handles made from this object, by the instance that made them and the schema's key. The map
-     * lives with this object, so options that are no longer used take their handles with them.
+     * What a handle reads of these options. It does not lead back to them, so an instance can keep its handles
+     * under the options object and still let both go.
      */
-    private final Map<SchemaHandle.Context, Map<String, SchemaHandle>> handles =
-        Collections.synchronizedMap(new java.util.WeakHashMap<>());
+    static final class Form {
+        private final Map<String, Object> messages;
+        private final List<Refinement> refinements;
+        private final List<OptionSource> optionSources;
 
-    SchemaHandle handle(SchemaHandle.Context context, String key, boolean keep) {
-        synchronized (handles) {
-            Map<String, SchemaHandle> byKey = handles.get(context);
-            SchemaHandle handle = byKey == null ? null : byKey.get(key);
-            if (handle != null) return handle;
-            handle = new SchemaHandle(context, key, this);
-            if (keep) {
-                if (byKey == null) handles.put(context, byKey = new java.util.HashMap<>());
-                byKey.put(key, handle);
-            }
-            return handle;
+        private Form(HandleOptions options) {
+            this.messages = options.messages;
+            this.refinements = options.refinements;
+            this.optionSources = options.optionSources;
         }
+
+        Map<String, Object> getMessages() { return messages; }
+        List<Refinement> getRefinements() { return refinements; }
+        List<OptionSource> getOptionSources() { return optionSources; }
+    }
+
+    Form form() {
+        return new Form(this);
     }
 
     Map<String, Object> getMessages() { return messages; }
-    List<Refinement> getRefinements() { return refinements; }
-    List<OptionSource> getOptionSources() { return optionSources; }
 }

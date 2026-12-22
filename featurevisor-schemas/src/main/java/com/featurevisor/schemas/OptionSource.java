@@ -24,6 +24,7 @@ public final class OptionSource {
         List<?> search(String query, CheckInfo info);
     }
 
+    /** As {@link Search}, answering later. */
     @FunctionalInterface
     public interface AsyncSearch {
         CompletionStage<? extends List<?>> search(String query, CheckInfo info);
@@ -38,6 +39,7 @@ public final class OptionSource {
         Object lookup(Object value, CheckInfo info);
     }
 
+    /** As {@link Lookup}, answering later. */
     @FunctionalInterface
     public interface AsyncLookup {
         CompletionStage<?> lookup(Object value, CheckInfo info);
@@ -69,18 +71,22 @@ public final class OptionSource {
         return new OptionSource(key, path, Collections.emptyList(), null, null, null, null, null);
     }
 
+    /** A copy that suggests choices with this. */
     public OptionSource search(Search search) {
         return new OptionSource(key, path, reads, message, search, null, lookup, asyncLookup);
     }
 
+    /** A copy that suggests choices with this, answering later. */
     public OptionSource searchAsync(AsyncSearch search) {
         return new OptionSource(key, path, reads, message, null, search, lookup, asyncLookup);
     }
 
+    /** A copy that checks a value with this. */
     public OptionSource lookup(Lookup lookup) {
         return new OptionSource(key, path, reads, message, search, asyncSearch, lookup, null);
     }
 
+    /** A copy that checks a value with this, answering later. */
     public OptionSource lookupAsync(AsyncLookup lookup) {
         return new OptionSource(key, path, reads, message, search, asyncSearch, null, lookup);
     }
@@ -96,11 +102,17 @@ public final class OptionSource {
         return new OptionSource(key, path, reads, message, search, asyncSearch, lookup, asyncLookup);
     }
 
+    /** Names the source in its issue's {@code optionSource} param. */
     public String getKey() { return key; }
+    /** The path of its field. */
     public String getPath() { return path; }
+    /** The other fields it reads. */
     public List<String> getReads() { return reads; }
+    /** The message when a lookup finds nothing, or null. */
     public String getMessage() { return message; }
+    /** Whether it suggests choices. */
     public boolean canSearch() { return search != null || asyncSearch != null; }
+    /** Whether it checks values. */
     public boolean canLookup() { return lookup != null || asyncLookup != null; }
 
     Object runSearch(String query, CheckInfo info) {

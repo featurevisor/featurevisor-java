@@ -37,7 +37,7 @@ class PackageConditionsConformanceTest {
     void isTheVersionThisRunnerKnows() throws Exception {
         JsonNode fixture = fixture();
         assertEquals("featurevisor.sdk-package-conditions", fixture.get("kind").asText());
-        assertEquals(2, fixture.get("schemaVersion").asInt());
+        assertEquals(3, fixture.get("schemaVersion").asInt());
         assertTrue(fixture.get("cases").size() > 0);
     }
 
@@ -61,6 +61,59 @@ class PackageConditionsConformanceTest {
             }
         }
         return tests.stream();
+    }
+
+    /** The scope's {@code read}: what a condition's {@code valueFrom} reads, or nothing, which is not null. */
+    @TestFactory
+    @SuppressWarnings("unchecked")
+    Stream<DynamicTest> reads() throws Exception {
+        JsonNode fixture = fixture();
+        String datafile = JSON.writeValueAsString(fixture.get("datafile"));
+        Map<String, Object> instanceContext = JSON.convertValue(fixture.get("context"), Map.class);
+        List<DynamicTest> tests = new ArrayList<>();
+        for (JsonNode read : fixture.get("reads")) {
+            tests.add(DynamicTest.dynamicTest(read.get("name").asText(), () -> {
+                List<String> codes = new ArrayList<>();
+                Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
+                    .datafileString(datafile)
+                    .context(instanceContext)
+                    .logLevel(FeaturevisorLogLevel.WARN)
+                    .onDiagnostic(diagnostic -> codes.add(diagnostic.getCode())));
+                try {
+                    if (read.has("module")) {
+                        Map<String, Object> added = JSON.convertValue(read.get("module").get("context"), Map.class);
+                        f.addModule(new FeaturevisorModule("context").beforeEvaluation(options -> {
+                            Map<String, Object> merged = new HashMap<>(options.getContext());
+                            merged.putAll(added);
+                            return options.copy().context(merged);
+                        }));
+                    }
+                    AtomicReference<FeaturevisorModuleApi> api = new AtomicReference<>();
+                    f.addModule(new FeaturevisorModule("package").setup(api::set));
+                    Map<String, Object> context = read.has("context") ? JSON.convertValue(read.get("context"), Map.class) : Map.of();
+                    Map<String, Object> source = JSON.convertValue(read.get("source"), Map.class);
+                    Object first = api.get().read(new PackageEvaluationRequest("schema", "subject").context(context),
+                        scope -> scope.read(source));
+                    Object second = api.get().read(new PackageEvaluationRequest("schema", "subject").context(context),
+                        scope -> scope.read(source));
+                    Object wanted = read.has("missing") ? ConditionReader.ABSENT : JSON.convertValue(read.get("expected"), Object.class);
+                    assertEquals(canonical(wanted), canonical(first));
+                    assertEquals(canonical(first), canonical(second));
+                    List<String> expected = read.has("diagnostics") ? JSON.convertValue(read.get("diagnostics"), List.class) : List.of();
+                    // Twice read, so each report comes twice.
+                    List<String> twice = new ArrayList<>(expected);
+                    twice.addAll(expected);
+                    assertEquals(twice, codes);
+                } finally {
+                    f.close();
+                }
+            }));
+        }
+        return tests.stream();
+    }
+
+    private static String canonical(Object value) throws Exception {
+        return value == ConditionReader.ABSENT ? "absent" : JSON.writeValueAsString(value);
     }
 
     @SuppressWarnings("unchecked")

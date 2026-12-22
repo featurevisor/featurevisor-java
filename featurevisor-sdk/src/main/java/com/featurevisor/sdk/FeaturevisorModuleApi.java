@@ -7,6 +7,15 @@ import java.util.function.Function;
 public interface FeaturevisorModuleApi {
     String getRevision();
 
+    /**
+     * A number that grows whenever what evaluations read can have changed: the datafile, the context,
+     * sticky values or the modules. It grows before any listener hears of the change, so what a package
+     * keeps under it is never older than what a listener sees, whichever of the two came first.
+     */
+    default long getGeneration() {
+        throw new UnsupportedOperationException("This module API does not count changes");
+    }
+
     Runnable onDiagnostic(FeaturevisorDiagnosticHandler handler);
 
     Runnable onDiagnostic(FeaturevisorDiagnosticHandler handler, FeaturevisorModuleDiagnosticOptions options);
@@ -45,6 +54,17 @@ public interface FeaturevisorModuleApi {
 
     default boolean matchConditions(Object conditions, Map<String, Object> context) {
         return matchConditions(conditions, context, null);
+    }
+
+    /**
+     * The first construct in conditions this SDK does not know, such as an operator from a newer release, in
+     * words, or null when it knows them all, with the leaves the readers name known too. Conditions given as
+     * text are parsed. {@link #matchConditions} answers such conditions as not matching, so a package whose
+     * conditions tighten what it accepts asks this first, to fail closed instead. It reports nothing. A module
+     * API from before it answers null.
+     */
+    default String findUnsupportedCondition(Object conditions, Map<String, ConditionReader> readers) {
+        return null;
     }
 
     /**

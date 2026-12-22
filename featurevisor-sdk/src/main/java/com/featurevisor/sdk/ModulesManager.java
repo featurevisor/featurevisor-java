@@ -212,6 +212,18 @@ final class ModulesManager {
         return new ArrayList<>(membership.modules);
     }
 
+    /** Whether any module has a {@code beforeEvaluation} hook now, so an evaluation with none passes the phase over. */
+    boolean hasBeforeHooks() {
+        for (FeaturevisorModule module : membership.modules) if (module.getBeforeEvaluation() != null) return true;
+        return false;
+    }
+
+    /** Whether any module has an {@code afterEvaluation} hook now. */
+    boolean hasAfterHooks() {
+        for (FeaturevisorModule module : membership.modules) if (module.getAfterEvaluation() != null) return true;
+        return false;
+    }
+
     /** The modules as they are now, which a phase iterates whatever changes meanwhile. */
     List<FeaturevisorModule> phaseModules() { return membership.modules; }
 

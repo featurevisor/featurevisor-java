@@ -3,6 +3,7 @@ package com.featurevisor.schemas;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.lang.reflect.Array;
+import com.featurevisor.sdk.ConditionReader;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -19,10 +20,6 @@ final class Json {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private Json() {}
-
-    static boolean isMap(Object value) {
-        return value instanceof Map;
-    }
 
     @SuppressWarnings("unchecked")
     static Map<String, Object> map(Object value) {
@@ -42,6 +39,15 @@ final class Json {
         return map instanceof Map && ((Map<?, ?>) map).containsKey(key);
     }
 
+    /** A new map holding the entries of every map given, later ones over earlier, and nothing for any other value. */
+    static Map<String, Object> merge(Object... sources) {
+        Map<String, Object> merged = new LinkedHashMap<>();
+        for (Object source : sources) {
+            if (source instanceof Map) ((Map<?, ?>) source).forEach((key, item) -> merged.put(String.valueOf(key), item));
+        }
+        return merged;
+    }
+
     static String string(Object value) {
         return value instanceof String ? (String) value : null;
     }
@@ -49,10 +55,6 @@ final class Json {
     /** A number's value as a double, as JavaScript holds every number. */
     static double number(Object value) {
         return ((Number) value).doubleValue();
-    }
-
-    static boolean isNumber(Object value) {
-        return value instanceof Number;
     }
 
     static boolean isFiniteNumber(Object value) {
@@ -118,6 +120,15 @@ final class Json {
         return value.getClass().getSimpleName().toLowerCase();
     }
 
+    /** A value the rules answered with as a class of the application's, through Jackson. */
+    static <T> T convert(Object value, Class<T> type) {
+        return MAPPER.convertValue(value, type);
+    }
+
+    static <T> T convert(Object value, com.fasterxml.jackson.core.type.TypeReference<T> type) {
+        return MAPPER.convertValue(value, type);
+    }
+
     /**
      * A value as maps, lists and primitives, the same object when it already is
      * one. A Jackson {@code JsonNode}, an array or a collection is converted, and
@@ -125,12 +136,21 @@ final class Json {
      */
     static Object plain(Object value) {
         if (isPlain(value, 0)) return value;
-        return convert(value);
+        try {
+            return convert(value);
+        } catch (StackOverflowError tooDeep) {
+            throw new IllegalArgumentException("The value is nested too deeply to read", tooDeep);
+        }
     }
 
+    /** How deep a value may nest before it is no longer read, which a value that holds itself reaches. */
+    private static final int MAX_DEPTH = 100_000;
+
+    /** Whether a value is made of maps with text keys, lists and primitives. A deep one is walked without the stack. */
     private static boolean isPlain(Object value, int depth) {
+        if (value == ConditionReader.ABSENT) return true;
         if (value == null || value instanceof String || value instanceof Boolean || value instanceof Number) return true;
-        if (depth > 256) return false;
+        if (depth > 256) return isPlainDeep(value);
         if (value instanceof List) {
             for (Object item : (List<?>) value) if (!isPlain(item, depth + 1)) return false;
             return true;
@@ -144,13 +164,39 @@ final class Json {
         return false;
     }
 
+    private static boolean isPlainDeep(Object root) {
+        java.util.ArrayDeque<Object[]> pending = new java.util.ArrayDeque<>();
+        pending.push(new Object[] {root, 0});
+        while (!pending.isEmpty()) {
+            Object[] next = pending.pop();
+            Object value = next[0];
+            int depth = (Integer) next[1];
+            if (value == null || value instanceof String || value instanceof Boolean || value instanceof Number) continue;
+            if (depth > MAX_DEPTH) return false;
+            if (value instanceof List) {
+                for (Object item : (List<?>) value) pending.push(new Object[] {item, depth + 1});
+            } else if (value instanceof Map) {
+                for (Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {
+                    if (!(entry.getKey() instanceof String)) return false;
+                    pending.push(new Object[] {entry.getValue(), depth + 1});
+                }
+            } else {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private static Object convert(Object value) {
         if (value == null || value instanceof String || value instanceof Boolean || value instanceof Number) return value;
         if (value instanceof JsonNode) return MAPPER.convertValue(value, Object.class);
         if (value instanceof Map) {
             Map<String, Object> copy = new LinkedHashMap<>();
             for (Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {
-                copy.put(String.valueOf(entry.getKey()), convert(entry.getValue()));
+                String name = String.valueOf(entry.getKey());
+                // Two keys that become the same text must not collide, one silently taking the other's place.
+                if (copy.containsKey(name)) throw new IllegalArgumentException("Two keys of the value read as " + stringify(name));
+                copy.put(name, convert(entry.getValue()));
             }
             return copy;
         }
@@ -179,6 +225,8 @@ final class Json {
         if (Double.isInfinite(number)) return number > 0 ? "Infinity" : "-Infinity";
         if (number == 0) return "0";
         double magnitude = Math.abs(number);
+        // A whole number a long holds exactly is its digits.
+        if (magnitude < 9007199254740992.0 && number == Math.rint(number)) return Long.toString((long) number);
         if (magnitude >= 1e21 || magnitude < 1e-6) {
             String text = Double.toString(number);
             int exponent = text.indexOf('E');

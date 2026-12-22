@@ -148,4 +148,27 @@ class ModuleConditionsTest {
         assertFalse(api.matchConditions(leaf("x", "equals", 1), Map.of(), readers));
         assertEquals(List.of("evaluation_error"), diagnostics);
     }
+
+    @Test
+    void findUnsupportedConditionNamesAConstructTheSdkDoesNotKnow() {
+        FeaturevisorModuleApi api = setup();
+        Map<String, ConditionReader> readers = Map.of("input", path -> ConditionReader.ABSENT);
+        List<Object> within = List.of(Map.of("attribute", "plan", "operator", "within", "value", List.of(1, 2)));
+        Map<String, Object> ageLeaf = new java.util.LinkedHashMap<>();
+        ageLeaf.put("input", "age");
+        ageLeaf.put("operator", "equals");
+        ageLeaf.put("value", 1);
+        List<Object> age = List.of(ageLeaf);
+        assertEquals("operator within", api.findUnsupportedCondition(within, Map.of()));
+        assertEquals("comparison input,operator,value", api.findUnsupportedCondition(age, Map.of()));
+        // The leaves its readers name are known, as matchConditions knows them.
+        assertEquals(null, api.findUnsupportedCondition(age, readers));
+        assertEquals("operator within", api.findUnsupportedCondition(
+            "{\"and\":[\"dutch\",{\"attribute\":\"plan\",\"operator\":\"within\",\"value\":[]}]}", Map.of()));
+        assertEquals(null, api.findUnsupportedCondition("dutch", Map.of()));
+        assertEquals(null, api.findUnsupportedCondition("*", Map.of()));
+        assertEquals(null, api.findUnsupportedCondition(List.of(Map.of("feature", "paid")), Map.of()));
+        // Asking reports nothing.
+        assertTrue(diagnostics.isEmpty());
+    }
 }

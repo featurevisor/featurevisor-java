@@ -305,6 +305,12 @@ public class Featurevisor {
             }
 
             @Override
+            public long getGeneration() {
+                // Both only grow, so their sum does.
+                return stateGeneration.get() + modulesManager.getRevision();
+            }
+
+            @Override
             public Runnable onDiagnostic(FeaturevisorDiagnosticHandler handler) {
                 return onDiagnostic(handler, new FeaturevisorModuleDiagnosticOptions());
             }
@@ -348,6 +354,20 @@ public class Featurevisor {
             }
 
             @Override
+            public String findUnsupportedCondition(Object conditions, Map<String, ConditionReader> readers) {
+                try {
+                    Object parsed = conditions instanceof String && Normalize.stringified((String) conditions)
+                        ? Featurevisor.this.evaluationData.parseConditionsIfStringified(conditions)
+                        : conditions;
+                    return parsed instanceof Map || parsed instanceof List
+                        ? Supported.find(parsed, readers == null ? Map.of() : readers) : null;
+                } catch (RuntimeException unreadable) {
+                    // Text that is no JSON, such as a segment key, is a construct every SDK knows.
+                    return null;
+                }
+            }
+
+            @Override
             public Evaluation evaluate(PackageEvaluationRequest request,
                     java.util.function.Function<PackageEvaluationScope, PackageAnswer> callback) {
                 return (Evaluation) Featurevisor.this.evaluatePackage(request, callback, true);
@@ -375,25 +395,28 @@ public class Featurevisor {
         String type = request.getType();
         String key = request.getKey();
         EvaluateOptions options = getEvaluationDependencies(request.getContext(), null).type(type).key(key);
-        EvaluationSession session = options.getSession();
         // The instance's own, as a getter's are, whatever options a module's beforeEvaluation returns.
         ModulesManager modules = options.getModulesManager();
-        // One session for every condition the package answers in this evaluation.
-        boolean ownsRoot = session.beginRoot(DependencyOf.ofEntry(type, key));
-        session.retainCallbackOptions(options);
-        PackageScope scope;
+        PackageScope scope = new PackageScope(options, strict);
         Evaluation evaluation;
         try {
             EvaluateOptions evaluated = options;
             RuntimeException failure = null;
-            try {
-                evaluated = Evaluate.beforeModules(options);
-            } catch (Throwable error) {
-                RuntimeException thrown = Evaluate.uncheckedFailureOf(error);
-                if (strict) failure = thrown;
-                else reportPackageError("beforeEvaluation failed", type, key, thrown);
+            // Modules run in the evaluation's session, as a getter's do. Without a beforeEvaluation hook
+            // there is nothing to run, and the session waits for the first condition or read that needs it.
+            if (modules.hasBeforeHooks()) {
+                scope.hooked = true;
+                scope.begin();
+                try {
+                    evaluated = Evaluate.beforeModules(options);
+                } catch (Throwable error) {
+                    RuntimeException thrown = Evaluate.uncheckedFailureOf(error);
+                    if (strict) failure = thrown;
+                    else reportPackageError("beforeEvaluation failed", type, key, thrown);
+                }
             }
-            scope = new PackageScope(evaluated, session, strict, failure);
+            scope.options = evaluated;
+            scope.failure = failure;
             if (!strict) return callback.apply(scope);
             try {
                 Object answer = failure == null ? callback.apply(scope) : null;
@@ -401,14 +424,15 @@ public class Featurevisor {
                 if (scope.failure != null) throw scope.failure;
                 PackageAnswer answered = answerOf(answer, type, key);
                 evaluation = new Evaluation().type(type).key(key).reason(answered.getReason()).details(answered.getDetails());
-                evaluation = modules.executeAfterModules(evaluation, evaluated);
+                // Without a hook, afterEvaluation leaves a package's evaluation as it is.
+                if (modules.hasAfterHooks()) evaluation = modules.executeAfterModules(evaluation, evaluated);
             } catch (Throwable thrown) {
                 Exception cause = scope.failure != null ? scope.failure : Evaluate.failureOf(thrown);
                 evaluation = new Evaluation().type(type).key(key).reason(Evaluation.REASON_ERROR).error(cause);
                 reportPackageError("Package evaluation failed", type, key, cause);
             }
         } finally {
-            if (ownsRoot) session.endRoot();
+            scope.end();
         }
         if (modules.observes()) {
             modules.observe(evaluation, scope.options.getContext(), ObserveEvaluationOptions.SOURCE_APPLICATION);
@@ -439,30 +463,63 @@ public class Featurevisor {
      * and throws it from every later condition.
      */
     private final class PackageScope implements PackageEvaluationScope {
-        private final EvaluateOptions options;
-        private final Map<String, Object> context;
-        private final EvaluationSession session;
+        private EvaluateOptions options;
+        private Map<String, Object> context;
+        private EvaluationSession session;
+        private boolean ownsRoot;
+        /** Whether modules' beforeEvaluation ran, which read the sticky values already. */
+        private boolean hooked;
+        /** One copy for every condition and read of the evaluation, made when the first needs it, with each call's readers set while it runs. */
+        private EvaluateOptions copy;
         private final boolean strict;
         private RuntimeException failure;
 
-        PackageScope(EvaluateOptions options, EvaluationSession session, boolean strict, RuntimeException failure) {
+        PackageScope(EvaluateOptions options, boolean strict) {
             this.options = options;
-            this.context = Collections.unmodifiableMap(options.getContext() != null ? options.getContext() : new HashMap<>());
-            this.session = session;
             this.strict = strict;
-            this.failure = failure;
+        }
+
+        /** Opens the evaluation's session, which an evaluation that reads nothing never needs. */
+        void begin() {
+            if (session != null) return;
+            session = options.getSession();
+            // One session for every condition the package answers in this evaluation.
+            ownsRoot = session.beginRoot(DependencyOf.ofEntry(options.getType(), options.getKey()));
+            session.retainCallbackOptions(options);
+        }
+
+        void end() {
+            if (session != null && ownsRoot) session.endRoot();
+        }
+
+        private EvaluateOptions copy() {
+            if (copy == null) {
+                begin();
+                // What beforeEvaluation would have read, for conditions that read sticky values.
+                if (!hooked) options.refreshSticky();
+                copy = options.copy();
+            }
+            return copy;
         }
 
         @Override
-        public Map<String, Object> getContext() { return context; }
+        public Map<String, Object> getContext() {
+            if (context == null) {
+                context = Collections.unmodifiableMap(options.getContext() != null ? options.getContext() : new HashMap<>());
+            }
+            return context;
+        }
 
         @Override
         public boolean matchConditions(Object conditions, Map<String, ConditionReader> readers) {
             if (failure != null) throw failure;
             String type = options.getType();
             String key = options.getKey();
-            // A copy with this call's readers, in the same session.
-            EvaluateOptions dependencies = options.copy().readers(readers == null || readers.isEmpty() ? null : readers);
+            // The copy has this call's readers, in the same session.
+            EvaluateOptions dependencies = copy();
+            // A reader can call the scope again, so what this call replaces is put back, not cleared.
+            Map<String, ConditionReader> previous = dependencies.getReaders();
+            dependencies.readers(readers == null || readers.isEmpty() ? null : readers);
             try {
                 Object parsed = conditions instanceof String && Normalize.stringified((String) conditions)
                     ? dependencies.getInstanceEvaluationDataProvider().parseConditionsIfStringified(conditions)
@@ -478,10 +535,41 @@ public class Featurevisor {
                     failure = thrown;
                     throw failure;
                 }
+                // Conditions that ran out of stack were not answered, which is never the same as not matching.
+                if (error instanceof StackOverflowError) throw thrown;
                 // A read answers each condition alone, so the next one answers after this failure.
                 session.clearFatal();
                 reportPackageError("matchConditions failed", type, key, thrown);
                 return false;
+            } finally {
+                dependencies.readers(previous);
+            }
+        }
+
+        @Override
+        public Object read(Map<String, Object> source) {
+            if (failure != null) throw failure;
+            String type = options.getType();
+            String key = options.getKey();
+            // Readers answer a match's leaves only, so a read never goes through one.
+            EvaluateOptions dependencies = copy();
+            Map<String, ConditionReader> previous = dependencies.getReaders();
+            dependencies.readers(null);
+            try {
+                Object value = Evaluate.read(source, dependencies);
+                session.throwIfFatal();
+                return value;
+            } catch (Throwable error) {
+                RuntimeException thrown = Evaluate.uncheckedFailureOf(error);
+                if (strict) {
+                    failure = thrown;
+                    throw failure;
+                }
+                session.clearFatal();
+                reportPackageError("read failed", type, key, thrown);
+                return ConditionReader.ABSENT;
+            } finally {
+                dependencies.readers(previous);
             }
         }
     }
@@ -998,9 +1086,6 @@ public class Featurevisor {
      * Flag
      */
     private EvaluateOptions getEvaluationDependencies(Map<String, Object> context, OverrideOptions options) {
-        if (context == null) {
-            context = new HashMap<>();
-        }
         if (options == null) {
             options = new OverrideOptions();
         }

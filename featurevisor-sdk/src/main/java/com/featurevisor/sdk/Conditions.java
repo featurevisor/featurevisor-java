@@ -536,8 +536,8 @@ public class Conditions {
     }
 
     private static boolean before(Object contextValue, Object conditionValue) {
-        Instant contextDate = parseDate(contextValue);
-        Instant conditionDate = parseDate(conditionValue);
+        Instant contextDate = parseDate(contextValue, true);
+        Instant conditionDate = parseDate(conditionValue, true);
 
         if (contextDate == null || conditionDate == null) {
             return false;
@@ -547,8 +547,8 @@ public class Conditions {
     }
 
     private static boolean after(Object contextValue, Object conditionValue) {
-        Instant contextDate = parseDate(contextValue);
-        Instant conditionDate = parseDate(conditionValue);
+        Instant contextDate = parseDate(contextValue, true);
+        Instant conditionDate = parseDate(conditionValue, true);
 
         if (contextDate == null || conditionDate == null) {
             return false;
@@ -564,19 +564,27 @@ public class Conditions {
      * digits.
      */
     public static Instant getPortableTimestamp(Object value) {
-        return parseDate(value);
+        return parseDate(value, false);
     }
 
-    private static Instant parseDate(Object value) {
+    /**
+     * As {@link #getPortableTimestamp(Object)}, and with {@code dates}, as {@code before} and
+     * {@code after} read both sides, a date alone such as {@code 2026-12-24} is midnight UTC of that day.
+     */
+    public static Instant getPortableTimestamp(Object value, boolean dates) {
+        return parseDate(value, dates);
+    }
+
+    private static Instant parseDate(Object value, boolean dates) {
         try {
-            return parsePortableDate(value);
+            return parsePortableDate(value, dates);
         } catch (RuntimeException ignored) {
             // Native Date implementations can reject conversion to an instant.
             return null;
         }
     }
 
-    private static Instant parsePortableDate(Object value) {
+    private static Instant parsePortableDate(Object value, boolean dates) {
         Instant parsed;
         if (value instanceof Instant) {
             parsed = (Instant) value;
@@ -594,6 +602,7 @@ public class Conditions {
             parsed = ((Date) value).toInstant();
         } else if (value instanceof String) {
             String text = (String) value;
+            if (dates && text.length() == 10) text += "T00:00:00Z";
             if (!text.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,9})?(?:Z|[+-][0-9]{2}:[0-9]{2})")) {
                 return null;
             }

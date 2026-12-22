@@ -72,7 +72,7 @@ public class BucketerTest {
             assertNotNull(stream);
             fixture = new ObjectMapper().readTree(stream);
         }
-        assertEquals(16, fixture.get("version").asInt());
+        assertEquals(17, fixture.get("version").asInt());
         JsonNode cases = fixture.get("bucketedNumbers");
         assertTrue(cases.size() > 0);
         for (JsonNode testCase : cases) {

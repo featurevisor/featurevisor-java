@@ -20,17 +20,20 @@ public final class SchemasOptions {
     }
 
     /** A message in code for an issue code. */
-    public SchemasOptions message(String code, SchemaMessage message) {
+    public SchemasOptions message(String code, Message message) {
         messages.put(code, message);
         return this;
     }
 
-    public SchemasOptions translator(IssueTranslator translator) {
+    /** The last step for every issue's message. */
+    public SchemasOptions translate(IssueTranslator translator) {
         this.translator = translator;
         return this;
     }
 
-    Map<String, Object> getMessages() { return Collections.unmodifiableMap(messages); }
+    private final Map<String, Object> messagesView = Collections.unmodifiableMap(messages);
+
+    Map<String, Object> getMessages() { return messagesView; }
 
     IssueTranslator getTranslator() { return translator; }
 }
