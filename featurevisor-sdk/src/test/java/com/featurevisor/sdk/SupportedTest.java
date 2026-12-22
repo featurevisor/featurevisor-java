@@ -58,7 +58,9 @@ class SupportedTest {
     @Test
     void namesTheFirstConstructItDoesNotKnow() throws Exception {
         assertEquals("operator atLeast", find("{\"attribute\":\"a\",\"operator\":\"atLeast\",\"value\":1}"));
-        assertEquals("comparison session,operator", find("[{\"session\":\"pages\",\"operator\":\"equals\"}]"));
+        assertEquals("comparison operator,session", find("[{\"session\":\"pages\",\"operator\":\"equals\"}]"));
+        // The first unknown key is named in code point order, whatever order the record keeps its keys in.
+        assertEquals("key beta", find("{\"and\":[],\"gamma\":1,\"beta\":2}"));
         assertEquals("key strict", find("{\"attribute\":\"a\",\"operator\":\"exists\",\"strict\":true}"));
         assertEquals("key label", find("{\"and\":[],\"label\":\"x\"}"));
         assertEquals("key operator", find("{\"not\":[{\"feature\":\"f\",\"operator\":\"equals\",\"value\":true}]}"));

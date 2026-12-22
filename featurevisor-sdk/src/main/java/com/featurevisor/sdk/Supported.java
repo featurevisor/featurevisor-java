@@ -172,17 +172,34 @@ final class Supported {
 
     /** The first key of a record a set does not list, besides {@code own}. */
     private static Object unknownKey(Map<?, ?> record, Set<String> known, String own) {
+        // The first in order of code points, whatever order the record keeps its keys in.
+        Object first = null;
         for (Object key : record.keySet()) {
             // JSON has no null keys, but a map built in code can.
             if (key == null) return "null";
-            if (!key.equals(own) && !known.contains(key)) return key;
+            if (key.equals(own) || known.contains(key)) continue;
+            if (first == null || byCodePoint(String.valueOf(key), String.valueOf(first)) < 0) first = key;
         }
-        return null;
+        return first;
+    }
+
+    private static int byCodePoint(String a, String b) {
+        int i = 0;
+        int j = 0;
+        while (i < a.length() && j < b.length()) {
+            int x = a.codePointAt(i);
+            int y = b.codePointAt(j);
+            if (x != y) return Integer.compare(x, y);
+            i += Character.charCount(x);
+            j += Character.charCount(y);
+        }
+        return Integer.compare(a.length() - i, b.length() - j);
     }
 
     private static List<String> names(Map<?, ?> record) {
         List<String> names = new java.util.ArrayList<>(record.size());
         for (Object key : record.keySet()) names.add(String.valueOf(key));
+        names.sort(Supported::byCodePoint);
         return names;
     }
 }
