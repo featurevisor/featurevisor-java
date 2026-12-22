@@ -734,6 +734,42 @@ public class CLIReportingTest {
             + "\"settings\":{\"type\":\"object\",\"defaultValue\":{\"nullable\":null}}}}";
     }
 
+    @Test
+    void aSpecLintRefusesFailsEveryCaseWithoutBuildingAndTheOthersRun(@TempDir Path project) throws Exception {
+        // A matrix value in a description that nothing defines, which the runner's own preflight would not catch.
+        var tests = "[{\"segment\":\"all\",\"assertions\":["
+            + "{\"description\":\"The ${{ row.plan }} plan\",\"expectedToMatch\":true,\"_case\":{\"id\":\"first\"}},"
+            + "{\"description\":\"Another\",\"expectedToMatch\":true,\"_case\":{\"id\":\"second\"}}],"
+            + "\"_test\":{\"source\":\"tests/segments/paidMatrix.spec.yml\",\"set\":null,\"entityType\":\"segment\","
+            + "\"refusal\":[{\"path\":[\"assertions\",0,\"description\"],\"message\":\"Unknown matrix value \\\"row.plan\\\"\"},"
+            + "{\"path\":[],\"message\":\"Another thing\"}]}},"
+            + "{\"segment\":\"all\",\"assertions\":[{\"expectedToMatch\":true}],"
+            + "\"_test\":{\"source\":\"tests/segments/all.spec.yml\",\"set\":null,\"entityType\":\"segment\"}}]";
+        CLI cli = new CLI((directory, command) -> {
+            if (command.contains(" config ")) return "{\"environments\":false}";
+            if (command.contains("--targets")) return "[]";
+            if (command.contains("--segments")) return "[{\"key\":\"all\",\"conditions\":\"*\"}]";
+            if (command.contains(" build ")) return "{\"schemaVersion\":\"2\",\"revision\":\"refused\",\"segments\":{},\"features\":{}}";
+            return executionProtocol(tests);
+        });
+        Execution execution = execute(cli, "test", "--json", "--projectDirectoryPath=" + project);
+        assertEquals(1, execution.code);
+        JsonNode report = json.readTree(execution.stdout);
+        assertFalse(report.get("passed").asBoolean());
+        JsonNode refused = report.at("/results/0/cases");
+        assertEquals(2, refused.size());
+        for (JsonNode each : refused) {
+            assertFalse(each.get("passed").asBoolean());
+            assertEquals(2, each.get("errors").size());
+            assertEquals("tests/segments/paidMatrix.spec.yml, assertions.0.description: Unknown matrix value \"row.plan\"",
+                each.at("/errors/0/message").asText());
+            assertEquals("tests/segments/paidMatrix.spec.yml: Another thing", each.at("/errors/1/message").asText());
+            assertEquals("invalid_test_spec", each.at("/errors/0/details/code").asText());
+        }
+        // The other spec runs as usual, and passes.
+        assertTrue(report.at("/results/1/cases/0/passed").asBoolean());
+    }
+
     private String executionProtocol(String tests) {
         return "{\"kind\":\"featurevisor.test-execution\",\"schemaVersion\":1,\"tests\":"
             + tests + "}";

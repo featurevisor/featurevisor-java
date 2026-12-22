@@ -1444,6 +1444,21 @@ public class CLI implements java.util.concurrent.Callable<Integer> {
             );
             @SuppressWarnings("unchecked") List<Map<String, Object>> assertions = test.get("assertions") instanceof List
                 ? (List<Map<String, Object>>) test.get("assertions") : Collections.emptyList();
+            List<Map<String, Object>> refusal = refusalOf(metadata);
+            if (!refusal.isEmpty()) {
+                // A spec lint refuses fails every case without building anything for it, and the others run.
+                @SuppressWarnings("unchecked") List<Map<String, Object>> cases = (List<Map<String, Object>>) spec.get("cases");
+                List<Map<String, Object>> refused = assertions.isEmpty() ? List.of(new LinkedHashMap<>()) : assertions;
+                int refusedIndex = 0;
+                for (Map<String, Object> assertion : refused) {
+                    TestResult result = refusedResult(metadata, refusal, type, refusedIndex);
+                    cases.add(reportCase(type, assertion, refusedIndex, reportSet, result));
+                    refusedIndex++;
+                }
+                spec.put("passed", false);
+                appendReportSpec(report, spec);
+                continue;
+            }
             int assertionIndex = 0;
             for (Map<String, Object> assertion : assertions) {
                 if (!assertionMatchesTargets(type, assertion)) {
@@ -1465,6 +1480,35 @@ public class CLI implements java.util.concurrent.Callable<Integer> {
         }
     }
 
+    /** What lint refused in a spec, each a path and a message, which the protocol's {@code _test.refusal} holds. */
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> refusalOf(Map<String, Object> metadata) {
+        List<Map<String, Object>> found = new ArrayList<>();
+        if (metadata.get("refusal") instanceof List) {
+            for (Object each : (List<?>) metadata.get("refusal")) if (each instanceof Map) found.add((Map<String, Object>) each);
+        }
+        return found;
+    }
+
+    /** A refused spec's case: one error for each thing lint said, worded as the source, the path and lint's message. */
+    private TestResult refusedResult(Map<String, Object> metadata, List<Map<String, Object>> refusal, String type, int index) {
+        StringBuilder messages = new StringBuilder();
+        List<TestError> errors = new ArrayList<>();
+        String source = String.valueOf(metadata.getOrDefault("source", ""));
+        for (Map<String, Object> entry : refusal) {
+            List<Object> path = entry.get("path") instanceof List ? new ArrayList<>((List<?>) entry.get("path")) : new ArrayList<>();
+            StringBuilder joined = new StringBuilder();
+            for (Object step : path) joined.append(joined.length() == 0 ? "" : ".").append(step);
+            String message = source + (path.isEmpty() ? "" : ", " + joined) + ": " + entry.get("message");
+            messages.append("      \u2718 ").append(message).append("\n");
+            // The report adds the assertion's own place, so it is taken off a path that starts with it.
+            List<Object> relative = path;
+            if (!type.equals("scenario") && path.size() >= 2 && "assertions".equals(path.get(0))) relative = new ArrayList<>(path.subList(2, path.size()));
+            errors.add(new TestError(message, "spec", relative, null, null, linkedMap("code", "invalid_test_spec")));
+        }
+        return new TestResult(true, messages.toString(), 0, errors);
+    }
+
     /** The owner a spec names: a feature, segment, variable, scenario or schema. */
     private static String testType(Map<String, Object> test) {
         if (test.containsKey("scenario")) return "scenario";
@@ -1483,6 +1527,9 @@ public class CLI implements java.util.concurrent.Callable<Integer> {
             if (discriminators != 1) {
                 throw new IOException("Test specification requires exactly one of feature, segment, variable, scenario, or schema");
             }
+            @SuppressWarnings("unchecked") Map<String, Object> metadata = test.get("_test") instanceof Map
+                ? (Map<String, Object>) test.get("_test") : Collections.emptyMap();
+            if (!refusalOf(metadata).isEmpty()) continue;
             if (!(test.get("assertions") instanceof List) || ((List<?>) test.get("assertions")).isEmpty()) {
                 throw new IOException("Test specification requires assertions");
             }
