@@ -325,6 +325,10 @@ final class Engine {
         List<Validator> branches = new ArrayList<>();
         for (Object branch : branchNodes) branches.add(compileNode(branch, resolve));
         AtomicReference<OneOfSelect> cached = new AtomicReference<>();
+        // Branches written in place lead nowhere else, so what they take is worked out once.
+        boolean fixed = true;
+        for (Object branch : branchNodes) fixed = fixed && !(branch instanceof Map && ((Map<?, ?>) branch).get("schema") != null);
+        boolean inPlace = fixed;
 
         return (value, run, at) -> {
             // Objects told apart by a field: the one the value names judges it, with the shared fields.
@@ -334,10 +338,13 @@ final class Engine {
                 return;
             }
 
-            List<Map<String, Object>> nodes = new ArrayList<>();
-            for (Object branch : branchNodes) nodes.add(resolveNode(branch, resolve));
             OneOfSelect current = cached.get();
-            if (current == null || !sameNodes(current.nodes, nodes)) {
+            List<Map<String, Object>> nodes = null;
+            if (current == null || !inPlace) {
+                nodes = new ArrayList<>();
+                for (Object branch : branchNodes) nodes.add(resolveNode(branch, resolve));
+            }
+            if (current == null || (!inPlace && !sameNodes(current.nodes, nodes))) {
                 // The branches are disjoint when no kind of value is taken by two of them, so a kind selects its branch.
                 Map<String, Integer> select = new HashMap<>();
                 for (int index = 0; select != null && index < nodes.size(); index++) {
@@ -440,7 +447,7 @@ final class Engine {
                     // A pattern Java cannot compile fails closed, since no value can be shown to match it.
                     resolve.unsupportedPattern(source);
                     report(run, at, "pattern", params("pattern", source));
-                } else if (!pattern.matcher(text).find()) {
+                } else if (!Patterns.finds(pattern, text)) {
                     report(run, at, "pattern", params("pattern", source));
                 }
             }
@@ -542,7 +549,7 @@ final class Engine {
             if (repeated != -1) report(run, at, "uniqueItems", params("index", repeated));
             List<String> mpath = append(at.mpath, "[]");
             for (int index = 0; index < list.size(); index++) {
-                Position item = new Position(append(at.path, index), mpath, at.scopes, null, null, at.around);
+                Position item = new Position(append(at.path, index), mpath, at.scopes, null);
                 if (items != null) items.validate(list.get(index), run, item);
                 else if (!(list.get(index) instanceof String)) {
                     // An array without `items` holds strings only.
@@ -607,20 +614,24 @@ final class Engine {
                 }
             }
 
+            Object outer = run.around;
             for (Map.Entry<?, ?> entry : object.entrySet()) {
                 String key = String.valueOf(entry.getKey());
                 Object child = entry.getValue();
                 Validator property = compiled.get(key);
                 if (property != null) {
-                    property.validate(child, run, new Position(append(at.path, key), append(at.mpath, key), at.scopes, null, null, object));
+                    run.around = object;
+                    property.validate(child, run, new Position(append(at.path, key), append(at.mpath, key), at.scopes, null));
                 } else if (Boolean.TRUE.equals(additional)) {
                     continue;
                 } else if (compiledAdditional != null) {
-                    compiledAdditional.validate(child, run, new Position(append(at.path, key), append(at.mpath, "*"), at.scopes, null, null, object));
+                    run.around = object;
+                    compiledAdditional.validate(child, run, new Position(append(at.path, key), append(at.mpath, "*"), at.scopes, null));
                 } else {
                     rejectExtra(run, at, key, child, properties != null || closed);
                 }
             }
+            run.around = outer;
         };
     }
 
@@ -670,7 +681,14 @@ final class Engine {
         String reference = Json.string(node.get("schema"));
         if (reference != null) {
             return (value, run, at) -> {
-                if (run.depth >= MAX_REFERENCE_DEPTH) {
+                int level = at.path.size();
+                if (run.following == null) run.following = new ArrayList<>();
+                // A walk only goes deeper into the value, so the same key at the same depth is the same value.
+                boolean loops = run.depth >= MAX_REFERENCE_DEPTH;
+                for (int index = run.following.size() - 2; !loops && index >= 0; index -= 2) {
+                    loops = run.following.get(index).equals(reference) && (Integer) run.following.get(index + 1) == level;
+                }
+                if (loops) {
                     resolve.referenceTooDeep(run.schema);
                     report(run, at, "refineError", new LinkedHashMap<>());
                     return;
@@ -681,10 +699,14 @@ final class Engine {
                     return;
                 }
                 run.depth++;
+                run.following.add(reference);
+                run.following.add(level);
                 try {
                     resolve.compile(target).validate(value, run, at);
                 } finally {
                     run.depth--;
+                    run.following.remove(run.following.size() - 1);
+                    run.following.remove(run.following.size() - 1);
                 }
             };
         }
@@ -692,8 +714,8 @@ final class Engine {
         if (node.get("oneOf") instanceof List) return compileOneOf(node, resolve);
 
         Typed ofType = compileTyped(node, resolve);
-        // A listed timestamp must still be one, so its typed rules run after the value matches.
-        Validator typed = "date-time".equals(node.get("format")) ? ofType : null;
+        // A listed date, timestamp or version must still be one, so its typed rules run after the value matches.
+        Validator typed = node.get("format") != null ? ofType : null;
 
         if (node.containsKey("const")) {
             Object constant = node.get("const");
@@ -709,11 +731,12 @@ final class Engine {
                 // An SDK whose evaluations read nothing for a package cannot say what a source holds,
                 // while a table written in place, with a key from a field beside it, needs none of it.
                 boolean[] unread = {false};
-                Keywords.Reader read = run.read != null ? run.read : source -> {
+                Keywords.Reader reader = run.read();
+                Keywords.Reader read = reader != null ? reader : source -> {
                     unread[0] = true;
                     return ConditionReader.ABSENT;
                 };
-                Keywords.Resolved found = Keywords.resolveKeywords(node, names, read, at.around);
+                Keywords.Resolved found = Keywords.resolveKeywords(node, names, read, run.around);
                 if (unread[0] || found.problem != null) {
                     if (found.problem != null && !unread[0]) resolve.readFailed(found.problem, run.schema);
                     else resolve.keywordUnsupported(run.schema, names.get(0), null);
@@ -1272,7 +1295,7 @@ final class Engine {
                     Json.string(entry.get("message")));
                 // The entry's own params, read only now that it reports, never over `refine` or `title`.
                 Map<String, Object> params = entry.get("params") instanceof Map
-                    ? entryParams(Json.map(entry.get("params")), value, run.read != null ? run.read : source -> ConditionReader.ABSENT)
+                    ? entryParams(Json.map(entry.get("params")), value, run.read() != null ? run.read() : source -> ConditionReader.ABSENT)
                     : new LinkedHashMap<>();
                 params.put("refine", entry.get("key"));
                 report(run, target, "refine", params);
@@ -1365,7 +1388,7 @@ final class Engine {
                 scopes.add(new Messages.Scope(messages, at.mpath.size()));
             }
             // A reference's own title wins over the title of the schema it references.
-            rules.validate(input, run, new Position(at.path, at.mpath, scopes, at.title != null ? at.title : title, at.own, at.around));
+            rules.validate(input, run, new Position(at.path, at.mpath, scopes, at.title != null ? at.title : title, at.own));
         };
     }
 

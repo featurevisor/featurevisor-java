@@ -181,7 +181,8 @@ class SchemasFormsTest {
         assertEquals(map("min", 18), found.get(1));
         assertEquals(map("step", 1), found.get(2));
         assertEquals(map(), found.get(3));
-        assertTrue(found.get(4).containsKey("name"));
+        // An object lists its fields' constraints, and has none of its own.
+        assertEquals(map(), found.get(4));
         IllegalArgumentException notAList = assertThrows(IllegalArgumentException.class,
             () -> new CliSchemaSpecValidator().constraints(f, "signUp", map(), List.of("name")));
         assertTrue(notAList.getMessage().contains("is a list"));
@@ -233,8 +234,8 @@ class SchemasFormsTest {
         Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
             .datafileString(datafileOf("1", schemas)).logLevel(FeaturevisorLogLevel.FATAL));
         Schemas s = Schemas.create(f);
-        // It has no variants, so it answers as any oneOf does, and ends.
-        assertTrue(s.get("loop").validate(map("k", "a")).isValid());
+        // It has no variants, and the branch that leads back fails closed, so it ends.
+        assertFalse(s.get("loop").validate(map("k", "a")).isValid());
         assertEquals(List.of(), s.get("loop").withInput(map("k", "a")).getFields());
     }
 
@@ -259,5 +260,71 @@ class SchemasFormsTest {
         Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
             .datafileString(datafileOf("1", schemas)).logLevel(FeaturevisorLogLevel.FATAL));
         return Schemas.create(f).validate("s", map(field, "x")).getIssues().get(0).getMessage();
+    }
+
+    @Test
+    void aValueAMillionLevelsDeepFailsClosedWithAnIssue() {
+        Schemas s = schemas();
+        Object deep = new ArrayList<>();
+        for (int level = 0; level < 1_000_000; level++) {
+            List<Object> wrapper = new ArrayList<>(1);
+            wrapper.add(deep);
+            deep = wrapper;
+        }
+        ValidationResult result = s.validate("plain", map("name", deep));
+        assertEquals("refineError", result.getIssues().get(0).getCode());
+        assertFalse(result.isValid());
+    }
+
+    @Test
+    void twoKeysThatReadAlikeFailClosedInsteadOfCollidingSilently() {
+        Map<Object, Object> value = new LinkedHashMap<>();
+        value.put(1, "a");
+        value.put("1", "b");
+        assertEquals("refineError", schemas().validate("plain", value).getIssues().get(0).getCode());
+    }
+
+    @Test
+    void referencesOneTwentyEightDeepValidateOnASmallStack() throws Exception {
+        String schemas = "{\"tree\":{\"hash\":\"t\",\"type\":\"object\",\"properties\":{\"child\":{\"schema\":\"tree\"},\"name\":{\"type\":\"string\"}}}}";
+        Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
+            .datafileString(datafileOf("1", schemas)).logLevel(FeaturevisorLogLevel.FATAL));
+        Schemas s = Schemas.create(f);
+        Map<String, Object> tree = map("name", "leaf");
+        for (int level = 1; level < 128; level++) tree = map("child", tree);
+        Map<String, Object> value = tree;
+        boolean[] valid = new boolean[1];
+        Throwable[] failure = new Throwable[1];
+        Thread small = new Thread(null, () -> {
+            try {
+                valid[0] = s.isValid("tree", value);
+            } catch (Throwable thrown) {
+                failure[0] = thrown;
+            }
+        }, "small", 256 * 1024);
+        small.start();
+        small.join();
+        assertNull(failure[0]);
+        assertTrue(valid[0]);
+    }
+
+    @Test
+    void aLongLivedHandleKeepsAtMostAThousandFieldHandles() throws Exception {
+        Schemas s = schemas();
+        SchemaHandle handle = s.get("signUp");
+        List<Object> rows = new ArrayList<>();
+        for (int row = 0; row < 5000; row++) rows.add(map("n", 1));
+        for (int row = 0; row < 5000; row++) handle.field("tags." + row);
+        java.lang.reflect.Field field = SchemaHandle.class.getDeclaredField("handles");
+        field.setAccessible(true);
+        assertTrue(((Map<?, ?>) field.get(handle)).size() <= 1024);
+    }
+
+    @Test
+    void theSetOfPatternsAndOfReportsStartAgainAtTheirBounds() {
+        for (int index = 0; index < 5000; index++) Patterns.compile("^a" + index + "$");
+        assertTrue(Patterns.cached() <= Patterns.MAX_CACHED);
+        assertTrue(Patterns.compile("^b$").matcher("b").find());
+        assertTrue(Patterns.cached() > 0);
     }
 }

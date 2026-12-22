@@ -16,6 +16,9 @@ import java.util.regex.Pattern;
 final class FormData {
     private FormData() {}
 
+    /** The most steps a name may have. */
+    private static final int MAX_STEPS = 256;
+
     private static final Pattern NUMBER = Pattern.compile("[+-]?(\\d+\\.?\\d*|\\.\\d+)([eE][+-]?\\d+)?");
     /** The largest whole number a double holds exactly. */
     private static final double SAFE = 9007199254740991.0;
@@ -235,7 +238,8 @@ final class FormData {
             List<Paths.Step> steps = Paths.parse(entry[0]);
             boolean beyond = false;
             for (Paths.Step step : steps) beyond = beyond || (step.kind == Paths.Kind.INDEX && step.index >= entries.size());
-            if (steps.isEmpty() || beyond) continue;
+            // A name that goes deeper than any schema nests is not one a form sends.
+            if (steps.isEmpty() || beyond || steps.size() > MAX_STEPS) continue;
 
             Store.Location field = Store.locate(resolve, node, steps, List.of(), List.of(), null);
             if (field == null) continue;

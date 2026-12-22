@@ -76,7 +76,11 @@ class SchemasAgreementTest {
         for (JsonNode answer : testCase.get("values")) {
             Object value = JSON.convertValue(answer.get("value"), Object.class);
             String name = answer.get("value").toString();
+            Object given = JSON.convertValue(answer.get("value"), Object.class);
             ValidationResult result = handle.validate(value);
+            // What was given never changes, and every issue names the schema validated.
+            assertEquals(Members.canonical(given), Members.canonical(value), name + " given value");
+            for (SchemaIssue issue : result.getIssues()) assertEquals("form", issue.getSchema(), name + " schema");
             List<Object> found = new ArrayList<>();
             for (SchemaIssue issue : result.getIssues()) {
                 Map<String, Object> plain = new LinkedHashMap<>();

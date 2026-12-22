@@ -40,10 +40,13 @@ final class Variants {
         final List<Object> nodes;
         final Found found;
         final Map<Integer, Map<String, Object>> settled = new ConcurrentHashMap<>();
+        /** Whether every branch is written in place, so the nodes it leads to never change. */
+        final boolean fixed;
 
-        Known(List<Object> nodes, Found found) {
+        Known(List<Object> nodes, Found found, boolean fixed) {
             this.nodes = nodes;
             this.found = found;
+            this.fixed = fixed;
         }
     }
 
@@ -92,16 +95,20 @@ final class Variants {
 
     private static Known knownOf(Map<String, Object> node, Resolver resolve) {
         if (!(node.get("oneOf") instanceof List)) return null;
+        Identity key = new Identity(node);
+        Known known = resolve.variants().get(key);
+        // Asked on every validation of the node, so branches written in place are followed once.
+        if (known != null && known.fixed) return known;
         List<Object> nodes = new ArrayList<>();
         for (Object branch : (List<?>) node.get("oneOf")) nodes.add(Engine.followNode(branch, resolve));
         // A branch that is the node itself would be a variant of itself without end, which lint refuses.
         for (Object each : nodes) if (each == node) return null;
-        Identity key = new Identity(node);
-        Known known = resolve.variants().get(key);
         boolean fresh = known != null && known.nodes.size() == nodes.size();
         for (int index = 0; fresh && index < nodes.size(); index++) fresh = known.nodes.get(index) == nodes.get(index);
         if (!fresh) {
-            known = new Known(nodes, find(nodes, resolve));
+            boolean fixed = true;
+            for (Object branch : (List<?>) node.get("oneOf")) fixed = fixed && !(branch instanceof Map && ((Map<?, ?>) branch).get("schema") != null);
+            known = new Known(nodes, find(nodes, resolve), fixed);
             resolve.variants().put(key, known);
         }
         return known;

@@ -34,6 +34,39 @@ final class Patterns {
         return CACHE.size();
     }
 
+    /** The most characters a match reads before it gives up, which no pattern a schema carries needs. */
+    private static final long MATCH_LIMIT = 5_000_000L;
+
+    /** Text that stops a match that backtracks without end, which then matches nothing. */
+    private static final class Limited implements CharSequence {
+        private final CharSequence text;
+        private long reads;
+
+        Limited(CharSequence text) {
+            this.text = text;
+        }
+
+        @Override public int length() { return text.length(); }
+
+        @Override public char charAt(int index) {
+            if (++reads > MATCH_LIMIT) throw new IllegalStateException("The pattern took too long to match");
+            return text.charAt(index);
+        }
+
+        @Override public CharSequence subSequence(int start, int end) { return new Limited(text.subSequence(start, end)); }
+
+        @Override public String toString() { return text.toString(); }
+    }
+
+    /** Whether a pattern is found in text, and not when matching it takes more than a bounded number of reads. */
+    static boolean finds(Pattern pattern, String text) {
+        try {
+            return pattern.matcher(new Limited(text)).find();
+        } catch (IllegalStateException tooLong) {
+            return false;
+        }
+    }
+
     /** The pattern compiled, or null when Java cannot compile it. */
     static Pattern compile(String source) {
         Object cached = CACHE.get(source);
@@ -44,8 +77,10 @@ final class Patterns {
                 cached = FAILED;
             }
             // Failures too, and never more than the bound, which a check and a put apart could pass.
+            // Past the bound it starts again, so patterns a request names cannot be compiled on every call forever.
             synchronized (CACHE) {
-                if (CACHE.size() < MAX_CACHED) CACHE.put(source, cached);
+                if (CACHE.size() >= MAX_CACHED) CACHE.clear();
+                CACHE.put(source, cached);
             }
         }
         return cached == FAILED ? null : (Pattern) cached;

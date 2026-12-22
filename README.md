@@ -1156,9 +1156,13 @@ A datafile whose schema is unchanged calls nothing. `s.close()` stops every list
 
 ### Patterns
 
-Schema patterns are JavaScript regular expressions with the `u` flag, and they mean the same here: `$` is the end of the value, `\s` is JavaScript's whitespace, and `.` reads an emoji as one character, as lengths do. A pattern that does not compile with `u`, such as `[a-z\_]`, fails every value.
+Schema patterns are JavaScript regular expressions with the `u` flag, and they mean the same here: `$` is the end of the value, `\s` is JavaScript's whitespace, and `.` reads an emoji as one character, as lengths do. A pattern that does not compile with `u`, such as `[a-z\_]`, fails every value. So do `\p{L}` and named groups, which Java reads otherwise. Lint keeps them out of the schemas a target delivers, so no translation is attempted. A match that reads more than 5,000,000 characters gives up and matches nothing, so a pattern that backtracks without end cannot hold a thread.
 
 White space is JavaScript's too, for `trim` and for a blank field: tab, line feed, vertical tab, form feed, carriage return, space, U+00A0, U+1680, U+2000 to U+200A, U+2028, U+2029, U+202F, U+205F, U+3000 and U+FEFF. Java's own `trim` and `strip` leave some of them in.
+
+### Values in other shapes
+
+A decimal type, such as `BigDecimal` or `BigInteger`, is read as a double, as JavaScript reads every number. One too large for a double is not finite, and fails `type`, and two integers a double cannot tell apart are the same. A class with getters, a record or an enum goes through Jackson's `convertValue`. A map with keys that are not text reads them as their text, and two keys that read alike, such as `1` and `"1"`, fail the value closed with a `refineError` issue rather than one taking the other's place. So does a value nested too deeply to read, so a hostile request body is a bad request and never an exception. A field path, a form name or a pattern a request names is bounded: a name has at most 256 steps, and a handle keeps at most 1,024 field handles, then starts again.
 
 ### When a schema fails values closed
 

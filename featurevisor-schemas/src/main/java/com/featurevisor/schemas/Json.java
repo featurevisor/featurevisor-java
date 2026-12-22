@@ -190,7 +190,10 @@ final class Json {
         if (value instanceof Map) {
             Map<String, Object> copy = new LinkedHashMap<>();
             for (Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {
-                copy.put(String.valueOf(entry.getKey()), convert(entry.getValue()));
+                String name = String.valueOf(entry.getKey());
+                // Two keys that become the same text must not collide, one silently taking the other's place.
+                if (copy.containsKey(name)) throw new IllegalArgumentException("Two keys of the value read as " + stringify(name));
+                copy.put(name, convert(entry.getValue()));
             }
             return copy;
         }

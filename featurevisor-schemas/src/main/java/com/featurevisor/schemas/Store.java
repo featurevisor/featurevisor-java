@@ -43,6 +43,8 @@ final class Store implements Resolver {
     private final Generations<Engine.Use> uses = new Generations<>();
     /** What was reported for the datafile of {@code reportedRevision}, dropped when the revision changes. */
     private final Set<String> reported = new java.util.HashSet<>();
+    /** Keys a request names can be anything, so what is remembered is bounded, and told again past it. */
+    private static final int MAX_REPORTED = 1024;
     private String reportedRevision;
     private boolean reportedAny;
     /** How many times the SDK instance's context or sticky values have changed, counted from the first view. */
@@ -95,7 +97,7 @@ final class Store implements Resolver {
             uses.next();
             // What the new datafile says of a schema is worked out again, whichever schema it changed.
             facts.clear();
-            generation++;
+            generation.incrementAndGet();
         });
     }
 
@@ -231,7 +233,7 @@ final class Store implements Resolver {
 
     private final Map<String, Facts> facts = new ConcurrentHashMap<>();
     /** How many datafiles the SDK instance has accepted, so what is kept for one can tell it went stale. */
-    volatile int generation;
+    final java.util.concurrent.atomic.AtomicInteger generation = new java.util.concurrent.atomic.AtomicInteger();
 
     /** The facts of the schema the datafile holds for a key, which are none for a key it lacks. */
     Facts facts(String key) {
@@ -387,6 +389,7 @@ final class Store implements Resolver {
                 reportedRevision = revision;
                 reported.clear();
             }
+            if (reported.size() >= MAX_REPORTED) reported.clear();
             if (!reported.add(id)) return;
         }
         api.reportDiagnostic(diagnostic);
@@ -417,8 +420,8 @@ final class Store implements Resolver {
         once("depth\0" + schema, new FeaturevisorDiagnostic()
             .level(FeaturevisorLogLevel.ERROR)
             .code("schema_reference_depth")
-            .message("Schema " + Json.stringify(schema) + " fails the value closed, since the value is nested more than "
-                + Engine.MAX_REFERENCE_DEPTH + " references deep.")
+            .message("Schema " + Json.stringify(schema) + " fails the value closed, since its references nest more than "
+                + Engine.MAX_REFERENCE_DEPTH + " deep in the value, or come back to it at the same value.")
             .details(Map.of("schemaKey", schema)));
     }
 
@@ -592,6 +595,8 @@ final class Store implements Resolver {
             while (true) {
                 current = Json.map(resolved);
                 if (current == null) return null;
+                // Variants of variants are new objects each time, so the count stops them too.
+                if (passed.size() > Engine.MAX_REFERENCE_DEPTH) return null;
                 for (Object each : passed) if (each == current) return null;
                 passed.add(current);
                 Map<String, Object> messages = Json.map(current.get("messages"));

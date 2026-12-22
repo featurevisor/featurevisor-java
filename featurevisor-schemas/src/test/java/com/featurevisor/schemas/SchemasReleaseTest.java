@@ -83,7 +83,7 @@ class SchemasReleaseTest {
         assertEquals(List.of("refineError"), codes(s.validate("tree", nested(129))));
         s.validate("tree", nested(129));
         assertEquals(1, count("schema_reference_depth"));
-        assertEquals("Schema \"tree\" fails the value closed, since the value is nested more than 128 references deep.",
+        assertEquals("Schema \"tree\" fails the value closed, since its references nest more than 128 deep in the value, or come back to it at the same value.",
             first("schema_reference_depth").getMessage());
         f.setDatafile(datafile("2", "{\"tree\":{\"hash\":\"a\",\"type\":\"object\",\"properties\":{\"child\":{\"schema\":\"tree\"}}}}"));
         s.validate("tree", nested(129));

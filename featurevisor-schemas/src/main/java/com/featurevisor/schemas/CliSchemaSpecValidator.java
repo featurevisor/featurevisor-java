@@ -32,7 +32,8 @@ public final class CliSchemaSpecValidator implements SchemaSpecValidator {
                 + Json.stringify(path) + ".");
         }
         List<?> steps = (List<?>) path;
-        if (steps.isEmpty()) return view.getRenderAs() == RenderAs.OBJECT ? byField(view) : described(view.getConstraints());
+        // An object lists its fields' constraints, and has none of its own.
+        if (steps.isEmpty()) return view.getRenderAs() == RenderAs.OBJECT ? new LinkedHashMap<>() : described(view.getConstraints());
         Object last = steps.get(steps.size() - 1);
         if (last instanceof Number) return new LinkedHashMap<>();
         SchemaHandle parent = view;

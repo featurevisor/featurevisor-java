@@ -183,6 +183,16 @@ class BuiltDatafileTest {
     }
 
     @Test
+    void readsFieldPathsAsJavaScriptDoes() throws Exception {
+        Schemas schemas = Schemas.create(instance(Map.of()));
+        for (JsonNode wanted : fixture().get("paths")) {
+            SchemaHandle field = schemas.get(wanted.get("schema").asText()).field(wanted.get("field").asText());
+            assertEquals(wanted.get("path").asText(), field.getPath(), wanted.toString());
+            assertEquals(wanted.get("name").asText(), field.getName(), wanted.toString());
+        }
+    }
+
+    @Test
     void readsFormDataAsJavaScriptDoes() throws Exception {
         for (JsonNode form : fixture().get("forms")) {
             Schemas schemas = Schemas.create(instance(Map.of()));

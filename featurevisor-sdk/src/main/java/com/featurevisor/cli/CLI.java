@@ -1603,8 +1603,21 @@ public class CLI implements java.util.concurrent.Callable<Integer> {
         List<Map<String, Object>> constraintsFound = Collections.emptyList();
         Map<String, Object> schemas = datafile.getSection("schemas");
         if (schemas == null || !schemas.containsKey(schema)) {
-            fail.accept("Target \"" + assertion.get("target") + "\" does not deliver schema \"" + schema
-                + "\". Tag the schema for it, or list it in its includeSchemas.", new Object[] {schema, null});
+            Object target = assertion.get("target");
+            Object environment = assertion.get("environment");
+            String why;
+            if (target != null && "2".equals(datafile.getSchemaVersion())) {
+                why = "Target \"" + target + "\" builds datafiles with schema \"2\", which carry no schemas. Test schema \"" + schema
+                    + "\" without a target, or with one that builds schema \"4\".";
+            } else if (target != null) {
+                why = "Target \"" + target + "\" does not deliver schema \"" + schema
+                    + "\". Tag the schema for it, or list it in its includeSchemas.";
+            } else {
+                // A datafile without a target carries every schema, so this one could not be read.
+                why = "The datafile" + (environment instanceof String ? " for environment \"" + environment + "\"" : "") + " lacks schema \""
+                    + schema + "\", since its file could not be read. Run lint to see why.";
+            }
+            fail.accept(why, new Object[] {schema, null});
             compareConstraints(assertion, constraintsFound, fail);
             return new TestResult(true, messages.toString(), 0, errors);
         }
@@ -1694,13 +1707,14 @@ public class CLI implements java.util.concurrent.Callable<Integer> {
             if (!(expectedList.get(index) instanceof Map)) continue;
             Map<?, ?> expected = (Map<?, ?>) expectedList.get(index);
             Map<String, Object> actual = index < found.size() && found.get(index) != null ? found.get(index) : Collections.emptyMap();
-            for (Map.Entry<?, ?> member : expected.entrySet()) {
-                if ("path".equals(member.getKey())) continue;
-                Object want = member.getValue();
-                Object got = actual.get(member.getKey());
-                if ("required".equals(member.getKey()) && got == null) got = false;
+            // In one fixed order, which a map without order cannot keep as the spec wrote it.
+            for (String member : Arrays.asList("required", "minLength", "maxLength", "min", "max", "step", "multiple")) {
+                if (!expected.containsKey(member)) continue;
+                Object want = expected.get(member);
+                Object got = actual.get(member);
+                if ("required".equals(member) && got == null) got = false;
                 if (got == null || want == null ? got != want : !jsonEquals(want, got)) {
-                    lines.append("\n       ").append(compactJson(expected.get("path"))).append(' ').append(member.getKey())
+                    lines.append("\n       ").append(compactJson(expected.get("path"))).append(' ').append(member)
                         .append(": expected ").append(compactJson(want)).append(", found ")
                         .append(got == null ? "undefined" : compactJson(got));
                 }

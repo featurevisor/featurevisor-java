@@ -253,7 +253,8 @@ class SchemasTest {
         Schemas schemas = Schemas.create(f);
         assertTrue(schemas.isValid("list", List.of("a", List.of("b", List.of("c")))));
         assertEquals(List.of("oneOf"), codes(schemas.validate("list", List.of(1))));
-        assertTrue(schemas.isValid("tree", "a"));
+        // A reference that comes back to its schema at the same value fails closed at once, so both branches take it.
+        assertEquals(List.of("oneOf"), codes(schemas.validate("tree", "a")));
         assertEquals(List.of("oneOf"), codes(schemas.validate("tree", 1)));
         assertEquals(1, Collections.frequency(diagnostics, "schema_reference_depth"));
     }
