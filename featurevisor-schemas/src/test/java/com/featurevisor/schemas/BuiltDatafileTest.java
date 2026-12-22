@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
@@ -463,11 +464,17 @@ class BuiltDatafileTest {
             }
             for (JsonNode source : each.get("optionSources")) {
                 String key = source.get("key").asText();
-                boolean finds = source.get("finds").asBoolean();
-                OptionSource option = OptionSource.of(key, source.get("path").asText()).lookup((value, info) -> {
-                    asked.add(Arrays.asList(key, value));
-                    return finds ? "found" : null;
-                });
+                OptionSource option = OptionSource.of(key, source.get("path").asText());
+                // One that says nothing of finding only searches.
+                if (source.has("finds")) {
+                    boolean finds = source.get("finds").asBoolean();
+                    option = option.lookup((value, info) -> {
+                        asked.add(Arrays.asList(key, value));
+                        return finds ? "found" : null;
+                    });
+                } else {
+                    option = option.search((query, info) -> List.of());
+                }
                 if (source.has("reads")) option = option.reads(JSON.convertValue(source.get("reads"), String[].class));
                 if (source.has("message")) option = option.message(source.get("message").asText());
                 options.optionSource(option);
@@ -479,9 +486,43 @@ class BuiltDatafileTest {
             String at = each.toString();
             assertEquals(Members.canonical(each.get("issues")), Members.canonical(JSON.convertValue(result.getIssues(), Object.class)), at + " issues");
             assertEquals(Members.unordered(JSON.convertValue(each.get("asked"), List.class)), Members.unordered(asked), at + " asked");
+            assertEquals(Members.unordered(JSON.convertValue(each.get("reads"), List.class)), Members.unordered(new ArrayList<>(handle.getReads())), at + " reads");
             Map<String, Object> dependents = new LinkedHashMap<>();
             each.get("dependents").fieldNames().forEachRemaining(path -> dependents.put(path, handle.getDependents(path)));
             assertEquals(Members.canonical(each.get("dependents")), Members.canonical(dependents), at + " dependents");
+        }
+    }
+
+    @Test
+    void reportsTheDiagnosticsJavaScriptDoes() throws Exception {
+        JsonNode section = fixture().get("diagnostics");
+        String second = JSON.writeValueAsString(section.get("second"));
+        for (JsonNode each : section.get("cases")) {
+            List<Object> told = new ArrayList<>();
+            Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
+                .datafileString(JSON.writeValueAsString(section.get("first")))
+                .context(JSON.convertValue(section.get("context"), new TypeReference<Map<String, Object>>() {}))
+                .logLevel(FeaturevisorLogLevel.DEBUG)
+                .onDiagnostic(diagnostic -> {
+                    if (diagnostic.getCode().startsWith("schema_")) {
+                        told.add(map("level", diagnostic.getLevel().name().toLowerCase(Locale.ROOT), "code", diagnostic.getCode(),
+                            "details", diagnostic.getDetails()));
+                    }
+                }));
+            Schemas s = Schemas.create(f);
+            String schema = each.get("schema").asText();
+            Object value = JSON.convertValue(each.get("value"), Object.class);
+
+            SchemaResult result = s.validate(schema, value);
+            assertEquals(Members.unordered(JSON.convertValue(each.get("first"), List.class)), Members.unordered(told), schema + " first");
+            assertEquals(Members.canonical(each.get("issues")), Members.canonical(JSON.convertValue(result.getIssues(), Object.class)), schema);
+            told.clear();
+            s.validate(schema, value);
+            assertEquals(Members.unordered(JSON.convertValue(each.get("again"), List.class)), Members.unordered(told), schema + " again");
+            f.setDatafile(second);
+            told.clear();
+            s.validate(schema, value);
+            assertEquals(Members.unordered(JSON.convertValue(each.get("renewed"), List.class)), Members.unordered(told), schema + " renewed");
         }
     }
 }

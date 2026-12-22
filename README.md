@@ -1118,7 +1118,7 @@ progress.getMissing();
 
 ### Validate again at the right time
 
-One field's change can make another wrong. `getDependents` gives the fields whose rules read a field, whether or not they match now, so a form validates those again and no others:
+One field's change can make another wrong. `getDependents` gives the fields to validate again when a field changes, whether or not the rules that read it match now, so a form checks those and no others:
 
 ```java
 signUp.getDependents("accountType");     // [taxId]
@@ -1126,9 +1126,21 @@ signUp.getDependents("email");           // [confirmEmail, displayName]
 signUp.getDependents("invites.2.admin"); // [invites.2.name]
 ```
 
-On a handle with [checks in code](#check-in-code) or [option sources](#options-from-your-application), what each says it `reads` is in `getReads()` too, and has the field it checks among its dependents, so a city looked up by country is looked up again when the country changes. A check reads every row its reads name, so its field keeps `[]`: a unique email checked at `invites[].email` and reading it makes `invites[].email` a dependent of each row's email, and the form validates the other rows again.
+What a [check in code](#check-in-code) or an [option source](#options-from-your-application) says it reads is in `getReads()` too, and the field it checks is one of their dependents. So a city looked up by country is looked up again when the country changes.
 
-A change to a field also changes what it sits in, and a change to a group or a list changes everything inside it. So a check that reads `lines` is a dependent of `lines.0.qty`, and a rule that asks whether `other` exists is one of `other.city`, since filling the city in is what makes the group exist. A form that saves a whole group, or removes a row, needs the fields that read what is inside too. `getDependents` gives what reads the path itself, then what reads around it, the nearest group first, then what reads a field inside it, then what checks in code read there. It leaves out the fields at or inside the path, since validating the path covers them. For `invites.0`, the unique email check above still gives `invites[].email`, since it names the other rows, and a dependent such as `invites.0.name` is left out.
+`getDependents` keeps one promise: validate the field that changed and those it names, and every issue is right again. Some of the names can surprise:
+
+| When this changes                    | This is a dependent                           | Why                                                 |
+| ------------------------------------ | --------------------------------------------- | --------------------------------------------------- |
+| `lines.0.qty`                        | The field of a check that reads `lines`       | What is inside a list or a group is part of it      |
+| `other.city`                         | A field required while `other` exists         | Filling in the city makes the group exist           |
+| `address.city`, in an optional group | `address.zip`, which the group requires       | A group nobody filled in requires nothing           |
+| `tags.0`                             | `tags`, when its items may not repeat         | The list holds that issue, not the item             |
+| `country`, which sets postcode rules | The field of a check that reads the postcode  | A check waits while a field it reads is malformed   |
+| `invites.0.email`                    | `invites[].email`, checked for a unique email | A check's field keeps its `[]`, for every other row |
+| Any field                            | `""`, when a check has no path                | It judges the whole value                           |
+
+It names what reads the field itself first, then what reads the groups around it, the nearest first, then what reads the fields inside it, and last the fields of checks in code. It leaves out the fields at or inside the one that changed, since validating it covers them.
 
 The rules can change while a form is open too. `getVersion()` changes when the same value could validate otherwise: with a datafile that changes the schema, and with what its rules read from the context or the sticky values, such as a limit your application fetched late. A change nothing reads, such as a locale, keeps it, and it holds no attribute's value, only a digest of what was read. Validate again when it does:
 

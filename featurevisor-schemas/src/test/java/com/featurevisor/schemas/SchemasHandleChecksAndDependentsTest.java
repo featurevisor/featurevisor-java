@@ -66,13 +66,15 @@ class SchemasHandleChecksAndDependentsTest {
     @Test
     void dependentsOfAGroupAListAndARowAreWhatReadsInsideThem() {
         SchemaHandle handle = handle();
-        assertEquals(List.of("contact", "notifications.phone"), handle.getDependents("notifications.sms"));
-        assertEquals(List.of("contact"), handle.getDependents("notifications"));
+        // The check on the emergency contacts reads `contact`, so it waits while that one is required and missing.
+        assertEquals(List.of("contact", "notifications.phone", "emergencyContacts"), handle.getDependents("notifications.sms"));
+        assertEquals(List.of("contact", "emergencyContacts"), handle.getDependents("notifications"));
         assertEquals(List.of("notifications.sms"), handle.getDependents("notifications.phone"));
         // The unique email check names every row, so it stays for a row, and goes for the list.
         assertEquals(List.of("summary"), handle.getDependents("invites"));
         assertEquals(List.of("invites[].email", "summary"), handle.getDependents("invites.0"));
-        assertEquals(List.of("invites.1.email"), handle.getDependents("invites.1.name"));
+        // A name makes its row's email required, which the checks that read every email wait for.
+        assertEquals(List.of("invites.1.email", "invites[].email", "summary"), handle.getDependents("invites.1.name"));
         assertEquals(List.of(), handle.getDependents("nothing.here"));
     }
 

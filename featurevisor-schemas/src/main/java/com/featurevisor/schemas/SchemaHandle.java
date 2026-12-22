@@ -61,6 +61,20 @@ public final class SchemaHandle {
         }
     }
 
+    /** A check's path and what it says it reads, as steps. */
+    private static final class CheckPaths {
+        final List<Paths.Step> steps;
+        final List<List<Paths.Step>> reads;
+        /** The path as steps are written. */
+        final String target;
+
+        CheckPaths(String path, List<String> reads) {
+            this.steps = Paths.parse(path);
+            this.reads = parseReads(reads);
+            this.target = Paths.formatSteps(steps);
+        }
+    }
+
     /** What every handle of a view shares, until the datafile or the context changes. */
     private static final class ViewShared {
         final Object entry;
@@ -231,6 +245,7 @@ public final class SchemaHandle {
     private volatile Map<String, SchemaHandle> handles;
     private volatile Memo memo;
     private volatile Remembered remembered;
+    private volatile List<CheckPaths> checkPaths;
 
     SchemaHandle(Context context, String key, HandleOptions.Form options) {
         this(context, key, options, List.of(), null);
@@ -1378,86 +1393,128 @@ public final class SchemaHandle {
     public List<String> getReads() {
         List<String> own = derive("reads", described -> Collections.unmodifiableList(Views.readsOf(written(), context.store)), List.of(), false);
         List<String> extra = new ArrayList<>();
-        for (String[] checked : checkReads()) if (!own.contains(checked[0]) && !extra.contains(checked[0])) extra.add(checked[0]);
+        for (CheckPaths check : checkPaths()) {
+            for (List<Paths.Step> each : check.reads) {
+                String read = Dependents.canonicalRead(each);
+                if (!own.contains(read) && !extra.contains(read)) extra.add(read);
+            }
+        }
         if (extra.isEmpty()) return own;
         List<String> all = new ArrayList<>(own);
         all.addAll(extra);
         return Collections.unmodifiableList(all);
     }
 
-    /** What the checks of the schema's handle read, each beside the field it checks, as canonical paths. */
-    private List<String[]> checkReads() {
+    /**
+     * The field each check of the schema's handle is on, and what it says it reads. Paths are read once and kept
+     * until the options, which only take more, hold another check.
+     */
+    private List<CheckPaths> checkPaths() {
         if (!steps.isEmpty() || options == null) return List.of();
-        List<String[]> found = new ArrayList<>();
-        for (OptionSource source : options.getOptionSources()) addReads(found, source.getPath(), source.getReads());
-        for (Refinement refinement : options.getRefinements()) addReads(found, refinement.getPath(), refinement.getReads());
+        List<CheckPaths> kept = checkPaths;
+        if (kept != null && kept.size() == options.getOptionSources().size() + options.getRefinements().size()) return kept;
+        List<CheckPaths> found = new ArrayList<>();
+        for (OptionSource source : options.getOptionSources()) found.add(new CheckPaths(source.getPath(), source.getReads()));
+        for (Refinement refinement : options.getRefinements()) found.add(new CheckPaths(refinement.getPath(), refinement.getReads()));
+        checkPaths = found;
         return found;
-    }
-
-    private static void addReads(List<String[]> found, String path, List<String> reads) {
-        String target = Views.canonicalRead(Paths.parse(path));
-        for (String read : reads) found.add(new String[] {Views.canonicalRead(Paths.parse(read)), target});
     }
 
     /**
      * The fields, relative to this handle, whose rules read the field at {@code path}, so a form
      * validates them again when it changes: where a mutation's or an issue entry's conditions read it,
      * the fields that mutation changes and the field that entry reports at, matching now or not. A
-     * row's path, such as {@code items.2.room}, gives that row's fields, {@code items.2.price}, and a key
-     * of an open object that key's.
+     * field told of what is inside it, such as a list whose items may not repeat, is one of what is
+     * inside. A row's path, such as {@code items.2.room}, gives that row's fields,
+     * {@code items.2.price}, and a key of an open object that key's.
      */
     public List<String> getDependents(String path) {
         List<Paths.Step> own = Paths.parse(path);
         // No form holds a field so deep, so a path a request makes up costs nothing.
         if (own.size() > Paths.MAX_PATH_STEPS) return new ArrayList<>();
-        Map<String, Set<String>> index = derive("dependents", described -> Views.dependentsOf(written(), context.store), null, false);
+        Dependents known = derive("dependents", described -> Dependents.dependentsOf(written(), context.store), null, false);
         List<Paths.Step> general = Store.withOpenKeys(context.store, written(), own);
-        String read = Views.canonicalRead(general);
-        Set<String> placed = new LinkedHashSet<>();
-        if (index != null && index.get(read) != null) {
-            for (String dependent : index.get(read)) placed.add(Views.placeDependent(dependent, read, own));
+        String read = Dependents.canonicalRead(general);
+        Set<String> list = known == null ? new LinkedHashSet<>() : named(known.index, own, general, read);
+        // What a check in code or an option source reads makes its field one to validate again, named as the check
+        // names it. One that reads its own field across rows or keys, such as a unique email, makes the fields of
+        // the others dependents. A check can name any one row or key, which a schema's rules cannot, so its paths
+        // are compared by step.
+        List<CheckPaths> checks = checkPaths();
+        if (checks.isEmpty()) return new ArrayList<>(list);
+        List<List<Paths.Step>> changed = parsed(list);
+        List<List<Paths.Step>> reached = known == null ? List.of() : parsed(named(known.reaching, own, general, read));
+        // Asked for every row or key at once, the field of the others is the field itself.
+        String others = null;
+        for (Paths.Step step : own) {
+            if (step.kind == Paths.Kind.ITEMS || step.kind == Paths.Kind.VALUES) others = read;
         }
-        // What a check in code or an option source reads makes its field one to validate again. A check reads every
-        // row its reads name, so its field stays every row's, and one that reads its own field across rows, such as a
-        // unique email, makes the other rows' fields dependents.
-        List<String[]> checks = checkReads();
-        for (String[] checked : checks) {
-            if (checked[0].equals(read) && (!checked[1].equals(read) || checked[1].contains("[]"))) {
-                placed.add(checked[1]);
-            }
+        for (CheckPaths check : checks) {
+            String target = check.target;
+            if (list.contains(target) || (startsWith(check.steps, own) && !target.equals(others))) continue;
+            boolean depends = (check.steps.size() < own.size() && meets(check.steps, own)) || waitsFor(check.steps, changed, reached);
+            for (List<Paths.Step> each : check.reads) depends = depends || meets(each, own) || waitsFor(each, changed, reached);
+            if (depends) list.add(target);
+        }
+        return new ArrayList<>(list);
+    }
+
+    /** What an index says to validate again for the field at {@code own}, placed by its rows and keys. */
+    private static Set<String> named(Map<String, Set<String>> index, List<Paths.Step> own, List<Paths.Step> general, String read) {
+        Set<String> list = new LinkedHashSet<>();
+        if (index.isEmpty()) return list;
+        String self = Paths.formatSteps(own);
+        for (String dependent : placed(index, read, own)) {
+            if (!dependent.equals(self)) list.add(dependent);
         }
         // A change inside what a rule reads changes what it reads, so what reads around this field is a dependent
         // too, the nearest first and never the whole value. Only the prefixes are looked up, not the whole index.
-        List<String> around = new ArrayList<>();
+        List<String> beside = new ArrayList<>();
         for (int length = own.size() - 1; length > 0; length--) {
-            String prefix = Views.canonicalRead(general.subList(0, length));
-            if (index != null && index.get(prefix) != null) {
-                for (String dependent : index.get(prefix)) around.add(Views.placeDependent(dependent, prefix, own));
-            }
-            for (String[] checked : checks) {
-                if (checked[0].equals(prefix) && (!checked[1].equals(prefix) || checked[1].contains("[]"))) around.add(checked[1]);
-            }
+            beside.addAll(placed(index, Dependents.canonicalRead(general.subList(0, length)), own));
         }
         // A change here changes everything inside it, so what reads a field inside is a dependent too, except the
         // fields at or inside this one, which validating it covers.
         List<Paths.Step> canonical = Paths.parse(read);
-        List<String> inner = new ArrayList<>();
-        if (index != null) {
-            for (Map.Entry<String, Set<String>> entry : index.entrySet()) {
-                if (within(entry.getKey(), read, canonical)) {
-                    for (String dependent : entry.getValue()) inner.add(Views.placeDependent(dependent, entry.getKey(), own));
-                }
-            }
+        for (String key : index.keySet()) {
+            if (within(key, read, canonical)) beside.addAll(placed(index, key, own));
         }
-        for (String[] checked : checks) {
-            if (within(checked[0], read, canonical) && (!checked[1].equals(checked[0]) || checked[1].contains("[]"))) inner.add(checked[1]);
+        for (String dependent : beside) {
+            if (!startsWith(Paths.parse(dependent), own)) list.add(dependent);
         }
-        for (List<String> group : List.of(around, inner)) {
-            for (String dependent : group) {
-                if (!startsWith(Paths.parse(dependent), own)) placed.add(dependent);
-            }
+        return list;
+    }
+
+    private static List<String> placed(Map<String, Set<String>> index, String key, List<Paths.Step> own) {
+        Set<String> targets = index.get(key);
+        if (targets == null) return List.of();
+        List<String> placed = new ArrayList<>(targets.size());
+        for (String target : targets) placed.add(Dependents.placeDependent(target, key, own));
+        return placed;
+    }
+
+    private static List<List<Paths.Step>> parsed(Set<String> paths) {
+        List<List<Paths.Step>> parsed = new ArrayList<>(paths.size());
+        for (String path : paths) parsed.add(Paths.parse(path));
+        return parsed;
+    }
+
+    /**
+     * Whether a check waits for a change. It does while a field it reads, or its own, is malformed, so what changes
+     * the rules there changes its answer.
+     */
+    private static boolean waitsFor(List<Paths.Step> steps, List<List<Paths.Step>> changed, List<List<Paths.Step>> reached) {
+        for (List<Paths.Step> field : changed) if (field.size() >= steps.size() && meets(steps, field)) return true;
+        for (List<Paths.Step> field : reached) if (meets(steps, field)) return true;
+        return false;
+    }
+
+    /** Whether steps lead to, around or inside what others do, where {@code []} is every index and {@code *} every key. */
+    private static boolean meets(List<Paths.Step> steps, List<Paths.Step> others) {
+        for (int at = 0; at < steps.size() && at < others.size(); at++) {
+            if (!reaches(steps.get(at), others.get(at)) && !reaches(others.get(at), steps.get(at))) return false;
         }
-        return new ArrayList<>(placed);
+        return true;
     }
 
     private static boolean within(String inner, String read, List<Paths.Step> canonical) {

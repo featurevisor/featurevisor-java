@@ -3,14 +3,11 @@ package com.featurevisor.schemas;
 import com.featurevisor.sdk.ConditionReader;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.BiConsumer;
 import java.util.function.Predicate;
 
 /** What a handle's members describe with an input: rules with every matching mutation applied, at every depth. */
@@ -253,11 +250,11 @@ final class Views {
     }
 
     /** The path of a node's child, as {@code forEachChild} names it: a key, its items or its values, or a branch at its own. */
-    private static String childPath(String at, String name, String many) {
+    static String childPath(String at, String name, String many) {
         return name != null ? Paths.joinKey(at, name) : "[]".equals(many) ? at + "[]" : many != null ? Paths.joinPaths(at, "*") : at;
     }
 
-    private interface ChildMap {
+    interface ChildMap {
         /** A child mapped: a property with its key, items and an open object's values with {@code []} or {@code *}, a branch with neither. */
         Object map(Object child, String key, String many);
     }
@@ -319,7 +316,7 @@ final class Views {
     }
 
     /** Calls back for each child of a node, with what {@link #mapChildren} gives each, without copying the node. */
-    private static void forEachChild(Map<String, Object> node, ChildMap each) {
+    static void forEachChild(Map<String, Object> node, ChildMap each) {
         Map<String, Object> properties = Json.map(node.get("properties"));
         if (properties != null) {
             for (Map.Entry<String, Object> entry : properties.entrySet()) each.map(entry.getValue(), entry.getKey(), null);
@@ -608,7 +605,7 @@ final class Views {
     }
 
     @FunctionalInterface
-    private interface Joiner {
+    interface Joiner {
         String of(String path);
     }
 
@@ -622,17 +619,20 @@ final class Views {
         final Object before;
         /** The path left inside the field's node: empty when the whole node is written. */
         final List<Object> rest;
+        /** Whether the field is one branch's of the object's {@code oneOf}, so choosing another takes it away. */
+        final boolean inBranch;
         /** The field's node as the operation writes it, with nothing but what it writes. */
         final Object part;
         /** The schemas its path goes past, each with the field that references it. */
         final List<Object[]> past;
 
-        Written(String at, String owner, Object before, List<Object> rest, Object part, List<Object[]> past) {
+        Written(String at, String owner, Object before, List<Object> rest, Object part, boolean inBranch, List<Object[]> past) {
             this.at = at;
             this.owner = owner;
             this.before = before;
             this.rest = rest;
             this.part = part;
+            this.inBranch = inBranch;
             this.past = past;
         }
     }
@@ -650,6 +650,9 @@ final class Views {
         }
     }
 
+    /** The operations that write one item into a list, where the others write what their path names. */
+    private static final List<String> ADDS_ITEM = Arrays.asList("append", "prepend", "appendUnique");
+
     /** Follows an operation's path through {@code properties}, {@code items} and references to the field it writes into. */
     private static Written writtenBy(Map<String, Object> operation, Map<String, Object> node, Resolver resolve) {
         List<?> path = (List<?>) operation.get("path");
@@ -657,6 +660,8 @@ final class Views {
         String owner = null;
         Object before = node;
         int index = 0;
+        boolean entered = false;
+        boolean inBranch = false;
         List<Object[]> past = new ArrayList<>();
         while (index < path.size()) {
             Object next = index + 1 < path.size() ? path.get(index + 1) : null;
@@ -673,22 +678,27 @@ final class Views {
                 owner = at;
                 at = Paths.joinKey(at, (String) next);
                 before = Json.get(Json.get(before, "properties"), (String) next);
+                inBranch = entered;
+                entered = false;
                 index += 2;
             } else if ("items".equals(part)) {
                 at = at + "[]";
                 before = Json.get(before, "items");
+                inBranch = entered = false;
                 index += 1;
-            } else if ("oneOf".equals(part) && next instanceof Number) {
-                // A branch's fields sit where the node's do.
+            } else if ("oneOf".equals(part) && next instanceof Number && index + 2 < path.size()) {
+                // A branch's fields sit where the node's do. A whole branch is a change to the list.
                 Object branches = Json.get(before, "oneOf");
                 int branch = ((Number) next).intValue();
                 before = branches instanceof List && branch >= 0 && branch < ((List<?>) branches).size()
                     ? ((List<?>) branches).get(branch) : null;
+                entered = true;
                 index += 2;
             } else break;
         }
         List<Object> rest = new ArrayList<>(path.subList(index, path.size()));
         Object part = operation.get("value");
+        if (ADDS_ITEM.contains(operation.get("op"))) part = new ArrayList<>(Collections.singletonList(part));
         for (int step = rest.size() - 1; step >= 0; step--) {
             Object key = rest.get(step);
             Object inside = part;
@@ -698,7 +708,7 @@ final class Views {
                 part = wrapped;
             } else part = new ArrayList<>(Arrays.asList(inside));
         }
-        return new Written(at, owner, before, rest, part, past);
+        return new Written(at, owner, before, rest, part, inBranch, past);
     }
 
     private static boolean containsIdentity(List<Object> list, Object item) {
@@ -724,325 +734,8 @@ final class Views {
     }
 
     /** The object around the field an operation writes into, whose fields a lookup there reads. */
-    private static String ownerOf(String at, Written written, String owner) {
+    static String ownerOf(String at, Written written, String owner) {
         return written.owner == null ? owner : Paths.joinPaths(at, written.owner);
-    }
-
-    /** The names a value lists, a string, strings, or the lists of a map, for a change to what is required. */
-    private static void namesIn(Object value, List<String> into) {
-        if (value instanceof String) {
-            if (!into.contains(value)) into.add((String) value);
-        } else if (value instanceof List) {
-            for (Object item : (List<?>) value) namesIn(item, into);
-        } else if (value instanceof Map) {
-            for (Object item : ((Map<?, ?>) value).values()) namesIn(item, into);
-        }
-    }
-
-    /** The keywords that list an object's fields, so a change to one changes those fields rather than the object. */
-    private static final List<String> LISTS_FIELDS = Arrays.asList("required", "dependentRequired");
-
-    /**
-     * The fields, relative to a node, that one of its mutation's operations changes: the field it
-     * writes into, or for a change to what that object requires, every field it names. One that sets
-     * or removes a whole list changes every field the list can hold too, whether the node, another
-     * mutation or a schema it reaches into put it there. A change to {@code messages} changes no rule.
-     */
-    private static List<String> changedFields(Map<String, Object> operation, Written written,
-            java.util.function.BiFunction<String, String, List<Object>> listed, Resolver resolve) {
-        Object keyword = written.rest.isEmpty() ? null : written.rest.get(0);
-        if (keyword instanceof String && LISTS_FIELDS.contains(keyword)) {
-            List<String> names = new ArrayList<>();
-            namesIn(operation.get("value"), names);
-            Object op = operation.get("op");
-            if ("set".equals(op) || "remove".equals(op)) {
-                namesIn(Json.get(written.before, (String) keyword), names);
-                for (Object other : listed.apply(written.at, (String) keyword)) namesIn(other, names);
-                // A change to one use of a schema comes after the schema's own, so it undoes those too.
-                for (Object[] past : written.past) {
-                    for (Write write : writesOf(Json.map(past[1]), resolve)) {
-                        if (Paths.joinPaths((String) past[0], write.written.at).equals(written.at) && !write.written.rest.isEmpty()
-                                && keyword.equals(write.written.rest.get(0))) {
-                            namesIn(write.operation.get("value"), names);
-                        }
-                    }
-                }
-            }
-            List<String> fields = new ArrayList<>();
-            for (String name : names) fields.add(Paths.joinKey(written.at, name));
-            return fields;
-        }
-        return written.at.isEmpty() ? List.of() : List.of(written.at);
-    }
-
-    private static final class Entry {
-        final List<String> reads;
-        final String target;
-
-        Entry(List<String> reads, String target) {
-            this.reads = reads;
-            this.target = target;
-        }
-    }
-
-    private static final class Hide {
-        final String by;
-        final String field;
-
-        Hide(String by, String field) {
-            this.by = by;
-            this.field = field;
-        }
-    }
-
-    /**
-     * Which fields, relative to a node, to validate again when another changes: for each field the
-     * conditions of a mutation or an issue entry read, at any depth and through references, the fields
-     * that mutation changes and the field that entry reports at, whether its conditions match now or
-     * not, as {@link #readsOf} writes paths. An entry's {@code params} read too, since its message
-     * words what they read. An entry also waits while a field it reads is malformed, so what can
-     * change that field's rules changes the entry's answer, and any rule reads an excluded field as
-     * absent.
-     */
-    static Map<String, Set<String>> dependentsOf(Object node, Resolver resolve) {
-        Map<String, Set<String>> index = new LinkedHashMap<>();
-        List<Entry> entries = new ArrayList<>();
-        // The fields whose exclusion a field decides, by that field.
-        List<Hide> hides = new ArrayList<>();
-        // The places whose `required` a mutation writes, and those it writes whole, which can change
-        // what an object always requires.
-        List<String> rewritten = new ArrayList<>();
-        BiConsumer<String, String> add = (read, target) -> {
-            if (target.isEmpty() || target.equals(read)) return;
-            index.computeIfAbsent(read, key -> new LinkedHashSet<>()).add(target);
-        };
-        dependentsIn(node, "", new ArrayList<>(), null, resolve, index, add, entries, hides, rewritten);
-        // An optional object left with no values once read is not there, so each field inside one decides
-        // whether its own fields are asked for, at every depth.
-        optionals(node, "", new ArrayList<>(), resolve, add, rewritten);
-        // Entries judge no shape themselves, so one pass over what the rest can change is enough.
-        List<Map.Entry<String, Set<String>>> shaped = new ArrayList<>(index.entrySet());
-        for (Entry entry : entries) {
-            for (String read : entry.reads) add.accept(read, entry.target);
-            Set<String> reads = new HashSet<>(entry.reads);
-            for (Map.Entry<String, Set<String>> changed : shaped) {
-                for (String field : changed.getValue()) {
-                    if (reads.contains(field)) {
-                        add.accept(changed.getKey(), entry.target);
-                        break;
-                    }
-                }
-            }
-        }
-        // Rules read an excluded field as absent, so what decides that decides what they answer too,
-        // through as many fields as exclude one another in turn.
-        for (int before = -1; !hides.isEmpty() && before != size(index); ) {
-            before = size(index);
-            for (Hide hide : hides) {
-                for (Map.Entry<String, Set<String>> entry : new ArrayList<>(index.entrySet())) {
-                    String read = entry.getKey();
-                    if (read.equals(hide.field) || read.startsWith(hide.field + ".") || read.startsWith(hide.field + "[]")) {
-                        for (String target : new ArrayList<>(entry.getValue())) add.accept(hide.by, target);
-                    }
-                }
-            }
-        }
-        return index;
-    }
-
-    /** Whether a field holds an object, as a dependent sees it: its own or a referenced one, with properties or branches. */
-    private static boolean holdsObjectField(Object field, Resolver resolve) {
-        Map<String, Object> target = Json.map(field);
-        if (target != null && target.get("schema") instanceof String) target = Engine.referenceOf(target, resolve);
-        return target != null && ("object".equals(target.get("type")) || target.get("properties") instanceof Map || target.get("oneOf") instanceof List);
-    }
-
-    /** The names of the fields an object's node has, through references and branches. */
-    private static void ownFields(Object current, List<String> seen, Set<String> found, Resolver resolve) {
-        Map<String, Object> node = Json.map(current);
-        if (node == null) return;
-        if (node.get("schema") instanceof String) {
-            String key = (String) node.get("schema");
-            if (!seen.contains(key)) {
-                List<String> inside = new ArrayList<>(seen);
-                inside.add(key);
-                ownFields(Engine.referenceOf(node, resolve), inside, found, resolve);
-            }
-            return;
-        }
-        if (node.get("properties") instanceof Map) {
-            for (Object name : ((Map<?, ?>) node.get("properties")).keySet()) found.add((String) name);
-        }
-        // An open object can require a key it does not list.
-        if (node.get("required") instanceof List) for (Object name : (List<?>) node.get("required")) found.add(String.valueOf(name));
-        if (node.get("oneOf") instanceof List) for (Object branch : (List<?>) node.get("oneOf")) ownFields(branch, seen, found, resolve);
-    }
-
-    /** The paths of every field and item inside a node, through references. */
-    private static void inside(Object current, String at, List<String> seen, Resolver resolve, Set<String> found) {
-        Map<String, Object> node = Json.map(current);
-        if (node == null) return;
-        if (node.get("schema") instanceof String) {
-            String key = (String) node.get("schema");
-            if (!seen.contains(key)) {
-                List<String> deeper = new ArrayList<>(seen);
-                deeper.add(key);
-                inside(Engine.referenceOf(node, resolve), at, deeper, resolve, found);
-            }
-            return;
-        }
-        forEachChild(node, (child, name, many) -> {
-            String path = childPath(at, name, many);
-            if (name != null || many != null) found.add(path);
-            inside(child, path, seen, resolve, found);
-            return child;
-        });
-    }
-
-    private static void optionals(Object current, String at, List<String> seen, Resolver resolve, BiConsumer<String, String> add,
-            List<String> rewritten) {
-        Map<String, Object> node = Json.map(current);
-        if (node == null) return;
-        if (node.get("schema") instanceof String) {
-            String key = (String) node.get("schema");
-            if (!seen.contains(key)) {
-                List<String> deeper = new ArrayList<>(seen);
-                deeper.add(key);
-                optionals(Engine.referenceOf(node, resolve), at, deeper, resolve, add, rewritten);
-            }
-            return;
-        }
-        forEachChild(node, (child, name, many) -> {
-            String path = childPath(at, name, many);
-            // An object the parent always requires is there whatever its fields hold, so they decide
-            // nothing about it, unless a mutation can change what the parent requires.
-            boolean always = node.get("required") instanceof List && ((List<?>) node.get("required")).contains(name)
-                && !rewritten.contains(at) && !Derived.takesNull(child, resolve, new Seen());
-            if (name != null && !always && holdsObjectField(child, resolve)) {
-                Set<String> own = new LinkedHashSet<>();
-                ownFields(child, seen, own, resolve);
-                Set<String> found = new LinkedHashSet<>();
-                inside(child, path, seen, resolve, found);
-                for (String read : found) for (String field : own) add.accept(read, Paths.joinKey(path, field));
-            }
-            optionals(child, path, seen, resolve, add, rewritten);
-            return child;
-        });
-    }
-
-    private static int size(Map<String, Set<String>> index) {
-        int total = 0;
-        for (Set<String> list : index.values()) total += list.size();
-        return total;
-    }
-
-    private static void dependentsIn(Object value, String at, List<String> seen, String owner, Resolver resolve,
-            Map<String, Set<String>> index, BiConsumer<String, String> add, List<Entry> entries, List<Hide> hides,
-            List<String> rewritten) {
-        Map<String, Object> current = Json.map(value);
-        if (current == null) return;
-        Joiner join = path -> Paths.joinDots(at, path);
-        if (owner != null) {
-            for (String keyword : Keywords.readKeywords(current)) {
-                Keywords.inputsOfSource(current.get(keyword), path -> add.accept(Paths.joinDots(owner, path), at));
-            }
-        }
-        List<Write> writes = writesOf(current, resolve);
-        java.util.function.BiFunction<String, String, List<Object>> listed = (field, keyword) -> {
-            List<Object> values = new ArrayList<>();
-            for (Write write : writes) {
-                if (write.written.at.equals(field) && !write.written.rest.isEmpty() && keyword.equals(write.written.rest.get(0))) {
-                    values.add(write.operation.get("value"));
-                }
-            }
-            return values;
-        };
-        for (Write write : writes) {
-            List<String> fields = changedFields(write.operation, write.written, listed, resolve);
-            // A field written whole is excluded, or not, as what is written says.
-            boolean excludes = write.written.rest.isEmpty() || Json.get(write.written.part, "excluded") != null;
-            if (write.written.rest.isEmpty() || "required".equals(write.written.rest.get(0))) rewritten.add(Paths.joinPaths(at, write.written.at));
-            Engine.inputsOf(write.mutation.get("conditions"), path -> {
-                for (String field : fields) {
-                    add.accept(join.of(path), Paths.joinPaths(at, field));
-                    if (excludes) hides.add(new Hide(join.of(path), Paths.joinPaths(at, field)));
-                }
-            });
-            // What it writes reads once the mutation matches, as what the node holds does.
-            dependentsIn(write.written.part, Paths.joinPaths(at, write.written.at), seen, ownerOf(at, write.written, owner), resolve,
-                index, add, entries, hides, rewritten);
-        }
-        if (current.get("issues") instanceof List) {
-            for (Object each : (List<?>) current.get("issues")) {
-                Map<String, Object> entry = Json.map(each);
-                if (entry == null) continue;
-                String target = entry.get("path") instanceof String ? join.of((String) entry.get("path")) : at;
-                List<String> reads = new ArrayList<>();
-                Engine.inputsOf(entry.get("conditions"), path -> reads.add(join.of(path)));
-                Map<String, Object> params = Json.map(entry.get("params"));
-                if (params != null) {
-                    for (Object param : params.values()) Keywords.inputsOfSource(param, path -> reads.add(join.of(path)));
-                }
-                entries.add(new Entry(reads, target));
-            }
-        }
-        // Choosing another variant takes away the fields of the one before.
-        Variants.Found variants = Variants.variantsOf(current, resolve);
-        if (variants != null) {
-            String by = Paths.joinKey(at, variants.key);
-            for (Variants.Branch branch : variants.branches) {
-                for (String name : Json.map(branch.node.get("properties")).keySet()) {
-                    add.accept(by, Paths.joinKey(at, name));
-                    if (!name.equals(variants.key)) hides.add(new Hide(by, Paths.joinKey(at, name)));
-                }
-            }
-        }
-        if (current.get("dependentRequired") instanceof Map) {
-            for (Map.Entry<?, ?> trigger : ((Map<?, ?>) current.get("dependentRequired")).entrySet()) {
-                List<String> names = new ArrayList<>();
-                namesIn(trigger.getValue(), names);
-                for (String name : names) add.accept(Paths.joinKey(at, (String) trigger.getKey()), Paths.joinKey(at, name));
-            }
-        }
-        String key = Json.string(current.get("schema"));
-        if (key != null && !seen.contains(key)) {
-            List<String> inside = new ArrayList<>(seen);
-            inside.add(key);
-            dependentsIn(Engine.referenceOf(current, resolve), at, inside, owner, resolve, index, add, entries, hides, rewritten);
-        }
-        forEachChild(current, (child, name, many) -> {
-            String path = childPath(at, name, many);
-            dependentsIn(child, path, seen, name != null || "*".equals(many) ? at : owner, resolve, index, add, entries, hides, rewritten);
-            return child;
-        });
-    }
-
-    /** A path as {@link #readsOf} writes it, with {@code []} for every index. */
-    static String canonicalRead(List<Paths.Step> steps) {
-        List<Paths.Step> general = new ArrayList<>(steps);
-        general.replaceAll(step -> step.kind == Paths.Kind.INDEX ? Paths.Step.ITEMS : step);
-        return Paths.formatSteps(general);
-    }
-
-    /**
-     * A dependent's path for a form library, by the row and the key of the field that changed where the
-     * two share a list or an open object, so a row's dependents are that row's: {@code items[].price} for
-     * {@code items.2.room} is {@code items.2.price}, and {@code labels.*.note} for {@code labels.nl.text}
-     * is {@code labels.nl.note}. What they do not share keeps {@code []} and {@code *}. {@code read} is
-     * what the change was found by, as {@link #readsOf} writes it.
-     */
-    static String placeDependent(String dependent, String read, List<Paths.Step> changed) {
-        List<Paths.Step> readSteps = Paths.parse(read);
-        List<Paths.Step> placed = new ArrayList<>(Paths.parse(dependent));
-        for (int at = 0; at < placed.size() && at < changed.size() && at < readSteps.size(); at++) {
-            if (!sameStep(placed.get(at), readSteps.get(at))) break;
-            placed.set(at, changed.get(at));
-        }
-        return Paths.formatSteps(placed);
-    }
-
-    private static boolean sameStep(Paths.Step step, Paths.Step other) {
-        return step.kind == other.kind && (step.kind != Paths.Kind.KEY || step.key.equals(other.key));
     }
 
     /**
