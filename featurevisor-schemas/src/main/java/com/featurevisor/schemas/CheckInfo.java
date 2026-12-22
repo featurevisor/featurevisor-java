@@ -1,5 +1,6 @@
 package com.featurevisor.schemas;
 
+import com.featurevisor.sdk.ConditionReader;
 import java.util.Map;
 
 /** What a check in code gets besides the value at its path. */
@@ -8,7 +9,7 @@ public final class CheckInfo {
     private final Map<String, Object> context;
 
     CheckInfo(Object input, Map<String, Object> context) {
-        this.input = input;
+        this.input = input == ConditionReader.ABSENT ? null : input;
         this.context = context;
     }
 

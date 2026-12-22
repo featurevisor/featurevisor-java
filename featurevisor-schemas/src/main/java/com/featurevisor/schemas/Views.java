@@ -1,5 +1,6 @@
 package com.featurevisor.schemas;
 
+import com.featurevisor.sdk.ConditionReader;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -525,9 +526,12 @@ final class Views {
         if (step.kind == Paths.Kind.KEY) {
             Object held = Json.get(values, step.key);
             Object placed = place(held, rest, value);
-            if (same(held, placed) && values instanceof Map && ((Map<?, ?>) values).containsKey(step.key)) return values;
+            boolean missing = placed == ConditionReader.ABSENT;
+            if (same(held, placed) && values instanceof Map && ((Map<?, ?>) values).containsKey(step.key) != missing) return values;
             Map<String, Object> copy = Json.merge(values);
-            copy.put(step.key, placed);
+            // A field with no value is not there, as it is not in a form's state, and the marker is no value to hold.
+            if (missing) copy.remove(step.key);
+            else copy.put(step.key, placed);
             return copy;
         }
         if (step.kind == Paths.Kind.INDEX) {
@@ -537,7 +541,7 @@ final class Views {
             if (step.index < list.size() && same(held, placed)) return values;
             List<Object> copy = new ArrayList<>(list);
             while (copy.size() <= step.index) copy.add(null);
-            copy.set(step.index, placed);
+            copy.set(step.index, placed == ConditionReader.ABSENT ? null : placed);
             return copy;
         }
         return values;

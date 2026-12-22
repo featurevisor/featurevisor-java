@@ -1,5 +1,6 @@
 package com.featurevisor.schemas;
 
+import com.featurevisor.sdk.ConditionReader;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonValue;
 import java.util.Collections;
@@ -13,7 +14,8 @@ public final class SchemaResult {
     private final List<SchemaIssue> issues;
 
     SchemaResult(Object value, List<SchemaIssue> issues) {
-        this.value = value;
+        // The marker for no value is the package's own, so a field that is not there answers with null.
+        this.value = value == ConditionReader.ABSENT ? null : value;
         this.issues = issues.isEmpty() ? Collections.<SchemaIssue>emptyList() : Collections.unmodifiableList(issues);
     }
 

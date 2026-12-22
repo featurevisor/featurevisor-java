@@ -2,11 +2,14 @@ package com.featurevisor.schemas;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.featurevisor.sdk.Featurevisor;
 import com.featurevisor.sdk.FeaturevisorLogLevel;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -122,5 +125,44 @@ class SchemasHandleTest {
         assertEquals(quoted.getPath(), handle.field("labels").child("member.joined").getPath());
         assertEquals("labels[\"member.joined\"]", result.getIssues().stream().filter(issue -> issue.getCode().equals("type")).findFirst().get().getField());
         assertEquals(List.of("labels[\"member.joined\"]"), handle.field("labels").getFieldKeys().stream().map(key -> "labels[\"" + key + "\"]").collect(java.util.stream.Collectors.toList()));
+    }
+
+    private static final String PARCEL = "{\"parcel\":{\"hash\":\"p1\",\"type\":\"object\",\"properties\":{"
+        + "\"note\":{\"type\":\"string\",\"blank\":\"absent\"},"
+        + "\"code\":{\"type\":\"string\",\"excluded\":true},"
+        + "\"box\":{\"type\":\"object\",\"properties\":{\"size\":{\"type\":\"string\"},\"colour\":{\"type\":\"string\"}}}},"
+        + "\"issues\":[{\"key\":\"sized\",\"conditions\":[{\"input\":\"box.size\",\"operator\":\"notExists\"}],"
+        + "\"path\":\"box.size\",\"message\":\"Give a size\",\"params\":{\"box\":{\"input\":\"box\"}}}]}}";
+
+    @Test
+    void aPassingFieldThatIsExcludedOrBlankAnswersNull() {
+        SchemaHandle handle = Schemas.create(instance(PARCEL, Map.of())).get("parcel");
+        for (SchemaResult result : List.of(handle.field("code").validate("A1"), handle.field("note").validate(""),
+                handle.field("note").validate(SchemaHandle.ABSENT), handle.field("note").validateAsync("").join())) {
+            assertTrue(result.isValid());
+            assertNull(result.getValue());
+        }
+        assertNull(handle.field("note").parse(""));
+    }
+
+    @Test
+    void aCheckAndASearchSeeNullRatherThanNoValue() {
+        List<Object> seen = new ArrayList<>();
+        SchemaHandle handle = Schemas.create(instance(PARCEL, Map.of())).get("parcel", new HandleOptions().optionSource(
+            OptionSource.of("notes", "note").search((query, info) -> {
+                seen.add(info.getInput());
+                seen.add(info.read(""));
+                return List.of();
+            })));
+        handle.withInput(SchemaHandle.ABSENT).field("note").search("a").join();
+        assertEquals(Arrays.asList(null, null), seen);
+    }
+
+    @Test
+    void aFieldValidatedWithoutAValueIsNotAKeyOfTheViewsInput() {
+        SchemaHandle handle = Schemas.create(instance(PARCEL, Map.of())).get("parcel");
+        List<SchemaIssue> issues = handle.withInput(map("box", map("colour", "red"))).field("box.size").validate(SchemaHandle.ABSENT).getIssues();
+        assertEquals(1, issues.size());
+        assertEquals(map("colour", "red"), issues.get(0).getParams().get("box"));
     }
 }

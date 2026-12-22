@@ -134,6 +134,8 @@ public final class SchemaHandle {
         final Object input;
         /** For a list's item without a title of its own, the list's. */
         final String listTitle;
+        /** Whether the field, validated alone without a value, is one that is missing. */
+        boolean required;
         /** For a field of a view, the view's whole input, whose objects' entries about the field it runs. */
         Whole whole;
 
@@ -141,6 +143,7 @@ public final class SchemaHandle {
             this.listTitle = listTitle;
             this.validate = validate;
             this.field = field;
+            this.required = field.required;
             this.value = value;
             this.input = input;
         }
@@ -664,6 +667,9 @@ public final class SchemaHandle {
         for (Paths.Step step : inside) placed = placed && (step.kind == Paths.Kind.KEY || step.kind == Paths.Kind.INDEX);
         Object read = reading == null ? value : placed ? field.value : readAlone(field.node, value, reading);
         Located found = new Located(store.compile(field.node), field, read, inRootView() ? values : read, listTitle);
+        // An optional object the input does not hold, or that holds no values once read, asks for none of
+        // its fields, as validating the whole input does not.
+        if (placed && inside.size() > 1 && field.around == ConditionReader.ABSENT) found.required = false;
         // The entries of the objects around a field judge the view's whole input, as validating it would.
         if (holdsEntries && placed && !inside.isEmpty()) {
             Store.Location start = view.from == 0 ? new Store.Location(root.node, List.of(), List.of(), null, false, null, null, false, true)
@@ -727,7 +733,7 @@ public final class SchemaHandle {
             // Whatever it holds, what does not apply is not judged.
         } else if (located.value == ConditionReader.ABSENT && !steps.isEmpty()) {
             // A field validated alone, as form libraries' field validators do, is absent, and fails only if required.
-            if (located.field.required) {
+            if (located.required) {
                 // A key an open object requires is worded by its own key, as validating the whole value words it,
                 // while its value's rules are worded by "*".
                 Paths.Step last = steps.get(steps.size() - 1);
