@@ -46,7 +46,7 @@ class ConditionsTodayConformanceTest {
     @Test
     void isTheVersionThisRunnerKnows() throws Exception {
         JsonNode fixture = fixture();
-        assertEquals(1, fixture.get("version").asInt());
+        assertEquals(2, fixture.get("version").asInt());
         assertTrue(fixture.get("cases").size() > 0);
     }
 

@@ -484,6 +484,29 @@ public class Featurevisor {
                 return false;
             }
         }
+
+        @Override
+        public Object read(Map<String, Object> source) {
+            if (failure != null) throw failure;
+            String type = options.getType();
+            String key = options.getKey();
+            // Readers answer a match's leaves only, so a read never goes through one.
+            EvaluateOptions dependencies = options.copy().readers(null);
+            try {
+                Object value = Evaluate.read(source, dependencies);
+                session.throwIfFatal();
+                return value;
+            } catch (Throwable error) {
+                RuntimeException thrown = Evaluate.uncheckedFailureOf(error);
+                if (strict) {
+                    failure = thrown;
+                    throw failure;
+                }
+                session.clearFatal();
+                reportPackageError("read failed", type, key, thrown);
+                return ConditionReader.ABSENT;
+            }
+        }
     }
 
     /**

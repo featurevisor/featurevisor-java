@@ -448,7 +448,7 @@ final class Evaluate {
      * its compiled path. {@link ConditionReader#ABSENT} when it reads nothing, as a variable with
      * no value does.
      */
-    private static Object read(Object side, EvaluateOptions options) {
+    static Object read(Object side, EvaluateOptions options) {
         if (!(side instanceof Map)) return ConditionReader.ABSENT;
         Map<?, ?> source = (Map<?, ?>) side;
         Object attribute = source.get("attribute");
