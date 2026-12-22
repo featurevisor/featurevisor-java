@@ -1259,23 +1259,23 @@ SchemaResult result = signUp.validate(read);
 - `signUp.fromFormData(body)` reads a raw body in the order it was posted, decoded as a browser decodes it: a plus is a space, a bad escape stays as written, bytes that are not UTF-8 read as U+FFFD, and an empty pair names no field.
 - `signUp.fromFormData(pairs)` takes a list of `Map.Entry` values, or of two item arrays or lists, in the order given.
 
-| Form data                                      | Value                                    |
-| ---------------------------------------------- | ---------------------------------------- |
-| Names such as `address.city` or `items.0.name` | Nested maps and lists                        |
-| A quoted key, as `labels["member.joined"]`     | That key, a dot or digits in it too          |
-| A name given several times, or `tags[]`        | A list, for a list field                     |
-| An empty string                                | Missing, or `null` for a nullable field      |
-| A sign and digits in an `integer` field        | A number, and any other text stays text      |
-| A decimal in a `number` field                  | A number, with a point and an exponent       |
-| A number too large to hold, such as an ID      | The text, which the field's type refuses     |
-| `on` or `true` in a `boolean` field            | `true`                                       |
-| `false`, or a box left unchecked               | `false`, as a checkbox sends nothing         |
-| A name the schema does not describe            | Left out, such as a submit button's          |
-| A `__proto__`, `prototype` or `constructor`    | Left out, so no form reaches a prototype     |
-| A required list with nothing chosen            | `[]`, as a multiple select sends nothing     |
-| Rows by index, `items.0` and `items.4`         | In index order, numbered from 0              |
-| A row whose inputs were all empty              | `{}`, so every row posted stays              |
-| An empty item named by its index, `tags.1`     | `""`, so the items after it keep their place |
+| Form data                                      | Value                                                   |
+| ---------------------------------------------- | ------------------------------------------------------- |
+| Names such as `address.city` or `items.0.name` | Nested maps and lists                                   |
+| A quoted key, as `labels["member.joined"]`     | That key, a dot or digits in it too                     |
+| A name given several times, or `tags[]`        | A list, for a list field                                |
+| An empty string                                | Missing, or `null` for a nullable field that is no list |
+| A sign and digits in an `integer` field        | A number, and any other text stays text                 |
+| A decimal in a `number` field                  | A number, with a point and an exponent                  |
+| A number too large to hold, such as an ID      | The text, which the field's type refuses                |
+| `on` or `true` in a `boolean` field            | `true`                                                  |
+| `false`, or a box left unchecked               | `false`, as a checkbox sends nothing                    |
+| A name the schema does not describe            | Left out, such as a submit button's                     |
+| A `__proto__`, `prototype` or `constructor`    | Left out, so no form reaches a prototype                |
+| A required list with nothing chosen            | `[]`, as a multiple select sends nothing                |
+| Rows by index, `items.0` and `items.4`         | In index order, numbered from 0                         |
+| A row whose inputs were all empty              | `{}`, so every row posted stays                         |
+| An empty item named by its index, `tags.1`     | `""`, so the items after it keep their place            |
 
 Unchecked boxes and empty required lists read this way at every depth, even inside an object no input names. Only a box reads a missing answer as `false`: a question whose choices are `true` and `false` stays missing until someone answers it. An optional object no input names stays absent, whatever it requires, as a form that never touched it leaves it, so an optional address that needs a city stays absent rather than failing.
 
