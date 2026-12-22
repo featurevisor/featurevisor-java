@@ -48,6 +48,145 @@ final class Views {
         return adjuster(resolve, match, false);
     }
 
+    /** Whether conditions read the value at their node, through {@code input} or a {@code valueFrom} that reads it. */
+    static boolean readsInputCondition(Object conditions) {
+        boolean[] found = {false};
+        Engine.inputsOf(conditions, path -> found[0] = true);
+        return found[0];
+    }
+
+    /**
+     * A matcher for what describes a schema without an input: conditions that read the input do not match,
+     * and those that read only the context, or nothing, as {@code *}, are answered.
+     */
+    static Matcher contextOnly(Matcher match) {
+        return (conditions, input) -> !readsInputCondition(conditions) && match.match(conditions, input);
+    }
+
+    /** Whether a schema has mutations, at any depth and through references, whose conditions read the context alone. */
+    static boolean contextMutates(Object node, Resolver resolve) {
+        return someNode(node, resolve, each -> {
+            if (!(each.get("mutations") instanceof List)) return false;
+            for (Object mutation : (List<?>) each.get("mutations")) {
+                if (mutation instanceof Map && !"*".equals(((Map<?, ?>) mutation).get("conditions"))
+                        && !readsInputCondition(((Map<?, ?>) mutation).get("conditions"))) {
+                    return true;
+                }
+            }
+            return false;
+        });
+    }
+
+    /** What a schema reads from outside its value: conditions to answer, and sources to read. */
+    static final class OutsideReads {
+        final List<Object> conditions = new ArrayList<>();
+        final List<Map<String, Object>> sources = new ArrayList<>();
+    }
+
+    /** The parts of a source that read outside the value: an attribute or a variable, and a lookup's table and key. */
+    private static void outsideSources(Object source, List<Map<String, Object>> into) {
+        Map<String, Object> map = Json.map(source);
+        if (map == null || map.get("input") instanceof String) return;
+        if (map.get("lookup") instanceof Map) {
+            Map<String, Object> lookup = Json.map(map.get("lookup"));
+            if (!(lookup.get("table") instanceof Map)) outsideSources(lookup, into);
+            outsideSources(map.get("key"), into);
+            return;
+        }
+        into.add(map);
+    }
+
+    /** The leaves of conditions that read outside the value, each alone, and the sources compared with it. */
+    private static void outsideLeaves(Object conditions, OutsideReads reads) {
+        Object tree = Engine.conditionTree(conditions);
+        if (tree instanceof List) {
+            for (Object each : (List<?>) tree) outsideLeaves(each, reads);
+            return;
+        }
+        if (tree instanceof String) {
+            if (!"*".equals(tree)) reads.conditions.add(tree);
+            return;
+        }
+        Map<String, Object> map = Json.map(tree);
+        if (map == null) return;
+        boolean grouped = false;
+        for (String group : new String[] {"and", "or", "not"}) {
+            if (map.containsKey(group)) {
+                grouped = true;
+                outsideLeaves(map.get(group), reads);
+            }
+        }
+        if (grouped) return;
+        Object from = map.get("valueFrom");
+        if (map.get("input") instanceof String) {
+            // The value's own side is the input, so only the other side reads outside.
+            outsideSources(from, reads.sources);
+            return;
+        }
+        if (from instanceof Map && ((Map<?, ?>) from).get("input") instanceof String) {
+            // Compared with a field, so what the leaf's own side reads is what can change.
+            Map<String, Object> source = new LinkedHashMap<>();
+            if (map.get("attribute") instanceof String) {
+                source.put("attribute", map.get("attribute"));
+            } else if (map.get("variable") instanceof String) {
+                if (map.get("feature") != null) source.put("feature", map.get("feature"));
+                source.put("variable", map.get("variable"));
+                source.put("path", map.get("path"));
+            } else {
+                return;
+            }
+            reads.sources.add(source);
+            return;
+        }
+        reads.conditions.add(map);
+    }
+
+    /**
+     * What a schema reads from outside its value, at any depth, through references and what its mutations write:
+     * the leaves of its mutations' and issue entries' conditions, each alone, and every attribute, variable or
+     * table its keywords, defaults and entries' params read. Answering them tells whether the same value could
+     * validate otherwise, without the context itself.
+     */
+    static OutsideReads outsideReadsOf(Object node, Resolver resolve) {
+        OutsideReads reads = new OutsideReads();
+        List<Object> seen = new ArrayList<>();
+        Predicate<Map<String, Object>> collect = new Predicate<Map<String, Object>>() {
+            @Override
+            public boolean test(Map<String, Object> each) {
+                for (Object known : seen) if (known == each) return false;
+                seen.add(each);
+                for (String keyword : Keywords.readKeywords(each)) outsideSources(each.get(keyword), reads.sources);
+                if (Keywords.isDefaultRead(each)) outsideSources(Json.get(each.get("annotations"), "default"), reads.sources);
+                for (String list : new String[] {"mutations", "issues"}) {
+                    if (!(each.get(list) instanceof List)) continue;
+                    for (Object entry : (List<?>) each.get(list)) {
+                        Map<String, Object> map = Json.map(entry);
+                        if (map == null) continue;
+                        outsideLeaves(map.get("conditions"), reads);
+                        Map<String, Object> params = Json.map(map.get("params"));
+                        if (params != null) for (Object param : params.values()) outsideSources(param, reads.sources);
+                    }
+                }
+                for (Write write : writesOf(each, resolve)) {
+                    if (write.written.part instanceof Map) someNode(write.written.part, resolve, this);
+                }
+                return false;
+            }
+        };
+        someNode(node, resolve, collect);
+        return reads;
+    }
+
+    /** Whether a schema has {@code issues} entries, which a view's field judges on the whole input. */
+    static boolean holdsEntries(Object node, Resolver resolve) {
+        return someNode(node, resolve, each -> each.get("issues") instanceof List && !((List<?>) each.get("issues")).isEmpty());
+    }
+
+    /** Whether a schema has mutations at any depth, through references, which can change how its form data reads. */
+    static boolean holdsMutations(Object node, Resolver resolve) {
+        return someNode(node, resolve, each -> each.get("mutations") instanceof List && !((List<?>) each.get("mutations")).isEmpty());
+    }
+
     /** Applies the mutations that always apply, for what describes a schema without an input. */
     static Adjust always(Resolver resolve) {
         return adjuster(resolve, (conditions, input) -> "*".equals(conditions));
@@ -649,6 +788,9 @@ final class Views {
             if (!list.contains(target)) list.add(target);
         };
         dependentsIn(node, "", new ArrayList<>(), null, resolve, index, add, entries, hides);
+        // An optional object left with no values once read is not there, so each field inside one decides
+        // whether its own fields are asked for, at every depth.
+        optionals(node, "", new ArrayList<>(), resolve, add);
         // Entries judge no shape themselves, so one pass over what the rest can change is enough.
         List<Map.Entry<String, List<String>>> shaped = new ArrayList<>(index.entrySet());
         for (Entry entry : entries) {
@@ -676,6 +818,79 @@ final class Views {
             }
         }
         return index;
+    }
+
+    /** Whether a field holds an object, as a dependent sees it: its own or a referenced one, with properties or branches. */
+    private static boolean holdsObjectField(Object field, Resolver resolve) {
+        Map<String, Object> target = Json.map(field);
+        if (target != null && target.get("schema") instanceof String) target = Engine.referenceOf(target, resolve);
+        return target != null && ("object".equals(target.get("type")) || target.get("properties") instanceof Map || target.get("oneOf") instanceof List);
+    }
+
+    /** The names of the fields an object's node has, through references and branches. */
+    private static void ownFields(Object current, List<String> seen, List<String> found, Resolver resolve) {
+        Map<String, Object> node = Json.map(current);
+        if (node == null) return;
+        if (node.get("schema") instanceof String) {
+            String key = (String) node.get("schema");
+            if (!seen.contains(key)) {
+                List<String> inside = new ArrayList<>(seen);
+                inside.add(key);
+                ownFields(Engine.referenceOf(node, resolve), inside, found, resolve);
+            }
+            return;
+        }
+        if (node.get("properties") instanceof Map) {
+            for (Object name : ((Map<?, ?>) node.get("properties")).keySet()) if (!found.contains(name)) found.add((String) name);
+        }
+        if (node.get("oneOf") instanceof List) for (Object branch : (List<?>) node.get("oneOf")) ownFields(branch, seen, found, resolve);
+    }
+
+    /** The paths of every field and item inside a node, through references. */
+    private static void inside(Object current, String at, List<String> seen, Resolver resolve, List<String> found) {
+        Map<String, Object> node = Json.map(current);
+        if (node == null) return;
+        if (node.get("schema") instanceof String) {
+            String key = (String) node.get("schema");
+            if (!seen.contains(key)) {
+                List<String> deeper = new ArrayList<>(seen);
+                deeper.add(key);
+                inside(Engine.referenceOf(node, resolve), at, deeper, resolve, found);
+            }
+            return;
+        }
+        forEachChild(node, (child, name, many) -> {
+            String path = name != null ? joinRead(at, name) : "[]".equals(many) ? at + "[]" : many != null ? joinRead(at, many) : at;
+            if ((name != null || many != null) && !found.contains(path)) found.add(path);
+            inside(child, path, seen, resolve, found);
+            return child;
+        });
+    }
+
+    private static void optionals(Object current, String at, List<String> seen, Resolver resolve, BiConsumer<String, String> add) {
+        Map<String, Object> node = Json.map(current);
+        if (node == null) return;
+        if (node.get("schema") instanceof String) {
+            String key = (String) node.get("schema");
+            if (!seen.contains(key)) {
+                List<String> deeper = new ArrayList<>(seen);
+                deeper.add(key);
+                optionals(Engine.referenceOf(node, resolve), at, deeper, resolve, add);
+            }
+            return;
+        }
+        forEachChild(node, (child, name, many) -> {
+            String path = name != null ? joinRead(at, name) : "[]".equals(many) ? at + "[]" : many != null ? joinRead(at, many) : at;
+            if (name != null && holdsObjectField(child, resolve)) {
+                List<String> own = new ArrayList<>();
+                ownFields(child, seen, own, resolve);
+                List<String> found = new ArrayList<>();
+                inside(child, path, seen, resolve, found);
+                for (String read : found) for (String field : own) add.accept(read, joinRead(path, field));
+            }
+            optionals(child, path, seen, resolve, add);
+            return child;
+        });
     }
 
     private static int size(Map<String, List<String>> index) {
@@ -823,6 +1038,24 @@ final class Views {
         return new SchemaProgress(required, missing);
     }
 
+    private static final Object NOT_GIVEN = new Object();
+
+    /** Whether a value is one of a field's choices now, or the field has none. A list of choices is, while one of its items still is. */
+    private static boolean isChoice(Object field, Object value, Resolver resolve) {
+        List<SchemaOption> options = Derived.options(field, resolve);
+        if (options.isEmpty()) return true;
+        if (value instanceof List) {
+            for (Object item : (List<?>) value) if (offered(options, item)) return true;
+            return false;
+        }
+        return offered(options, value);
+    }
+
+    private static boolean offered(List<SchemaOption> options, Object item) {
+        for (SchemaOption option : options) if (Json.same(option.getValue(), item)) return true;
+        return false;
+    }
+
     private static void progressIn(Object current, String at, Object value, List<String> seen, Adjust adjust, Resolver resolve,
             List<String> required, List<String> missing) {
         Object resolved = adjust.apply(current, value);
@@ -855,20 +1088,28 @@ final class Views {
         }
         if (!(value instanceof Map)) return;
         Map<String, Object> properties = Json.map(node.get("properties"));
-        for (String name : Engine.requiredKeys(node, value).keySet()) {
-            if (properties != null && Boolean.TRUE.equals(Json.get(properties.get(name), "excluded"))) continue;
+        Map<String, String> keys = Engine.requiredKeys(node, value);
+        for (String name : keys.keySet()) {
+            Object field = properties == null ? null : properties.get(name);
+            // An object is no field to fill: its own required fields are, below.
+            if (Boolean.TRUE.equals(Json.get(field, "excluded")) || Reading.holdsObject(field, resolve)) continue;
             String path = joinRead(at, name);
+            Object given = ((Map<?, ?>) value).containsKey(name) ? ((Map<?, ?>) value).get(name) : NOT_GIVEN;
             required.add(path);
-            if (!((Map<?, ?>) value).containsKey(name)) missing.add(path);
+            // A list with nothing in it is missing, and so is a value that is no longer one of the field's choices.
+            if (given == NOT_GIVEN || (given instanceof List && ((List<?>) given).isEmpty()) || !isChoice(field, given, resolve)) missing.add(path);
         }
         if (properties != null) {
             // In name order, which every SDK can follow whatever its maps keep.
             List<String> names = new ArrayList<>(properties.keySet());
             names.sort(Derived::compareNames);
             for (String name : names) {
+                Object field = properties.get(name);
                 if (((Map<?, ?>) value).containsKey(name)) {
-                    progressIn(properties.get(name), joinRead(at, name), ((Map<?, ?>) value).get(name), followed,
-                        adjust, resolve, required, missing);
+                    progressIn(field, joinRead(at, name), ((Map<?, ?>) value).get(name), followed, adjust, resolve, required, missing);
+                } else if (keys.containsKey(name) && !Boolean.TRUE.equals(Json.get(field, "excluded")) && Reading.holdsObject(field, resolve)) {
+                    // A required object nothing was entered for counts what it asks for.
+                    progressIn(field, joinRead(at, name), new LinkedHashMap<String, Object>(), followed, adjust, resolve, required, missing);
                 }
             }
         }

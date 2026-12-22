@@ -19,6 +19,8 @@ public final class CliSchemaSpecValidator implements SchemaSpecValidator {
         if (constraints.getMax() != null) described.put("max", constraints.getMax());
         if (constraints.getStep() != null) described.put("step", constraints.getStep());
         if (constraints.isMultiple()) described.put("multiple", true);
+        if (constraints.getMinItems() != null) described.put("minItems", constraints.getMinItems());
+        if (constraints.getMaxItems() != null) described.put("maxItems", constraints.getMaxItems());
         return described;
     }
 
@@ -59,6 +61,49 @@ public final class CliSchemaSpecValidator implements SchemaSpecValidator {
             SchemaHandle view = schemas.get(schema).withInput(value);
             List<Map<String, Object>> found = new ArrayList<>();
             for (Object path : paths) found.add(constraintsAt(view, path));
+            return found;
+        } finally {
+            schemas.close();
+        }
+    }
+
+    /**
+     * The fields a view leaves out, as {@code expectedExcluded} lists them: every field of each object the value
+     * holds, the root included, and each key it holds besides, such as one of another variant, and each row of each
+     * list it holds. An excluded field is listed, and nothing inside it. A field the value lacks is listed when
+     * excluded, but an object or a list it lacks is not walked.
+     */
+    private static void excludedIn(SchemaHandle handle, Object value, List<Object> path, List<List<Object>> found) {
+        boolean isObject = value instanceof Map;
+        if (isObject || path.isEmpty()) {
+            List<String> keys = new ArrayList<>(handle.getFieldKeys());
+            if (isObject) for (Object key : ((Map<?, ?>) value).keySet()) if (!keys.contains(String.valueOf(key))) keys.add(String.valueOf(key));
+            for (String key : keys) {
+                SchemaHandle child = handle.child(key);
+                Object own = isObject ? ((Map<?, ?>) value).get(key) : null;
+                List<Object> at = new ArrayList<>(path);
+                at.add(key);
+                if (child.isExcluded()) found.add(at);
+                else if (own instanceof Map || own instanceof List) excludedIn(child, own, at, found);
+            }
+        } else if (value instanceof List && handle.getRenderAs() == RenderAs.LIST) {
+            List<?> rows = (List<?>) value;
+            for (int index = 0; index < rows.size(); index++) {
+                Object row = rows.get(index);
+                if (!(row instanceof Map || row instanceof List)) continue;
+                List<Object> at = new ArrayList<>(path);
+                at.add(index);
+                excludedIn(handle.field(String.valueOf(index)), row, at, found);
+            }
+        }
+    }
+
+    @Override
+    public List<List<Object>> excluded(Featurevisor f, String schema, Object value) {
+        Schemas schemas = Schemas.create(f);
+        try {
+            List<List<Object>> found = new ArrayList<>();
+            excludedIn(schemas.get(schema).withInput(value), value, new ArrayList<>(), found);
             return found;
         } finally {
             schemas.close();

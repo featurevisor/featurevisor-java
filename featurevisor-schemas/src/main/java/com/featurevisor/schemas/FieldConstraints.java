@@ -16,7 +16,7 @@ import java.util.Objects;
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public final class FieldConstraints {
-    static final FieldConstraints NONE = new FieldConstraints(false, null, null, null, null, null, false);
+    static final FieldConstraints NONE = new FieldConstraints(false, null, null, null, null, null, false, null, null);
 
     private final boolean required;
     private final Integer minLength;
@@ -25,8 +25,13 @@ public final class FieldConstraints {
     private final Number max;
     private final Number step;
     private final boolean multiple;
+    private final Number minItems;
+    private final Number maxItems;
 
-    FieldConstraints(boolean required, Integer minLength, Integer maxLength, Number min, Number max, Number step, boolean multiple) {
+    FieldConstraints(boolean required, Integer minLength, Integer maxLength, Number min, Number max, Number step, boolean multiple,
+            Number minItems, Number maxItems) {
+        this.minItems = minItems;
+        this.maxItems = maxItems;
         this.required = required;
         this.minLength = minLength;
         this.maxLength = maxLength;
@@ -45,6 +50,10 @@ public final class FieldConstraints {
     public Number getMax() { return max; }
     /** 1 for an integer. */
     public Number getStep() { return step; }
+    /** The fewest items a list takes, for a counter such as "1 of 3 at least". Null when it has no minimum. */
+    public Number getMinItems() { return minItems; }
+    /** The most items a list takes, so an add button can stop there. Null when it has no maximum. */
+    public Number getMaxItems() { return maxItems; }
     /** Whether the field is a list, as a multiple select is. */
     @JsonInclude(JsonInclude.Include.NON_DEFAULT)
     public boolean isMultiple() { return multiple; }
@@ -60,6 +69,8 @@ public final class FieldConstraints {
         if (max != null) attributes.put("max", max);
         if (step != null) attributes.put("step", step);
         if (multiple) attributes.put("multiple", true);
+        if (minItems != null) attributes.put("minitems", minItems);
+        if (maxItems != null) attributes.put("maxitems", maxItems);
         return Collections.unmodifiableMap(attributes);
     }
 

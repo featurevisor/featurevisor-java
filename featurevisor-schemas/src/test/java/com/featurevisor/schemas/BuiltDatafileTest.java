@@ -135,6 +135,8 @@ class BuiltDatafileTest {
         handles.put("membershipBusiness", memberBusiness);
         handles.put("membershipBusinessCompany", memberBusiness.field("companyName"));
         handles.put("membershipGuest", memberBusiness.field("guests.0"));
+        handles.put("membershipBusinessBilling", memberBusiness.field("billing").withInput(map("country", "nl", "city", 5)));
+        handles.put("membershipBilling", s.get("membership").field("billing").withInput(map("city", 5)));
         handles.put("booking", booking);
         handles.put("bookingCheckIn", booking.field("checkIn"));
         handles.put("bookingStreet", bookingStreet);
@@ -146,6 +148,7 @@ class BuiltDatafileTest {
         handles.put("order", order);
         handles.put("dutchOrder", dutchOrder);
         handles.put("dutchOrderKind", dutchOrder.field("documentKind"));
+        handles.put("orderInNl", Schemas.create(instance(map("country", "nl"))).get("order"));
         // Every member the fixture records is checked, and the fixture records every handle.
         assertEquals(Members.canonical(names(expected)), Members.canonical(new ArrayList<>(handles.keySet())));
         for (Map.Entry<String, SchemaHandle> entry : handles.entrySet()) {
@@ -302,5 +305,48 @@ class BuiltDatafileTest {
         java.util.Set<String> wantedKinds = new java.util.TreeSet<>();
         fixture().get("codes").get("renderAs").forEach(kind -> wantedKinds.add(kind.asText()));
         assertEquals(wantedKinds, kinds);
+    }
+
+    private static Schemas schemasOf(JsonNode datafile, Map<String, Object> context) throws Exception {
+        return Schemas.create(Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
+            .datafileString(JSON.writeValueAsString(datafile)).context(context).logLevel(FeaturevisorLogLevel.FATAL)));
+    }
+
+    @Test
+    void runsTheEntriesAroundAFieldOfAView() throws Exception {
+        JsonNode section = fixture().get("viewFields");
+        Schemas schemas = schemasOf(fixture().get("datafile"), Map.of());
+        for (JsonNode each : section) {
+            SchemaHandle handle = schemas.get(each.get("schema").asText());
+            if (each.has("input")) handle = handle.withInput(JSON.convertValue(each.get("input"), Object.class));
+            SchemaResult result = handle.field(each.get("field").asText()).validate(JSON.convertValue(each.get("value"), Object.class));
+            assertEquals(Members.canonical(each.get("issues")), Members.canonical(JSON.convertValue(result.getIssues(), Object.class)), each.toString());
+        }
+    }
+
+    @Test
+    void wordsAnOpenObjectsKeysByTheirOwnKey() throws Exception {
+        JsonNode section = fixture().get("openKeys");
+        Schemas schemas = schemasOf(section.get("datafile"), Map.of());
+        for (JsonNode each : section.get("cases")) {
+            SchemaHandle handle = schemas.get(each.get("schema").asText());
+            if (each.has("input")) handle = handle.withInput(JSON.convertValue(each.get("input"), Object.class));
+            if (each.has("field")) handle = handle.field(each.get("field").asText());
+            Object value = each.has("value") ? JSON.convertValue(each.get("value"), Object.class) : SchemaHandle.ABSENT;
+            SchemaResult result = handle.validate(value);
+            assertEquals(Members.canonical(each.get("issues")), Members.canonical(JSON.convertValue(result.getIssues(), Object.class)), each.toString());
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void readsFormDataUnderTheMutationsThatApply() throws Exception {
+        JsonNode section = fixture().get("formsUnderMutations");
+        for (JsonNode each : section.get("cases")) {
+            Map<String, Object> context = JSON.convertValue(each.get("context"), Map.class);
+            Schemas schemas = schemasOf(section.get("datafile"), Map.of());
+            SchemaHandle handle = schemas.get(each.get("schema").asText());
+            assertEquals(Members.canonical(each.get("value")), Members.canonical(handle.fromFormData(each.get("body").asText(), context)), each.toString());
+        }
     }
 }

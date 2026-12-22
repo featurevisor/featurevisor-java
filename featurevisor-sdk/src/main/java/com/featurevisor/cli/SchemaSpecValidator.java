@@ -21,10 +21,22 @@ public interface SchemaSpecValidator {
      * The constraints the schema's handle gives each field a spec expects, read through the handle
      * {@code withInput} makes for the value: for each path, a list of object keys and list indexes
      * with an empty one for the value itself, a map of {@code required}, {@code minLength},
-     * {@code maxLength}, {@code min}, {@code max}, {@code step} and {@code multiple}, with only those
+     * {@code maxLength}, {@code min}, {@code max}, {@code step}, {@code multiple}, {@code minItems} and
+     * {@code maxItems}, with only those
      * the field has. A provider from before expected constraints throws, and the spec fails saying so.
      */
     default List<Map<String, Object>> constraints(Featurevisor f, String schema, Object value, List<Object> paths) {
         throw new UnsupportedOperationException("This featurevisor-schemas cannot read expected constraints");
+    }
+
+    /**
+     * The fields the view of the value leaves out, as a spec's {@code expectedExcluded} lists them, each a path of
+     * object keys and list indexes. Walked from the root, for each object the keys are the handle's fields in
+     * order and then the value's own keys besides them, an excluded one is listed and not entered, any other is
+     * entered when its value is an object or a list, and each row of a list is walked as its index. A provider
+     * from before it throws, and the spec fails saying so.
+     */
+    default List<List<Object>> excluded(Featurevisor f, String schema, Object value) {
+        throw new UnsupportedOperationException("This featurevisor-schemas cannot read expected excluded fields");
     }
 }

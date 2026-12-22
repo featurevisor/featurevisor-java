@@ -19,6 +19,8 @@ final class Position {
     private List<String> mpath;
     List<Messages.Scope> scopes;
     String title;
+    /** For a list's item without a title of its own, the list's, which its issues carry instead. */
+    String listTitle;
     /** The message an {@code issues} entry words its issue by. */
     final String own;
     /** The one position a walk moves from one field or item to the next, made when first asked for. */
@@ -63,6 +65,14 @@ final class Position {
         step.mpath = null;
         step.scopes = scopes;
         step.title = null;
+        step.listTitle = null;
+        return step;
+    }
+
+    /** A list's item, which takes the list's title where it has none of its own, the nearest list's where lists nest. */
+    Position item(int index) {
+        Position step = child(index, "[]");
+        step.listTitle = title != null ? title : listTitle;
         return step;
     }
 

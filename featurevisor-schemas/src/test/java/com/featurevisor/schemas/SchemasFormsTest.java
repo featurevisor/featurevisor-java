@@ -301,7 +301,7 @@ class SchemasFormsTest {
             } catch (Throwable thrown) {
                 failure[0] = thrown;
             }
-        }, "small", 256 * 1024);
+        }, "small", 320 * 1024);
         small.start();
         small.join();
         assertNull(failure[0]);

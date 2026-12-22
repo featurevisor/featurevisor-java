@@ -1601,6 +1601,7 @@ public class CLI implements java.util.concurrent.Callable<Integer> {
         };
         // What a form reads at each expected field, through `withInput`, compared once validated.
         List<Map<String, Object>> constraintsFound = Collections.emptyList();
+        List<List<Object>> excludedFound = Collections.emptyList();
         Map<String, Object> schemas = datafile.getSection("schemas");
         if (schemas == null || !schemas.containsKey(schema)) {
             Object target = assertion.get("target");
@@ -1650,6 +1651,13 @@ public class CLI implements java.util.concurrent.Callable<Integer> {
                     fail.accept(unreadable.getMessage(), new Object[] {assertion.get("expectedConstraints"), null});
                 }
             }
+            if (assertion.get("expectedExcluded") instanceof List) {
+                try {
+                    excludedFound = validator.excluded(sdk, schema, assertion.get("value"));
+                } catch (IllegalArgumentException | UnsupportedOperationException unreadable) {
+                    fail.accept(unreadable.getMessage(), new Object[] {assertion.get("expectedExcluded"), null});
+                }
+            }
         } finally {
             sdk.close();
         }
@@ -1691,7 +1699,24 @@ public class CLI implements java.util.concurrent.Callable<Integer> {
             }
         }
         compareConstraints(assertion, constraintsFound, fail);
+        compareExcluded(assertion, excludedFound, fail);
         return new TestResult(!errors.isEmpty(), messages.toString(), 0, errors);
+    }
+
+    /** Compares the fields a spec expects to be excluded with those found, as sets of paths, listing what is missing first. */
+    private void compareExcluded(Map<String, Object> assertion, List<List<Object>> found,
+            java.util.function.BiConsumer<String, Object[]> fail) {
+        if (!(assertion.get("expectedExcluded") instanceof List)) return;
+        List<String> expected = new ArrayList<>();
+        for (Object path : (List<?>) assertion.get("expectedExcluded")) expected.add(compactJson(path));
+        List<String> got = new ArrayList<>();
+        for (List<Object> path : found) got.add(compactJson(path));
+        StringBuilder lines = new StringBuilder();
+        for (String path : expected) if (!got.contains(path)) lines.append("\n       missing: ").append(path);
+        for (String path : got) if (!expected.contains(path)) lines.append("\n       unexpected: ").append(path);
+        if (lines.length() > 0) {
+            fail.accept("The excluded fields differ from expectedExcluded:" + lines, new Object[] {assertion.get("expectedExcluded"), found});
+        }
     }
 
     /**
@@ -1708,7 +1733,7 @@ public class CLI implements java.util.concurrent.Callable<Integer> {
             Map<?, ?> expected = (Map<?, ?>) expectedList.get(index);
             Map<String, Object> actual = index < found.size() && found.get(index) != null ? found.get(index) : Collections.emptyMap();
             // In one fixed order, which a map without order cannot keep as the spec wrote it.
-            for (String member : Arrays.asList("required", "minLength", "maxLength", "min", "max", "step", "multiple")) {
+            for (String member : Arrays.asList("required", "minLength", "maxLength", "min", "max", "step", "multiple", "minItems", "maxItems")) {
                 if (!expected.containsKey(member)) continue;
                 Object want = expected.get(member);
                 Object got = actual.get(member);

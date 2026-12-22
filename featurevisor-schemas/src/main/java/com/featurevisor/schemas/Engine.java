@@ -39,7 +39,8 @@ final class Engine {
         if (run.trial) return;
         // The field's title, so a message can say `{title} is required`.
         // The params are this issue's own, so the title goes in them.
-        if (at.title != null) params.put("title", at.title);
+        String title = at.title != null ? at.title : at.listTitle;
+        if (title != null) params.put("title", title);
         String message = Messages.choose(code, params, at, run.sources(), ownMessage);
         run.issues.add(new SchemaIssue(message, new ArrayList<>(at.path()), code, params, run.schema, null));
     }
@@ -571,7 +572,7 @@ final class Engine {
             int repeated = unique ? repeatedAt(list) : -1;
             if (repeated != -1) report(run, at, "uniqueItems", params("index", repeated));
             for (int index = 0; index < list.size(); index++) {
-                Position item = at.child(index, "[]");
+                Position item = at.item(index);
                 if (items != null) items.validate(list.get(index), run, item);
                 else if (!(list.get(index) instanceof String)) {
                     // An array without `items` holds strings only.
@@ -956,7 +957,7 @@ final class Engine {
     }
 
     /** Conditions as a tree, since datafiles can carry them as JSON text, as features' are. */
-    private static Object conditionTree(Object conditions) {
+    static Object conditionTree(Object conditions) {
         if (!(conditions instanceof String)) return conditions;
         // As the SDK reads it, white space may come first.
         String text = Reading.trim((String) conditions);
@@ -1071,6 +1072,9 @@ final class Engine {
         } else if (code.equals("additionalProperties")) {
             at.add("properties");
             at.add(path.get(path.size() - 1));
+        } else if (code.equals("enum") && current instanceof Map && isConstList(Json.map(current), resolve)) {
+            // A list of consts reports `enum` for itself, so its rule is its `oneOf`, branches and all.
+            at.add("oneOf");
         } else at.add(code);
         return true;
     }
@@ -1186,24 +1190,80 @@ final class Engine {
      * reference instead, since the schema it leads to belongs to every other use too, and can change
      * on its own.
      */
+    /** The operations the SDK knows, whose paths must reach what they change. The SDK refuses any other. */
+    private static final List<String> OPERATIONS = Arrays.asList("set", "append", "appendUnique", "removeValue", "prepend",
+        "before", "after", "remove");
+
+    private static final Object NOTHING = new Object();
+
+    /** What one part of an operation's path reaches in a node's rules, or {@link #NOTHING}. */
+    private static Object reachedBy(Object current, Object part) {
+        if (current instanceof List) {
+            List<?> list = (List<?>) current;
+            if (part instanceof Number) {
+                double at = Json.number(part);
+                return at >= 0 && at < list.size() && at == Math.rint(at) ? list.get((int) at) : NOTHING;
+            }
+            Map<String, Object> select = part instanceof Map ? Json.map(((Map<?, ?>) part).get("select")) : null;
+            if (select == null || !(select.get("property") instanceof String) || !(select.get("values") instanceof List)) return NOTHING;
+            String property = (String) select.get("property");
+            // An item a selector picks, as the SDK picks it.
+            for (Object item : list) {
+                if (item instanceof Map && ((Map<?, ?>) item).containsKey(property)
+                        && ((List<?>) select.get("values")).contains(((Map<?, ?>) item).get(property))) {
+                    return item;
+                }
+            }
+            return NOTHING;
+        }
+        if (current instanceof Map && part instanceof String && ((Map<?, ?>) current).containsKey(part)) {
+            return ((Map<?, ?>) current).get(part);
+        }
+        return NOTHING;
+    }
+
+    /**
+     * Whether an operation's path reaches what it changes, as lint requires: every part must be there, but for a
+     * {@code set} that adds a key to an object, or an item at a list's end. The SDK applies a variable's
+     * operations that reach nothing as if they did, and a schema's mutation that does is from a datafile lint
+     * never checked, which fails closed.
+     */
+    private static boolean operationReaches(Object rules, String op, List<?> path) {
+        Object current = rules;
+        for (int index = 0; index < path.size(); index++) {
+            Object part = path.get(index);
+            Object next = reachedBy(current, part);
+            if (next == NOTHING) {
+                if (index != path.size() - 1 || !"set".equals(op)) return false;
+                return current instanceof List ? part instanceof Number && Json.number(part) == ((List<?>) current).size()
+                    : current instanceof Map && part instanceof String;
+            }
+            current = next;
+        }
+        return true;
+    }
+
+    /**
+     * Applies one mutation's operations in order, as the SDK does, each of which must reach what it changes. A
+     * change past a reference stays with the reference instead, since the schema it leads to belongs to every
+     * other use too, and can change on its own. There it must reach what it changes too.
+     */
     @SuppressWarnings("unchecked")
     private static Map<String, Object> applyMutation(Map<String, Object> rules, Map<String, Object> mutation) {
         List<?> operations = Json.list(mutation.get("operations"));
         if (operations == null) return (Map<String, Object>) apply(rules, null);
-        boolean past = false;
-        for (Object operation : operations) {
-            if (Json.list(Json.get(operation, "path")) != null && pastReference(rules, Json.list(Json.get(operation, "path"))) != null) {
-                past = true;
-                break;
-            }
-        }
-        if (!past) return (Map<String, Object>) apply(rules, operations);
         Object result = rules;
         for (Object each : operations) {
             Map<String, Object> operation = Json.map(each);
             List<?> path = operation == null ? null : Json.list(operation.get("path"));
             List<?> owner = path == null ? null : pastReference(result, path);
             Object applied = each;
+            // An operation the SDK refuses, or one with no list for a path, says why when the SDK applies it.
+            boolean checked = operation != null && path != null && OPERATIONS.contains(operation.get("op"));
+            if (owner == null && checked && !operationReaches(result, (String) operation.get("op"), path)) {
+                throw new IllegalArgumentException("Mutation " + Json.stringify(mutation.get("key")) + " cannot apply "
+                    + operation.get("op") + " at " + Json.stringify(path) + ", which reaches nothing");
+            }
             if (owner != null) {
                 Map<String, Object> reference = Json.map(valueAt(result, owner));
                 Map<String, Object> change = new LinkedHashMap<>(operation);
@@ -1376,6 +1436,7 @@ final class Engine {
             int before = run.shapes.size();
             rules.validate(value, run, at);
             if (!(value instanceof Map)) return;
+            if (run.entriesAbove >= 0 && at.pathLength() >= run.entriesAbove) return;
             List<List<Object>> found = new ArrayList<>();
             for (List<Object> path : run.shapes.subList(before, run.shapes.size())) {
                 found.add(path.subList(Math.min(at.pathLength(), path.size()), path.size()));
@@ -1476,8 +1537,45 @@ final class Engine {
         return null;
     }
 
-    /** Compiles a schema node into a validator, with its messages and title in scope. */
+    /**
+     * Compiles a schema node into a validator, with its messages and title in scope. Mutations and issue
+     * entries whose conditions hold a construct the SDK does not know would not match, so a rule that tightens
+     * what the node accepts would let through what it refuses: the node fails closed instead.
+     */
     static Validator compileNode(Object value, Resolver resolve) {
+        Validator known = compileKnownNode(value, resolve);
+        Map<String, Object> node = Json.map(value);
+        if (node == null || !(hasEntries(node.get("mutations")) || hasEntries(node.get("issues")))) return known;
+        String[] found = new String[1];
+        boolean[] asked = new boolean[1];
+        return (input, run, at) -> {
+            if (!asked[0]) {
+                String construct = null;
+                for (String list : new String[] {"mutations", "issues"}) {
+                    if (!(node.get(list) instanceof List)) continue;
+                    for (Object entry : (List<?>) node.get(list)) {
+                        if (entry instanceof Map) construct = resolve.unsupportedCondition(((Map<?, ?>) entry).get("conditions"));
+                        if (construct != null) break;
+                    }
+                    if (construct != null) break;
+                }
+                found[0] = construct;
+                asked[0] = true;
+            }
+            if (found[0] == null) {
+                known.validate(input, run, at);
+                return;
+            }
+            resolve.conditionsUnsupported(run.schema, found[0]);
+            report(run, at, "refineError", new LinkedHashMap<>());
+        };
+    }
+
+    private static boolean hasEntries(Object list) {
+        return list instanceof List && !((List<?>) list).isEmpty();
+    }
+
+    private static Validator compileKnownNode(Object value, Resolver resolve) {
         Map<String, Object> node = Json.map(value);
         if (node == null) return Validator.NONE;
         // A keyword from a newer release fails the node closed, rather than letting through what its rule would refuse.

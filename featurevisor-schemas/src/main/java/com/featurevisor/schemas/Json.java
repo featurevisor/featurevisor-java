@@ -3,6 +3,7 @@ package com.featurevisor.schemas;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.lang.reflect.Array;
+import com.featurevisor.sdk.ConditionReader;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -155,6 +156,7 @@ final class Json {
 
     /** Whether a value is made of maps with text keys, lists and primitives. A deep one is walked without the stack. */
     private static boolean isPlain(Object value, int depth) {
+        if (value == ConditionReader.ABSENT) return true;
         if (value == null || value instanceof String || value instanceof Boolean || value instanceof Number) return true;
         if (depth > 256) return isPlainDeep(value);
         if (value instanceof List) {

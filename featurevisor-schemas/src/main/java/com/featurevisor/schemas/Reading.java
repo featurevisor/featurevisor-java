@@ -83,6 +83,22 @@ final class Reading {
         return node instanceof Map && Boolean.TRUE.equals(((Map<?, ?>) node).get("excluded"));
     }
 
+    /** Whether a field holds an object: its own, a schema's it references, or a nullable one's. */
+    static boolean holdsObject(Object field, Resolver resolve) {
+        Map<String, Object> node = Engine.resolveNode(field, resolve);
+        if (node == null) return false;
+        return Derived.isObjectNode(node) || Variants.variantsOf(node, resolve) != null
+            || Derived.isObjectNode(Derived.nonNullBranch(node, resolve));
+    }
+
+    /** Whether a node has a field that holds an object, which is absent when it is left with no values. */
+    private static boolean hasObjectField(Map<String, Object> node, Resolver resolve) {
+        Map<String, Object> properties = Json.map(node.get("properties"));
+        if (properties == null) return false;
+        for (Object field : properties.values()) if (holdsObject(field, resolve)) return true;
+        return false;
+    }
+
     /** Whether a node's own keywords change how a value is read. */
     private static boolean readsDifferently(Map<String, Object> node) {
         return node.get("excluded") != null || "absent".equals(node.get("blank")) || Boolean.TRUE.equals(node.get("trim"));
@@ -107,7 +123,7 @@ final class Reading {
      */
     static boolean readsInput(Object node, Resolver resolve) {
         return Views.someNode(node, resolve, each -> {
-            if (readsDifferently(each) || Variants.variantsOf(each, resolve) != null) return true;
+            if (readsDifferently(each) || hasObjectField(each, resolve) || Variants.variantsOf(each, resolve) != null) return true;
             for (Views.Write write : Views.writesOf(each, resolve)) if (holds(write.written.part)) return true;
             return false;
         });
@@ -137,6 +153,7 @@ final class Reading {
         Map<String, Object> properties = Json.map(node.get("properties"));
         Object additional = node.get("additionalProperties");
         Map<String, Object> copy = null;
+        Map<String, String> required = null;
         for (Map.Entry<?, ?> entry : value.entrySet()) {
             String key = String.valueOf(entry.getKey());
             Object given = entry.getValue();
@@ -145,6 +162,12 @@ final class Reading {
             boolean absent = isExcluded(field)
                 || (isBlank(given) && "absent".equals(Json.get(Engine.resolveNode(field, resolve), "blank")));
             Object found = absent ? null : read(field, given, depth);
+            // An optional object left with no values, as a form's untouched group is, is not there.
+            if (!absent && properties != null && properties.containsKey(key) && found instanceof Map && ((Map<?, ?>) found).isEmpty()
+                    && holdsObject(field, resolve)) {
+                if (required == null) required = Engine.requiredKeys(node, value);
+                absent = !required.containsKey(key);
+            }
             if (!absent && unchanged(found, given)) continue;
             if (copy == null) copy = new LinkedHashMap<>(Json.map(value));
             if (absent) copy.remove(key);

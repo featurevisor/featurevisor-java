@@ -76,7 +76,7 @@ class SchemasReleaseTest {
 
     @Test
     void theNestingLimitMessageAndItsDedupeResetWithTheRevision() {
-        Featurevisor f = instance("{\"tree\":{\"hash\":\"a\",\"type\":\"object\",\"properties\":{\"child\":{\"schema\":\"tree\"}}}}");
+        Featurevisor f = instance("{\"tree\":{\"hash\":\"a\",\"type\":\"object\",\"properties\":{\"child\":{\"schema\":\"tree\"},\"name\":{\"type\":\"string\"}}}}");
         Schemas s = Schemas.create(f);
         assertTrue(s.isValid("tree", nested(128)));
         assertEquals(0, count("schema_reference_depth"));
@@ -85,13 +85,15 @@ class SchemasReleaseTest {
         assertEquals(1, count("schema_reference_depth"));
         assertEquals("Schema \"tree\" fails the value closed, since its references nest more than 128 deep in the value, or come back to it at the same value.",
             first("schema_reference_depth").getMessage());
-        f.setDatafile(datafile("2", "{\"tree\":{\"hash\":\"a\",\"type\":\"object\",\"properties\":{\"child\":{\"schema\":\"tree\"}}}}"));
+        f.setDatafile(datafile("2", "{\"tree\":{\"hash\":\"a\",\"type\":\"object\",\"properties\":{\"child\":{\"schema\":\"tree\"},\"name\":{\"type\":\"string\"}}}}"));
         s.validate("tree", nested(129));
         assertEquals(2, count("schema_reference_depth"));
     }
 
     private static Map<String, Object> nested(int children) {
         Map<String, Object> value = new LinkedHashMap<>();
+        // The leaf holds a value, since an optional object left with none is not there.
+        value.put("name", "leaf");
         for (int index = 0; index < children; index++) {
             Map<String, Object> parent = new LinkedHashMap<>();
             parent.put("child", value);
@@ -159,7 +161,7 @@ class SchemasReleaseTest {
 
     @Test
     void aViewFollowsTheContext() {
-        Featurevisor f = instance("{\"form\":{\"hash\":\"a\",\"type\":\"object\",\"properties\":{\"tax\":{\"type\":\"string\"}},"
+        Featurevisor f = instance("{\"form\":{\"hash\":\"a\",\"type\":\"object\",\"properties\":{\"tax\":{\"type\":\"string\"}},\"required\":[],"
             + "\"mutations\":[{\"key\":\"dutch\",\"conditions\":[{\"attribute\":\"country\",\"operator\":\"equals\",\"value\":\"nl\"}],"
             + "\"operations\":[{\"op\":\"appendUnique\",\"path\":[\"required\"],\"value\":\"tax\"}]}]}}");
         SchemaHandle view = Schemas.create(f).get("form").withInput(new HashMap<>());

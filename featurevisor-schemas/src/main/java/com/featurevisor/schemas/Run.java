@@ -78,6 +78,21 @@ final class Run {
         return copy;
     }
 
+    /**
+     * Reports only the issue entries of the objects above this depth, for a field of a view, which judges the
+     * entries around it on the whole input and its own below it. Negative for a run that reports them all.
+     */
+    int entriesAbove = -1;
+
+    /** The same run for the entries around a field, with issues of its own. */
+    Run forEntries(int above) {
+        Run copy = new Run(schema, new ArrayList<>(), form, app, scope, sources, null, false);
+        copy.reading = reading;
+        copy.around = around;
+        copy.entriesAbove = above;
+        return copy;
+    }
+
     /** Reads what a keyword or an entry's param names, in the same evaluation, or null where none began. */
     Keywords.Reader read() {
         return match instanceof Store.Scope ? ((Store.Scope) match).reader() : null;

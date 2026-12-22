@@ -23,13 +23,13 @@ final class FormData {
     /** The largest whole number a double holds exactly. */
     private static final double SAFE = 9007199254740991.0;
 
-    /** How many gaps in lists the form may still leave, so a few names never fill millions of rows. A hole in a list stands as {@link ConditionReader#ABSENT}. */
-    private static final class Room {
-        int gaps;
+    /** The names no form may write, which would reach what an object holds beside its fields in some runtimes. */
+    private static final List<String> UNSAFE_KEYS = List.of("__proto__", "prototype", "constructor");
 
-        Room(int gaps) {
-            this.gaps = gaps;
-        }
+    /** A list's rows while a form is read: those named by an index, in index order, then those added. */
+    private static final class Rows {
+        final java.util.TreeMap<Integer, Object> byIndex = new java.util.TreeMap<>();
+        final List<Object> added = new ArrayList<>();
     }
 
     /** The one kind every listed value has, so {@code enum: [1, 2]} reads as a number, or null. */
@@ -62,7 +62,8 @@ final class FormData {
     private static Object readText(String raw, String type) {
         if ("integer".equals(type) || "number".equals(type)) {
             String trimmed = Reading.trim(raw);
-            if (!isDigits(trimmed) && !NUMBER.matcher(trimmed).matches()) return raw;
+            // An integer is a sign and digits, so 1e3 and 55.000 stay text, and a number may have a point and an exponent.
+            if ("integer".equals(type) ? !isDigits(trimmed) : !isDigits(trimmed) && !NUMBER.matcher(trimmed).matches()) return raw;
             double number = Double.parseDouble(trimmed);
             // One a number cannot hold stays the text it was, which its rules refuse, rather than another number.
             boolean whole = number == Math.rint(number) && !Double.isInfinite(number);
@@ -85,82 +86,80 @@ final class FormData {
         return true;
     }
 
-    /** The value in a map or list for a step, or {@link ConditionReader#ABSENT}, through own entries only. */
-    private static Object valueFor(Object container, Paths.Step step) {
-        if (container instanceof List) {
-            List<?> list = (List<?>) container;
-            return step.kind == Paths.Kind.INDEX && step.index < list.size() ? list.get(step.index) : ConditionReader.ABSENT;
-        }
-        if (container instanceof Map && step.kind == Paths.Kind.KEY) return Store.childValue(container, step.key);
-        if (container instanceof Map && step.kind == Paths.Kind.VALUES) return Store.childValue(container, "*");
-        return ConditionReader.ABSENT;
-    }
-
-    @SuppressWarnings("unchecked")
-    private static void put(Object holder, Paths.Step step, Object value) {
-        if (holder instanceof List) {
-            List<Object> list = (List<Object>) holder;
-            while (list.size() <= step.index) list.add(ConditionReader.ABSENT);
-            list.set(step.index, value);
-        } else {
-            ((Map<String, Object>) holder).put(step.kind == Paths.Kind.VALUES ? "*" : step.key, value);
-        }
+    private static boolean isHolder(Object value) {
+        return value instanceof Rows || value instanceof Map;
     }
 
     /**
-     * Sets a value at a path, making the objects and lists on the way. With {@code keep}, an existing
-     * value stays. A path that would leave more gaps in the lists on its way than {@code room} has left
-     * sets nothing, so a few names never fill millions of rows.
+     * Sets a value at a path, making the objects and lists on the way. With {@code keep}, an existing value
+     * stays. A path whose steps do not fit what is there, such as an index into an object, sets nothing.
      */
     @SuppressWarnings("unchecked")
-    private static void setAt(Map<String, Object> root, List<Paths.Step> steps, Object value, Room room, boolean keep) {
-        // The gaps the path leaves in the lists it passes and those it makes, before anything is set.
-        int gaps = 0;
-        Object at = root;
-        for (Paths.Step step : steps) {
-            int length = at instanceof List ? ((List<?>) at).size() : 0;
-            if (step.kind == Paths.Kind.INDEX && step.index > length) gaps += step.index - length;
-            at = step.kind != Paths.Kind.ITEMS && (at instanceof Map || at instanceof List) ? valueFor(at, step) : ConditionReader.ABSENT;
-        }
-        if (gaps > room.gaps) return;
-        room.gaps -= gaps;
-
-        Object container = root;
+    private static void setAt(Map<String, Object> root, List<Paths.Step> steps, Object value, boolean keep) {
+        Object holder = root;
         for (int index = 0; index < steps.size(); index++) {
             Paths.Step step = steps.get(index);
             boolean last = index == steps.size() - 1;
             Paths.Step next = last ? null : steps.get(index + 1);
             boolean list = next != null && (next.kind == Paths.Kind.INDEX || next.kind == Paths.Kind.ITEMS);
-            if (step.kind == Paths.Kind.ITEMS) {
-                List<Object> items = (List<Object>) container;
-                if (last) items.add(value);
-                else {
-                    Object child = list ? new ArrayList<Object>() : new LinkedHashMap<String, Object>();
-                    items.add(child);
-                    container = child;
+            if (holder instanceof Rows) {
+                Rows rows = (Rows) holder;
+                if (step.kind == Paths.Kind.ITEMS) {
+                    Object made = last ? value : list ? new Rows() : new LinkedHashMap<String, Object>();
+                    rows.added.add(made);
+                    if (last) return;
+                    holder = made;
+                    continue;
                 }
+                if (step.kind != Paths.Kind.INDEX) return;
+                Object existing = rows.byIndex.get(step.index);
+                if (last) {
+                    if (!keep || existing == null && !rows.byIndex.containsKey(step.index)) rows.byIndex.put(step.index, value);
+                    return;
+                }
+                Object child = isHolder(existing) ? existing : list ? new Rows() : new LinkedHashMap<String, Object>();
+                rows.byIndex.put(step.index, child);
+                holder = child;
                 continue;
             }
+            Map<String, Object> object = (Map<String, Object>) holder;
+            if (step.kind != Paths.Kind.KEY && step.kind != Paths.Kind.VALUES) return;
+            String name = step.kind == Paths.Kind.VALUES ? "*" : step.key;
+            Object existing = object.get(name);
             if (last) {
-                if (!keep || valueFor(container, step) == ConditionReader.ABSENT) put(container, step, value);
-            } else {
-                Object existing = valueFor(container, step);
-                Object child = existing instanceof Map || existing instanceof List ? existing
-                    : list ? new ArrayList<Object>() : new LinkedHashMap<String, Object>();
-                put(container, step, child);
-                container = child;
+                if (!keep || existing == null && !object.containsKey(name)) object.put(name, value);
+                return;
             }
+            Object child = isHolder(existing) ? existing : list ? new Rows() : new LinkedHashMap<String, Object>();
+            object.put(name, child);
+            holder = child;
         }
     }
 
-    /** Keeps the row an empty input sits in, so the rows after it keep their indices. */
-    private static void keepRow(Map<String, Object> root, List<Paths.Step> steps, Object node, Resolver resolve, Room room) {
+    /** A value as it was read, with each list's rows numbered from 0 in index order, then those added. */
+    @SuppressWarnings("unchecked")
+    private static Object finish(Object value) {
+        if (value instanceof Rows) {
+            List<Object> rows = new ArrayList<>();
+            for (Object row : ((Rows) value).byIndex.values()) rows.add(finish(row));
+            for (Object row : ((Rows) value).added) rows.add(finish(row));
+            return rows;
+        }
+        if (value instanceof Map) {
+            Map<String, Object> object = (Map<String, Object>) value;
+            for (Map.Entry<String, Object> entry : object.entrySet()) entry.setValue(finish(entry.getValue()));
+        }
+        return value;
+    }
+
+    /** Keeps the row of objects an empty input sits in, so a row whose inputs were all empty is still posted. */
+    private static void keepRow(Map<String, Object> root, List<Paths.Step> steps, Object node, Resolver resolve) {
         for (int end = steps.size() - 1; end >= 0; end--) {
             if (steps.get(end).kind != Paths.Kind.INDEX) continue;
             List<Paths.Step> row = steps.subList(0, end + 1);
             Store.Location located = Store.locate(resolve, node, row, List.of(), List.of(), null);
             if (located != null && Derived.isObjectNode(Engine.resolveNode(located.node, resolve))) {
-                setAt(root, row, new LinkedHashMap<String, Object>(), room, true);
+                setAt(root, row, new LinkedHashMap<String, Object>(), true);
                 return;
             }
         }
@@ -232,7 +231,7 @@ final class FormData {
      * the number of entries is left out, and so is one that would leave the lists more gaps than that
      * number, since no form sends either.
      */
-    static Object read(Object node, Map<String, ?> data, Resolver resolve) {
+    static List<String[]> entries(Map<String, ?> data) {
         List<String[]> entries = new ArrayList<>();
         for (Map.Entry<String, ?> entry : data.entrySet()) {
             Object texts = entry.getValue();
@@ -245,11 +244,11 @@ final class FormData {
                 entries.add(new String[] {entry.getKey(), texts.toString()});
             }
         }
-        return readEntries(node, entries, resolve);
+        return entries;
     }
 
     /** An ordered list of pairs, each a map entry, an array or a list of a name and a text. */
-    static Object read(Object node, List<?> pairs, Resolver resolve) {
+    static List<String[]> entries(List<?> pairs) {
         List<String[]> entries = new ArrayList<>();
         for (Object pair : pairs) {
             Object name;
@@ -269,11 +268,11 @@ final class FormData {
             if (!(name instanceof String)) throw new IllegalArgumentException("A form data name must be text, not " + name);
             entries.add(new String[] {(String) name, text == null ? "" : text.toString()});
         }
-        return readEntries(node, entries, resolve);
+        return entries;
     }
 
     /** A raw {@code application/x-www-form-urlencoded} body, read in the order it was posted. */
-    static Object read(Object node, String body, Resolver resolve) {
+    static List<String[]> entries(String body) {
         List<String[]> entries = new ArrayList<>();
         if (body != null) {
             for (String pair : body.split("&")) {
@@ -282,7 +281,7 @@ final class FormData {
                 entries.add(equals < 0 ? new String[] {decode(pair), ""} : new String[] {decode(pair.substring(0, equals)), decode(pair.substring(equals + 1))});
             }
         }
-        return readEntries(node, entries, resolve);
+        return entries;
     }
 
     /** Percent decoding as a browser's {@code URLSearchParams} does: {@code +} is a space, and a bad escape stays as written. */
@@ -319,30 +318,33 @@ final class FormData {
         return count;
     }
 
-    private static Object readEntries(Object node, List<String[]> entries, Resolver resolve) {
+    static Object readEntries(Object node, List<String[]> entries, Resolver resolve) {
         Map<String, Object> result = new LinkedHashMap<>();
-        Room room = new Room(entries.size());
 
         for (String[] entry : entries) {
             String raw = entry[1];
             // A name with more steps than any form has is left out before it is parsed, so a long one costs nothing to keep.
             if (entry[0].length() > Paths.MAX_KEPT_LENGTH && separators(entry[0]) >= MAX_STEPS) continue;
             List<Paths.Step> steps = Paths.parse(entry[0]);
-            boolean beyond = false;
-            for (Paths.Step step : steps) beyond = beyond || (step.kind == Paths.Kind.INDEX && step.index >= entries.size());
-            // A name that goes deeper than any schema nests is not one a form sends.
-            if (steps.isEmpty() || beyond || steps.size() > MAX_STEPS) continue;
+            // A name that goes deeper than any schema nests is not one a form sends, and none reaches a prototype.
+            if (steps.isEmpty() || steps.size() > MAX_STEPS) continue;
+            boolean unsafe = false;
+            for (Paths.Step step : steps) unsafe = unsafe || (step.kind == Paths.Kind.KEY && UNSAFE_KEYS.contains(step.key));
+            if (unsafe) continue;
 
             Store.Location field = Store.locate(resolve, node, steps, List.of(), List.of(), null);
             if (field == null) continue;
 
             if (raw.isEmpty()) {
+                Paths.Step last = steps.get(steps.size() - 1);
                 // Clearing a nullable field is how a form sets it to null.
-                if (Derived.takesNull(field.node, resolve, new Seen())
-                        && !"array".equals(fieldType(field.node, resolve))) {
-                    setAt(result, steps, null, room, false);
+                if (Derived.takesNull(field.node, resolve, new Seen()) && !"array".equals(fieldType(field.node, resolve))) {
+                    setAt(result, steps, null, false);
+                } else if (last.kind == Paths.Kind.INDEX && !Derived.isObjectNode(Engine.resolveNode(field.node, resolve))) {
+                    // A list's item is a value, so an empty one keeps its place.
+                    setAt(result, steps, "", false);
                 } else {
-                    keepRow(result, steps, node, resolve, room);
+                    keepRow(result, steps, node, resolve);
                 }
                 continue;
             }
@@ -356,9 +358,9 @@ final class FormData {
                 if (field == null) continue;
             }
 
-            setAt(result, steps, readText(raw, fieldType(field.node, resolve)), room, false);
+            setAt(result, steps, readText(raw, fieldType(field.node, resolve)), false);
         }
 
-        return settle(node, result, resolve, new ArrayList<>(), false);
+        return settle(node, finish(result), resolve, new ArrayList<>(), false);
     }
 }

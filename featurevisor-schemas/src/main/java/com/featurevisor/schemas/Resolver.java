@@ -37,6 +37,12 @@ interface Resolver {
     /** Reports, once per datafile revision, a keyword or a format from a newer release, which fails the values it applies to. */
     void keywordUnsupported(String schema, String keyword, String format);
 
+    /** The first construct in conditions the SDK does not know, in words, or null. */
+    String unsupportedCondition(Object conditions);
+
+    /** Reports, once per schema and construct and datafile revision, conditions the SDK cannot read, which fail their node closed. */
+    void conditionsUnsupported(String schema, String construct);
+
     /** Reports, once per datafile revision, a limit with no value or one its keyword cannot use, which fails the field. */
     void readFailed(Keywords.Problem problem, String schema);
 

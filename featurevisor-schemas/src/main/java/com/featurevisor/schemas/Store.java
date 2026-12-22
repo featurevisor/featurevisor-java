@@ -200,6 +200,9 @@ final class Store implements Resolver {
         private volatile Boolean input;
         private volatile Boolean always;
         private volatile Boolean follows;
+        private volatile Boolean contextual;
+        private volatile Boolean mutating;
+        private volatile Boolean entries;
 
         private Facts(Object entry) {
             this.entry = entry;
@@ -216,6 +219,27 @@ final class Store implements Resolver {
         boolean readsInput() {
             Boolean found = input;
             if (found == null) input = found = Reading.readsInput(entry, Store.this);
+            return found;
+        }
+
+        /** Whether it has mutations that read the context alone, which a handle outside a view applies. */
+        boolean contextMutates() {
+            Boolean found = contextual;
+            if (found == null) contextual = found = Views.contextMutates(entry, Store.this);
+            return found;
+        }
+
+        /** Whether it has {@code issues} entries, which a view's field judges on the whole input. */
+        boolean holdsEntries() {
+            Boolean found = entries;
+            if (found == null) entries = found = Views.holdsEntries(entry, Store.this);
+            return found;
+        }
+
+        /** Whether it has mutations, so its form data is read again under what it read. */
+        boolean holdsMutations() {
+            Boolean found = mutating;
+            if (found == null) mutating = found = Views.holdsMutations(entry, Store.this);
             return found;
         }
 
@@ -253,11 +277,86 @@ final class Store implements Resolver {
         return found;
     }
 
-    /** The version, and with the context for a schema whose rules read it, for what renders with the schema. */
-    Object contextualVersion(String key) {
+    /** The leaves a schema's conditions read answer with no value, whose {@code input} leaves read nothing. */
+    private static final ConditionReader NO_INPUT = path -> ConditionReader.ABSENT;
+
+    private static final class Fingerprint {
+        final String version;
+        final String stamp;
+        final String made;
+
+        Fingerprint(String version, String stamp, String made) {
+            this.version = version;
+            this.stamp = stamp;
+            this.made = made;
+        }
+    }
+
+    private static final class Outside {
+        final Object node;
+        final Views.OutsideReads reads;
+
+        Outside(Object node, Views.OutsideReads reads) {
+            this.node = node;
+            this.reads = reads;
+        }
+    }
+
+    private final Map<String, Outside> outside = new ConcurrentHashMap<>();
+    private final Map<String, Fingerprint> fingerprints = new ConcurrentHashMap<>();
+
+    /** A short digest of text, FNV-1a in base 36, so a version holds what was read without showing it. */
+    private static String digest(String text) {
+        int hash = 0x811c9dc5;
+        for (int index = 0; index < text.length(); index++) {
+            hash ^= text.charAt(index);
+            hash *= 0x01000193;
+        }
+        return Long.toString(hash & 0xffffffffL, 36);
+    }
+
+    /**
+     * The version, and for a schema whose rules read the context, a digest of what they read answers, in a context
+     * merged over the instance's, so a change to an attribute nothing reads changes nothing, and no context is held
+     * in clear.
+     */
+    Object contextualVersion(String key, Map<String, Object> given) {
         Object version = version(key);
-        if (!(version instanceof String)) return version;
-        return facts(key).followsContext() ? version + " " + contextVersion() : version;
+        if (!(version instanceof String) || !facts(key).followsContext()) return version;
+        // Worked out again only once the context, a sticky value or the datafile has changed.
+        String stamp = contextVersion() + " " + generation.get() + " " + Engine.textOf(given);
+        Fingerprint kept = fingerprints.get(key);
+        if (kept != null && kept.version.equals(version) && kept.stamp.equals(stamp)) return kept.made;
+        Map<String, Object> entry = entry(key);
+        Outside fact = outside.get(key);
+        if (fact == null || fact.node != entry) {
+            fact = new Outside(entry, Views.outsideReadsOf(entry, this));
+            outside.put(key, fact);
+        }
+        Views.OutsideReads reads = fact.reads;
+        List<Object> answers = read(key, given, scope -> {
+            List<Object> found = new ArrayList<>();
+            for (Object conditions : reads.conditions) {
+                try {
+                    found.add(scope.match(conditions, NO_INPUT));
+                } catch (RuntimeException failure) {
+                    found.add("error");
+                }
+            }
+            for (Map<String, Object> source : reads.sources) {
+                try {
+                    Object value = scope.reader() == null ? null : scope.read(source);
+                    found.add(value == ConditionReader.ABSENT ? "undefined" : value);
+                } catch (RuntimeException failure) {
+                    found.add("error");
+                }
+            }
+            return found;
+        });
+        String made = version + " " + digest(Engine.textOf(answers));
+        if (fingerprints.size() >= MAX_REPORTED) fingerprints.clear();
+        fingerprints.put(key, new Fingerprint((String) version, stamp, made));
+        return made;
     }
 
     /**
@@ -495,6 +594,29 @@ final class Store implements Resolver {
             .details(details));
     }
 
+    /** The readers a schema's conditions take, whose names say which leaves the SDK knows. */
+    private static final Map<String, ConditionReader> SCHEMA_READERS = Map.of("input", path -> ConditionReader.ABSENT);
+
+    @Override
+    public String unsupportedCondition(Object conditions) {
+        return api.findUnsupportedCondition(conditions, SCHEMA_READERS);
+    }
+
+    @Override
+    public void conditionsUnsupported(String schema, String construct) {
+        Map<String, Object> details = new java.util.LinkedHashMap<>();
+        details.put("schemaKey", schema);
+        details.put("keyword", "conditions");
+        details.put("construct", construct);
+        once("conditions\0" + schema + "\0" + construct, new FeaturevisorDiagnostic()
+            .level(FeaturevisorLogLevel.ERROR)
+            .code("schema_keyword_unsupported")
+            .message("Schema " + Json.stringify(schema) + " has conditions with " + construct + ", which this release of the SDK does not read,"
+                + " so the values they apply to fail closed rather than pass a rule that would refuse them."
+                + " Upgrade the SDK, or keep the conditions out of what this application's target delivers.")
+            .details(details));
+    }
+
     @Override
     public void readFailed(Keywords.Problem problem, String schema) {
         Map<String, Object> details = new java.util.LinkedHashMap<>();
@@ -680,7 +802,9 @@ final class Store implements Resolver {
                 }
                 if (properties != null && properties.containsKey(step.key)) {
                     node = properties.get(step.key);
-                    excluded = excluded || Boolean.TRUE.equals(Json.get(node, "excluded"));
+                    // A view that starts at a field has no input for what is around it, so only what is inside it
+                    // can say the field does not apply, and it is judged rather than let through.
+                    excluded = excluded || (Boolean.TRUE.equals(Json.get(node, "excluded")) && (walk == null || index >= walk.from));
                     mpath.add(step.key);
                 } else if (current.get("additionalProperties") instanceof Map) {
                     node = current.get("additionalProperties");

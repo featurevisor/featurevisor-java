@@ -23,6 +23,8 @@ final class Members {
         if (constraints.getMax() != null) map.put("max", constraints.getMax());
         if (constraints.getStep() != null) map.put("step", constraints.getStep());
         if (constraints.isMultiple()) map.put("multiple", true);
+        if (constraints.getMinItems() != null) map.put("minItems", constraints.getMinItems());
+        if (constraints.getMaxItems() != null) map.put("maxItems", constraints.getMaxItems());
         return map;
     }
 

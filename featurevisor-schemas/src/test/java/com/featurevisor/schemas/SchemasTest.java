@@ -313,7 +313,7 @@ class SchemasTest {
     @Test
     void contextAModuleAddsReachesMutationsIssueEntriesAndViewsAsItReachesFlags() {
         String schemas = "{\"signUp\":{\"hash\":\"s1\",\"type\":\"object\","
-            + "\"properties\":{\"taxId\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"}},"
+            + "\"properties\":{\"taxId\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"}},\"required\":[],"
             + "\"mutations\":[{\"key\":\"dutch\","
             + "  \"conditions\":[{\"attribute\":\"country\",\"operator\":\"equals\",\"value\":\"nl\"}],"
             + "  \"operations\":[{\"op\":\"appendUnique\",\"path\":[\"required\"],\"value\":\"taxId\"}]}],"

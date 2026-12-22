@@ -130,11 +130,12 @@ final class Derived {
         Map<String, Object> resolved = Engine.resolveNode(node, resolve);
         Map<String, Object> rules = resolved == null ? null : nonNullBranch(resolved, resolve);
         boolean isRequired = required && !takesNull(resolved, resolve, new Seen()) && (rules == null || emptyFails(rules, resolve));
-        if (rules == null) return isRequired ? new FieldConstraints(true, null, null, null, null, null, false) : FieldConstraints.NONE;
+        if (rules == null) return isRequired ? new FieldConstraints(true, null, null, null, null, null, false, null, null) : FieldConstraints.NONE;
         Object type = rules.get("type");
         Integer minLength = null, maxLength = null;
         Number min = null, max = null, step = null;
         boolean multiple = false;
+        Number minItems = null, maxItems = null;
         if ("string".equals(type)) {
             minLength = integer(rules.get("minLength"));
             maxLength = integer(rules.get("maxLength"));
@@ -145,8 +146,11 @@ final class Derived {
             step = range[2];
         } else if ("array".equals(type)) {
             multiple = true;
+            // So an add button can stop at the limit and a counter say "3 of 20".
+            if (rules.get("minItems") instanceof Number) minItems = (Number) rules.get("minItems");
+            if (rules.get("maxItems") instanceof Number) maxItems = (Number) rules.get("maxItems");
         }
-        return new FieldConstraints(isRequired, minLength, maxLength, min, max, step, multiple);
+        return new FieldConstraints(isRequired, minLength, maxLength, min, max, step, multiple, minItems, maxItems);
     }
 
     /**
