@@ -1083,6 +1083,8 @@ ValidationResult result = signUp.validate(value);
 - `Refinement.async` takes a check returning a `CompletionStage`. `validate` waits for it, and `validateAsync` returns a `CompletableFuture` instead. Cancelling that future stops waiting for the checks. It does not reach the work your application started.
 - A check that throws, or completes exceptionally, also reports one `schema_check_error` [diagnostic](#when-a-schema-fails-values-closed).
 
+A check runs once for every row or value its path reaches, so a list of 1,000 rows calls it 1,000 times, and an asynchronous validation makes those calls at the same time. A check that calls a service can keep its answers by value, or limit how many calls it makes at once.
+
 ### Options from your application
 
 Some lists only your application can answer for, such as cities for a `city` field. Give a handle an `OptionSource` with `HandleOptions.optionSource`, with a key, a path, and a `search`, a `lookup` or both:
