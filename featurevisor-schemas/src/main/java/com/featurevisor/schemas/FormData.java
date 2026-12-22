@@ -171,7 +171,8 @@ final class FormData {
     /** Where each row a reading kept sits once its list is numbered from 0, by the index it was posted under, so the next reading finds each row's value. */
     static final class Places {
         Map<String, Places> keys;
-        List<Integer> order;
+        /** The place of each row, by the index it was posted under. */
+        Map<Integer, Integer> place;
         Map<Integer, Places> at;
     }
 
@@ -179,10 +180,10 @@ final class FormData {
     private static Places placesOf(Object value) {
         if (value instanceof Rows) {
             Places places = new Places();
-            places.order = new ArrayList<>();
+            places.place = new java.util.HashMap<>();
             places.at = new java.util.HashMap<>();
             for (Map.Entry<Integer, Object> row : ((Rows) value).byIndex.entrySet()) {
-                places.order.add(row.getKey());
+                places.place.put(row.getKey(), places.place.size());
                 Places inner = placesOf(row.getValue());
                 if (inner != null) places.at.put(row.getKey(), inner);
             }
@@ -220,8 +221,8 @@ final class FormData {
                 placed.add(step);
                 continue;
             }
-            boolean rows = at != null && at.order != null;
-            int position = rows ? at.order.indexOf(step.index) : -1;
+            boolean rows = at != null && at.place != null;
+            int position = rows ? at.place.getOrDefault(step.index, -1) : -1;
             at = rows ? at.at.get(step.index) : null;
             if (position == -1) placed.add(Paths.Step.ITEMS);
             else placed.add(position == step.index ? step : Paths.Step.index(position));
