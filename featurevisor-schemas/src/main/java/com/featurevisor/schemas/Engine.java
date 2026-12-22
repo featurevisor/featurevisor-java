@@ -37,6 +37,10 @@ final class Engine {
         run.failed = true;
         if (SHAPE_CODES.contains(code)) run.shape(at.path());
         if (run.trial) return;
+        if (run.entries != null) {
+            if (code.equals("refine")) run.entries.add(at.path());
+            return;
+        }
         // The field's title, so a message can say `{title} is required`.
         // The params are this issue's own, so the title goes in them.
         String title = at.title != null ? at.title : at.listTitle;
@@ -315,14 +319,15 @@ final class Engine {
         return sole;
     }
 
-    /** The branches a {@code oneOf} selects by the kind of the value, kept until a branch's reference resolves to another schema. */
+    /** The branches a {@code oneOf} selects by the kind of the value, kept until a schema changes. */
     private static final class OneOfSelect {
-        final List<Map<String, Object>> nodes;
+        /** The edition of the schemas they were worked out in, since a branch or a field of one can reference a schema. */
+        final int edition;
         /** The branch each kind of value selects, or null when the branches do not tell their values apart by kind. */
         final Map<String, Integer> select;
 
-        OneOfSelect(List<Map<String, Object>> nodes, Map<String, Integer> select) {
-            this.nodes = nodes;
+        OneOfSelect(int edition, Map<String, Integer> select) {
+            this.edition = edition;
             this.select = select;
         }
     }
@@ -330,7 +335,9 @@ final class Engine {
     private static Validator compileOneOf(Map<String, Object> node, Resolver resolve) {
         boolean inPlaceBranches = true;
         for (Object branch : (List<?>) node.get("oneOf")) {
-            inPlaceBranches = inPlaceBranches && !(branch instanceof Map && ((Map<?, ?>) branch).get("schema") != null);
+            // A nullable branch leads to what it wraps, which can be a reference too.
+            inPlaceBranches = inPlaceBranches && !(branch instanceof Map
+                && (((Map<?, ?>) branch).get("schema") != null || ((Map<?, ?>) branch).get("oneOf") != null));
         }
         if (inPlaceBranches) return isConstList(node, resolve) ? compileConstList(node, resolve) : compileBranches(node, resolve);
         // Whether branches that lead to other schemas are all constants is what those schemas say now, so it is asked at each call.
@@ -342,12 +349,8 @@ final class Engine {
     private static Validator compileBranches(Map<String, Object> node, Resolver resolve) {
         List<?> branchNodes = (List<?>) node.get("oneOf");
         List<Validator> branches = new ArrayList<>();
-        for (Object branch : branchNodes) branches.add(compileNode(branch, resolve));
+        for (Object branch : branchNodes) branches.add(resolve.compile(branch));
         AtomicReference<OneOfSelect> cached = new AtomicReference<>();
-        // Branches written in place lead nowhere else, so what they take is worked out once.
-        boolean fixed = true;
-        for (Object branch : branchNodes) fixed = fixed && !(branch instanceof Map && ((Map<?, ?>) branch).get("schema") != null);
-        boolean inPlace = fixed;
 
         return (value, run, at) -> {
             // Objects told apart by a field: the one the value names judges it, with the shared fields.
@@ -357,23 +360,21 @@ final class Engine {
                 return;
             }
 
+            // Read before the branches, so what older schemas say is never kept as a newer edition's.
+            int edition = resolve.edition();
             OneOfSelect current = cached.get();
-            List<Map<String, Object>> nodes = null;
-            if (current == null || !inPlace) {
-                nodes = new ArrayList<>();
-                for (Object branch : branchNodes) nodes.add(resolveNode(branch, resolve));
-            }
-            if (current == null || (!inPlace && !sameNodes(current.nodes, nodes))) {
+            if (current == null || current.edition != edition) {
                 // The branches are disjoint when no kind of value is taken by two of them, so a kind selects its branch.
                 Map<String, Integer> select = new HashMap<>();
-                for (int index = 0; select != null && index < nodes.size(); index++) {
-                    Set<String> kinds = nodes.get(index) == null ? null : branchKinds(nodes.get(index));
+                for (int index = 0; select != null && index < branchNodes.size(); index++) {
+                    Map<String, Object> resolved = resolveNode(branchNodes.get(index), resolve);
+                    Set<String> kinds = resolved == null ? null : branchKinds(resolved);
                     if (kinds == null) select = null;
                     else for (String kind : kinds) {
                         if (select.putIfAbsent(kind, index) != null) { select = null; break; }
                     }
                 }
-                current = new OneOfSelect(nodes, select);
+                current = new OneOfSelect(edition, select);
                 cached.set(current);
             }
 
@@ -390,24 +391,49 @@ final class Engine {
             Object takenRead = null;
             Reading reading = run.reading;
             for (int index = 0; index < branches.size(); index++) {
-                Run trial = run.trial();
-                // Each branch can exclude, trim or leave blank other fields than the next.
                 Object branch = branchNodes.get(index);
-                Object read = reading != null ? reading.read(branch, value) : value;
-                branches.get(index).validate(read, trial, at);
+                Run.Trial trial = tryBranch(branch, branches.get(index), value, run, at);
                 if (trial.failed) continue;
                 matches++;
                 takenBranch = branch;
-                takenRead = read;
+                takenRead = trial.read;
             }
             if (matches != 1) report(run, at, "oneOf", params("matches", matches));
             else if (reading != null) reading.took(node, value, takenBranch, takenRead);
         };
     }
 
-    private static boolean sameNodes(List<Map<String, Object>> first, List<Map<String, Object>> second) {
-        for (int index = 0; index < first.size(); index++) if (first.get(index) != second.get(index)) return false;
-        return true;
+    /**
+     * Whether a branch takes a value. Branches that lead to the same schema again, as a filter's or a
+     * tree's do, would try what is inside the value once for each branch around it, twice as often with
+     * every level, so inside a branch being tried an object or a list is tried once by each branch, and
+     * answers the same from then on. Outside one, a walk comes to each value once.
+     */
+    private static Run.Trial tryBranch(Object branch, Validator validate, Object value, Run run, Position at) {
+        List<Run.Trial> kept = null;
+        int level = at.pathLength();
+        String followed = "";
+        if (run.trial && (value instanceof Map || value instanceof List)) {
+            kept = run.trialsOf(branch, value);
+            // A reference followed at this very value is one the branch cannot come back to.
+            List<Object> following = run.following;
+            for (int last = following == null ? -1 : following.size() - 2; last >= 0 && (Integer) following.get(last + 1) == level; last -= 2) {
+                followed += Json.stringify(following.get(last)) + ",";
+            }
+            // What is beside the value is part of the question, since a limit can be looked up by a field there.
+            for (Run.Trial trial : kept) {
+                if (trial.around == run.around && trial.level == level && trial.depth == run.depth && trial.followed.equals(followed)) {
+                    return trial;
+                }
+            }
+        }
+        // Each branch can exclude, trim or leave blank other fields than the next.
+        Object read = run.reading != null ? run.reading.read(branch, value) : value;
+        Run own = run.trial();
+        validate.validate(read, own, at);
+        Run.Trial trial = new Run.Trial(run.around, level, run.depth, followed, own.failed, read);
+        if (kept != null) kept.add(trial);
+        return trial;
     }
 
     // Typed rules
@@ -560,7 +586,7 @@ final class Engine {
 
     private static Part compileArray(Map<String, Object> node, Resolver resolve) {
         OfRules<Number[]> counts = new OfRules<>(node, rules -> new Number[] {numberIn(rules, "minItems"), numberIn(rules, "maxItems")});
-        Validator items = node.containsKey("items") ? compileNode(node.get("items"), resolve) : null;
+        Validator items = node.containsKey("items") ? resolve.compile(node.get("items")) : null;
         boolean unique = Boolean.TRUE.equals(node.get("uniqueItems"));
         return (value, run, at, rules) -> {
             List<?> list = (List<?>) value;
@@ -615,7 +641,7 @@ final class Engine {
         Map<String, Validator> compiled = new LinkedHashMap<>();
         if (properties != null) {
             for (Map.Entry<String, Object> entry : properties.entrySet()) {
-                compiled.put(entry.getKey(), compileNode(entry.getValue(), resolve));
+                compiled.put(entry.getKey(), resolve.compile(entry.getValue()));
             }
         }
         // Without `dependentRequired`, what an object requires is the same for every value.
@@ -623,7 +649,7 @@ final class Engine {
             : requiredKeys(node, Collections.emptyMap()).keySet().toArray(new String[0]);
         boolean hasAdditional = node.containsKey("additionalProperties");
         Object additional = node.get("additionalProperties");
-        Validator compiledAdditional = additional instanceof Map ? compileNode(additional, resolve) : null;
+        Validator compiledAdditional = additional instanceof Map ? resolve.compile(additional) : null;
         // Anything but `true` or a schema, `false` included, takes no key beyond `properties`.
         boolean closed = hasAdditional && !Boolean.TRUE.equals(additional) && compiledAdditional == null;
         boolean additionalAny = Boolean.TRUE.equals(additional);
@@ -1335,24 +1361,34 @@ final class Engine {
     }
 
     /**
+     * How many combinations of matching mutations a node keeps, since values choose them and their
+     * number doubles with each mutation. Another one starts again, and shares the validators of every
+     * field its mutations leave alone.
+     */
+    static final int MAX_COMBINATIONS = 256;
+
+    /**
      * A node whose rules change under conditions: each value is validated against the node with every
-     * mutation whose conditions match applied, in order. Each combination of matches compiles once and
-     * is kept for the node. An issue whose rule a matching mutation set or changed names the last such
+     * mutation whose conditions match applied, in order. Each combination of matches compiles once while
+     * the node keeps it. An issue whose rule a matching mutation set or changed names the last such
      * mutation.
      */
     private static Validator compileMutations(Map<String, Object> node, Resolver resolve) {
         List<Map<String, Object>> mutations = mutationsOf(node);
         Map<String, Variant> variants = new ConcurrentHashMap<>();
+        Map<Object, Boolean> written = NewNodes.nodesOf(node);
         return (value, run, at) -> {
             String id = matchingMutations(node, mutations, value, run.match);
             Variant variant = variants.get(id);
             if (variant == null) {
                 try {
                     Map<String, Object> rules = mutatedRules(node, id, resolve);
-                    variant = new Variant(compileNode(rules, resolve), rules, matchedOf(id));
+                    Resolver own = new NewNodes(resolve, written);
+                    variant = new Variant(compileNode(rules, own), rules, matchedOf(id));
                 } catch (RuntimeException failure) {
                     variant = new Variant(failure);
                 }
+                if (variants.size() >= MAX_COMBINATIONS) variants.clear();
                 variants.put(id, variant);
             }
             if (variant.validate == null) {

@@ -10,10 +10,13 @@ interface Resolver {
     /** A schema's node, without compiling it, for what reads a node: references, annotations and messages. */
     Map<String, Object> node(String key);
 
+    /** A number that changes when any schema does, for what is worked out from the schemas a node references. */
+    int edition();
+
     /** A node's validator, compiled once for the node. */
     Validator compile(Object node);
 
-    /** What a node's branches led to, by the node, until two datafile changes pass. */
+    /** What a node's branches led to, by the node, until any schema changes. */
     Generations<Variants.Known> variants();
 
     /** Each reference's schema with its overrides, by the reference, until two datafile changes pass. */

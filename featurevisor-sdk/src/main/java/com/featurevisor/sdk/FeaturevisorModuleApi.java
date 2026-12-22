@@ -7,6 +7,15 @@ import java.util.function.Function;
 public interface FeaturevisorModuleApi {
     String getRevision();
 
+    /**
+     * A number that grows whenever what evaluations read can have changed: the datafile, the context,
+     * sticky values or the modules. It grows before any listener hears of the change, so what a package
+     * keeps under it is never older than what a listener sees, whichever of the two came first.
+     */
+    default long getGeneration() {
+        throw new UnsupportedOperationException("This module API does not count changes");
+    }
+
     Runnable onDiagnostic(FeaturevisorDiagnosticHandler handler);
 
     Runnable onDiagnostic(FeaturevisorDiagnosticHandler handler, FeaturevisorModuleDiagnosticOptions options);

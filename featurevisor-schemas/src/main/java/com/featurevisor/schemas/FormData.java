@@ -17,7 +17,7 @@ final class FormData {
     private FormData() {}
 
     /** The most steps a name may have. */
-    private static final int MAX_STEPS = 256;
+    private static final int MAX_STEPS = Paths.MAX_PATH_STEPS;
 
     private static final Pattern NUMBER = Pattern.compile("[+-]?(\\d+\\.?\\d*|\\.\\d+)([eE][+-]?\\d+)?");
     /** The largest whole number a double holds exactly. */

@@ -25,15 +25,46 @@ public final class CliSchemaSpecValidator implements SchemaSpecValidator {
     }
 
     /**
+     * Whether each step of a path leads somewhere, so a misspelt one does not read as a field with no
+     * constraints. Text is a key the value holds, a field the object lists, or a key whose values the schema
+     * describes. A number is a row the value holds, or any row of a list, since a form can add it.
+     */
+    private static boolean namesField(SchemaHandle view, Object value, List<?> path) {
+        SchemaHandle at = view;
+        Object held = value;
+        for (Object step : path) {
+            SchemaHandle next;
+            boolean holds;
+            if (step instanceof Number) {
+                double row = ((Number) step).doubleValue();
+                if (row != Math.rint(row) || row < 0 || row > 999999999) return false;
+                holds = held instanceof List && row < ((List<?>) held).size();
+                if (!holds && at.getRenderAs() != RenderAs.LIST && at.getRenderAs() != RenderAs.MULTISELECT) return false;
+                next = at.field((int) row);
+                held = holds ? ((List<?>) held).get((int) row) : null;
+            } else {
+                String key = String.valueOf(step);
+                holds = held instanceof Map && ((Map<?, ?>) held).containsKey(key);
+                next = at.child(key);
+                if (!holds && !at.getFieldKeys().contains(key) && next.getRenderAs() == null) return false;
+                held = holds ? ((Map<?, ?>) held).get(key) : null;
+            }
+            at = next;
+        }
+        return true;
+    }
+
+    /**
      * A field's constraints as a form reads them from a view: the object holding it lists them by key, so a
      * row's field reads its row's, and the value itself has its own.
      */
-    private static Map<String, Object> constraintsAt(SchemaHandle view, Object path) {
+    private static Map<String, Object> constraintsAt(SchemaHandle view, Object value, Object path) {
         if (!(path instanceof List)) {
             throw new IllegalArgumentException("A `path` in expectedConstraints is a list, such as [address, city], not "
                 + Json.stringify(path) + ".");
         }
         List<?> steps = (List<?>) path;
+        if (!namesField(view, value, steps)) return null;
         // An object lists its fields' constraints, and has none of its own.
         if (steps.isEmpty()) return view.getRenderAs() == RenderAs.OBJECT ? new LinkedHashMap<>() : described(view.getConstraints());
         Object last = steps.get(steps.size() - 1);
@@ -59,7 +90,7 @@ public final class CliSchemaSpecValidator implements SchemaSpecValidator {
         try {
             SchemaHandle view = schemas.get(schema).withInput(value);
             List<Map<String, Object>> found = new ArrayList<>();
-            for (Object path : paths) found.add(constraintsAt(view, path));
+            for (Object path : paths) found.add(constraintsAt(view, value, path));
             return found;
         } finally {
             schemas.close();
@@ -74,7 +105,16 @@ public final class CliSchemaSpecValidator implements SchemaSpecValidator {
      */
     private static void excludedIn(SchemaHandle handle, Object value, List<Object> path, List<List<Object>> found) {
         boolean isObject = value instanceof Map;
-        if (isObject || path.isEmpty()) {
+        if (value instanceof List && handle.getRenderAs() == RenderAs.LIST) {
+            List<?> rows = (List<?>) value;
+            for (int index = 0; index < rows.size(); index++) {
+                Object row = rows.get(index);
+                if (!(row instanceof Map || row instanceof List)) continue;
+                List<Object> at = new ArrayList<>(path);
+                at.add(index);
+                excludedIn(handle.field(index), row, at, found);
+            }
+        } else if (isObject || path.isEmpty()) {
             List<String> keys = new ArrayList<>(handle.getFieldKeys());
             if (isObject) for (Object key : ((Map<?, ?>) value).keySet()) if (!keys.contains(String.valueOf(key))) keys.add(String.valueOf(key));
             for (String key : keys) {
@@ -84,15 +124,6 @@ public final class CliSchemaSpecValidator implements SchemaSpecValidator {
                 at.add(key);
                 if (child.isExcluded()) found.add(at);
                 else if (own instanceof Map || own instanceof List) excludedIn(child, own, at, found);
-            }
-        } else if (value instanceof List && handle.getRenderAs() == RenderAs.LIST) {
-            List<?> rows = (List<?>) value;
-            for (int index = 0; index < rows.size(); index++) {
-                Object row = rows.get(index);
-                if (!(row instanceof Map || row instanceof List)) continue;
-                List<Object> at = new ArrayList<>(path);
-                at.add(index);
-                excludedIn(handle.field(index), row, at, found);
             }
         }
     }

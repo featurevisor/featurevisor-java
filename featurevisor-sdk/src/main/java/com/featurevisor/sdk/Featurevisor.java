@@ -305,6 +305,12 @@ public class Featurevisor {
             }
 
             @Override
+            public long getGeneration() {
+                // Both only grow, so their sum does.
+                return stateGeneration.get() + modulesManager.getRevision();
+            }
+
+            @Override
             public Runnable onDiagnostic(FeaturevisorDiagnosticHandler handler) {
                 return onDiagnostic(handler, new FeaturevisorModuleDiagnosticOptions());
             }
@@ -529,6 +535,8 @@ public class Featurevisor {
                     failure = thrown;
                     throw failure;
                 }
+                // Conditions that ran out of stack were not answered, which is never the same as not matching.
+                if (error instanceof StackOverflowError) throw thrown;
                 // A read answers each condition alone, so the next one answers after this failure.
                 session.clearFatal();
                 reportPackageError("matchConditions failed", type, key, thrown);

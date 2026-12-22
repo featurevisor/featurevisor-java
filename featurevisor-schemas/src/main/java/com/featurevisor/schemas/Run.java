@@ -1,6 +1,7 @@
 package com.featurevisor.schemas;
 
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -60,6 +61,36 @@ final class Run {
         shapes.add(path);
     }
 
+    /** Whether a branch of a {@code oneOf} took a value, and where it was asked. */
+    static final class Trial {
+        final Object around;
+        final int level;
+        final int depth;
+        final String followed;
+        final boolean failed;
+        /** The value as the branch read it. */
+        final Object read;
+
+        Trial(Object around, int level, int depth, String followed, boolean failed, Object read) {
+            this.around = around;
+            this.level = level;
+            this.depth = depth;
+            this.followed = followed;
+            this.failed = failed;
+            this.read = read;
+        }
+    }
+
+    /** The run of the validation a branch is tried in, or this one. */
+    private Run whole = this;
+    /** What each branch tried said of a value, by the branch and the value, kept by the validation's own run. */
+    private Map<Object, Map<Object, List<Trial>>> trials;
+
+    List<Trial> trialsOf(Object branch, Object value) {
+        if (whole.trials == null) whole.trials = new IdentityHashMap<>();
+        return whole.trials.computeIfAbsent(branch, key -> new IdentityHashMap<>()).computeIfAbsent(value, key -> new ArrayList<>(1));
+    }
+
     /** A run for one {@code oneOf} branch, which only notes whether it fails. */
     Run trial() {
         Run trial = new Run(schema, new ArrayList<>(), form, app, scope, sources, translate, true);
@@ -67,6 +98,7 @@ final class Run {
         trial.following = following;
         trial.reading = reading;
         trial.around = around;
+        trial.whole = whole;
         return trial;
     }
 
@@ -83,6 +115,9 @@ final class Run {
      * entries around it on the whole input and its own below it. Negative for a run that reports them all.
      */
     int entriesAbove = -1;
+
+    /** With it, a validation only notes where an issue entry reports, without wording anything. */
+    Paths.PathTree entries;
 
     /** The same run for the entries around a field, with issues of its own. */
     Run forEntries(int above) {

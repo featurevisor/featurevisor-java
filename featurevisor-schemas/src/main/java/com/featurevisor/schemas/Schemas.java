@@ -4,9 +4,11 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.featurevisor.sdk.Featurevisor;
 import com.featurevisor.sdk.FeaturevisorEventName;
 import com.featurevisor.sdk.FeaturevisorUnsubscribe;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -28,6 +30,8 @@ public final class Schemas implements AutoCloseable {
     private final Store store;
     private final SchemaHandle.Context context;
     private final Map<String, SchemaHandle> handles = new ConcurrentHashMap<>();
+    /** The handles made with options, held weakly by the options object, so those no longer used take theirs along. */
+    private final Map<HandleOptions, Map<String, SchemaHandle>> withOptions = new WeakHashMap<>();
     private final Set<FeaturevisorUnsubscribe> listeners = ConcurrentHashMap.newKeySet();
 
     private Schemas(Featurevisor f, SchemasOptions options) {
@@ -65,7 +69,15 @@ public final class Schemas implements AutoCloseable {
      */
     public SchemaHandle get(String key, HandleOptions options) {
         if (options == null) return get(key);
-        return options.handle(context, key, store.entry(key) != null);
+        synchronized (withOptions) {
+            Map<String, SchemaHandle> byKey = withOptions.get(options);
+            SchemaHandle handle = byKey == null ? null : byKey.get(key);
+            if (handle != null) return handle;
+            handle = new SchemaHandle(context, key, options.form());
+            // Only for a key the datafile has, as without options.
+            if (store.entry(key) != null) withOptions.computeIfAbsent(options, each -> new HashMap<>()).put(key, handle);
+            return handle;
+        }
     }
 
     public SchemaResult validate(String key, Object value) {

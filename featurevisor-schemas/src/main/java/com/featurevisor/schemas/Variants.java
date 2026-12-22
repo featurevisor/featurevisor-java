@@ -96,7 +96,8 @@ final class Variants {
     private static Known knownOf(Map<String, Object> node, Resolver resolve) {
         if (!(node.get("oneOf") instanceof List)) return null;
         Identity key = new Identity(node);
-        Known known = resolve.variants().get(key);
+        Generations<Known> kept = resolve.variants();
+        Known known = kept.get(key);
         // Asked on every validation of the node, so branches written in place are followed once.
         if (known != null && known.fixed) return known;
         List<Object> nodes = new ArrayList<>();
@@ -109,7 +110,7 @@ final class Variants {
             boolean fixed = true;
             for (Object branch : (List<?>) node.get("oneOf")) fixed = fixed && !(branch instanceof Map && ((Map<?, ?>) branch).get("schema") != null);
             known = new Known(nodes, find(nodes, resolve), fixed);
-            resolve.variants().put(key, known);
+            kept.put(key, known);
         }
         return known;
     }

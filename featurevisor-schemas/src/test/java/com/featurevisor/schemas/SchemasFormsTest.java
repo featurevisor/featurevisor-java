@@ -326,15 +326,15 @@ class SchemasFormsTest {
     }
 
     @Test
-    void aLongLivedHandleKeepsAtMostAThousandFieldHandles() throws Exception {
+    void aLongLivedHandleKeepsABoundedNumberOfFieldHandles() throws Exception {
         Schemas s = schemas();
         SchemaHandle handle = s.get("signUp");
         List<Object> rows = new ArrayList<>();
-        for (int row = 0; row < 5000; row++) rows.add(map("n", 1));
-        for (int row = 0; row < 5000; row++) handle.field("tags." + row);
+        for (int row = 0; row < 10000; row++) rows.add(map("n", 1));
+        for (int row = 0; row < 10000; row++) handle.field("tags." + row);
         java.lang.reflect.Field field = SchemaHandle.class.getDeclaredField("handles");
         field.setAccessible(true);
-        assertTrue(((Map<?, ?>) field.get(handle)).size() <= 1024);
+        assertTrue(((Map<?, ?>) field.get(handle)).size() <= 4096);
     }
 
     @Test

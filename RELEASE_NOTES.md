@@ -11,6 +11,7 @@ Changes in 5.4.0 that an application may notice:
 - `getConstraints()` takes `exclusiveMinimum`, `exclusiveMaximum` and `multipleOf` into `getMin()`, `getMax()` and `getStep()`, so an `integer` above 0 has a minimum of 1. `RenderAs` has a new constant, `DATE`, for a string with `format: date`, so a `switch` over it without a default needs a case.
 - `PackageEvaluationScope` has a new method, `read(source)`, which answers an attribute, a global variable or a feature's variable as a condition's `valueFrom` does, in the same session. A scope that does not implement it throws when asked. No value is `ConditionReader.ABSENT`, which differs from `null`. A read that fails fails the whole of `evaluate`, and only itself in `read`. The schemas package needs this release or later.
 - A list is checked for repeats in one pass, where before it compared every pair, so a list of a hundred thousand items validates in milliseconds.
+- A release before `blank` accepts an empty text for a required field, which a target's `engines` does not stop, so upgrade every application before a schema relies on it.
 
 New in 5.4.0:
 
@@ -46,6 +47,17 @@ New in 5.4.0:
 - The CLI's schema specs take `expectedExcluded`, and `expectedConstraints` may name `minItems` and `maxItems`. `SchemaSpecValidator` has an `excluded` method for it.
 - `featurevisor test` runs schema assertions that give `stickyFeatures` and `stickyVariables`, and `expectedConstraints` to check what a form shows for a value. `SchemaSpecValidator`, the service `featurevisor-schemas` provides, has a `constraints` method for it.
 - `fromFormData` reads choices written as constants, such as `oneOf: [{const: 1}, {const: 2}]`, as the numbers or booleans they are, nullable or not, and a list that can be `null` by its name given several times. Both were read as text before, which the field's rules refused.
+- The module API gains `getGeneration()`, a number that grows whenever the datafile, the context, sticky values or the modules change, and before any listener hears of it. It is a default method, so an implementation of your own still compiles.
+
+Fixed in 5.4.0:
+
+- A request no longer decides how long a validation takes: a `oneOf` whose branches lead back to its schema, checks in code beside many failing rows, many combinations of mutations and very long field paths and form names are all bounded by the size of what is sent.
+- A listener for `datafile_set`, `context_set` or a sticky event registered before `Schemas.create` reads the new rules from a handle it holds.
+- Checks in code that answer on other threads no longer word one row's issue with another row's title.
+- Options shared between `Schemas` instances no longer keep closed instances in memory.
+- A value nested too deeply for a small thread fails closed rather than throwing `StackOverflowError` from `validate`.
+- Conditions that run out of stack while a form is being described are no longer taken as not matching, so the call throws instead of answering without their rules.
+- A merged datafile that keeps its revision and changes only a referenced schema now reaches every handle of the schemas that reference it.
 
 ## 5.3.0
 

@@ -39,7 +39,7 @@ final class Store implements Resolver {
 
     private final Generations<Map<String, Map<String, Object>>> mutated = new Generations<>();
     private final Generations<Validator> nodes = new Generations<>();
-    private final Generations<Variants.Known> variants = new Generations<>();
+    private volatile Generations<Variants.Known> variants = new Generations<>();
     private final Generations<Engine.Use> uses = new Generations<>();
     /** What was reported for the datafile of {@code reportedRevision}, dropped when the revision changes. */
     private final Set<String> reported = new java.util.HashSet<>();
@@ -47,10 +47,6 @@ final class Store implements Resolver {
     private static final int MAX_REPORTED = 1024;
     private int reportedRevision;
     private boolean reportedAny;
-    /** How many times the SDK instance's context or sticky values have changed, counted from the first view. */
-    private final java.util.concurrent.atomic.AtomicLong contextChanges = new java.util.concurrent.atomic.AtomicLong();
-    private final List<FeaturevisorUnsubscribe> contextListeners = new ArrayList<>();
-    private volatile boolean watching;
 
     /** SDK instances whose schemas module holds the package's name, which only one module on an instance can. */
     private static final Map<Featurevisor, Boolean> NAMED = Collections.synchronizedMap(new WeakHashMap<>());
@@ -89,15 +85,11 @@ final class Store implements Resolver {
                     + Schemas.FIRST_RELEASE + " or later.");
         }
         this.api = moduleApi;
-        // Caches keyed by the datafile's nodes keep what a datafile leaves alone, for two datafiles at most.
         this.stopListening = f.on(FeaturevisorEventName.DATAFILE_SET, details -> {
             mutated.next();
             nodes.next();
-            variants.next();
             uses.next();
-            // What the new datafile says of a schema is worked out again, whichever schema it changed.
-            facts.clear();
-            generation.incrementAndGet();
+            datafiles.incrementAndGet();
         });
     }
 
@@ -107,6 +99,8 @@ final class Store implements Resolver {
             FeaturevisorModuleApi.class.getMethod("read", PackageEvaluationRequest.class, Function.class);
             // A scope that reads what a condition's valueFrom reads, which keywords and entries' params need.
             PackageEvaluationScope.class.getMethod("read", Map.class);
+            // The count of changes, which tells what is kept apart from what a listener has yet to hear of.
+            FeaturevisorModuleApi.class.getMethod("getGeneration");
             return true;
         } catch (NoSuchMethodException old) {
             return false;
@@ -128,13 +122,58 @@ final class Store implements Resolver {
 
     private void close(boolean listening) {
         if (listening) stopListening.unsubscribe();
-        synchronized (contextListeners) {
-            for (FeaturevisorUnsubscribe stop : contextListeners) stop.unsubscribe();
-            contextListeners.clear();
-        }
         removeModule.run();
         if (named) NAMED.remove(f);
     }
+
+    /**
+     * A number that changes when any schema does, whatever revision the datafile gives and before any
+     * listener hears of it, since what is kept of one schema can rest on those it references. The entries
+     * are compared only once the SDK has counted a change.
+     */
+    @Override
+    public int edition() {
+        long now = api.getGeneration();
+        Edition seen = this.seen;
+        if (now <= seen.generation) return seen.number;
+        List<String> keys = api.getEntryKeys(SECTION);
+        // Most changes are of the context, which leaves every entry, so they are compared before any is kept.
+        boolean same = keys.size() == seen.entries.size();
+        for (int index = 0; same && index < keys.size(); index++) {
+            String key = keys.get(index);
+            same = seen.entries.get(key) == api.getEntry(SECTION, key);
+        }
+        Map<String, Object> entries = same ? seen.entries : new java.util.HashMap<>();
+        if (!same) for (String key : keys) entries.put(key, api.getEntry(SECTION, key));
+        synchronized (this) {
+            Edition current = this.seen;
+            if (now <= current.generation) return current.number;
+            // Another thread may have kept newer entries since these were compared.
+            if (current != seen) return edition();
+            if (!same) {
+                // Replaced rather than emptied, so what a walk under way adds goes to the one let go of.
+                variants = new Generations<>();
+                facts.clear();
+                outside.clear();
+            }
+            this.seen = new Edition(now, same ? current.number : current.number + 1, entries);
+            return this.seen.number;
+        }
+    }
+
+    private static final class Edition {
+        final long generation;
+        final int number;
+        final Map<String, Object> entries;
+
+        Edition(long generation, int number, Map<String, Object> entries) {
+            this.generation = generation;
+            this.number = number;
+            this.entries = entries;
+        }
+    }
+
+    private volatile Edition seen = new Edition(Long.MIN_VALUE, 0, Map.of());
 
     /** The entry as the datafile holds it, or null. */
     Map<String, Object> entry(String key) {
@@ -167,6 +206,7 @@ final class Store implements Resolver {
      */
     @Override
     public Resolved resolve(String key) {
+        edition();
         Map<String, Object> node = entry(key);
         return node == null ? null : new Resolved(node, compile(node));
     }
@@ -195,9 +235,12 @@ final class Store implements Resolver {
         return uses;
     }
 
-    /** What a schema's rules say of it, each worked out when first asked for, once per datafile revision. */
+    /** What a schema's rules say of it, each worked out when first asked for, once per edition. */
     final class Facts {
         private final Object entry;
+        private final int edition;
+        /** The count of changes these were last found current at. */
+        private volatile long current;
         private volatile Boolean values;
         private volatile Boolean input;
         private volatile Boolean always;
@@ -206,8 +249,9 @@ final class Store implements Resolver {
         private volatile Boolean mutating;
         private volatile Boolean entries;
 
-        private Facts(Object entry) {
+        private Facts(Object entry, int edition) {
             this.entry = entry;
+            this.edition = edition;
         }
 
         /** Whether the schema's keywords read values, at any node and through references, so its description follows the context. */
@@ -262,20 +306,25 @@ final class Store implements Resolver {
 
     private final Map<String, Facts> facts = new ConcurrentHashMap<>();
     private static final int MAX_FACTS = 1024;
-    /** How many datafiles the SDK instance has accepted, so what is kept for one can tell it went stale. */
-    final java.util.concurrent.atomic.AtomicInteger generation = new java.util.concurrent.atomic.AtomicInteger();
+    /** How many datafiles the SDK instance has accepted, for what is reported once for each. */
+    private final java.util.concurrent.atomic.AtomicInteger datafiles = new java.util.concurrent.atomic.AtomicInteger();
 
     /** The facts of the schema the datafile holds for a key, which are none for a key it lacks. */
     Facts facts(String key) {
-        Map<String, Object> entry = entry(key);
-        if (entry == null) return new Facts(null);
+        // Read before the entry, so an older entry is never kept as a newer count's.
+        long now = api.getGeneration();
         Facts found = facts.get(key);
+        if (found != null && found.current == now) return found;
+        int edition = edition();
+        Map<String, Object> entry = entry(key);
+        if (entry == null) return new Facts(null, edition);
         // What was kept for another entry is stale, such as one a thread put in after a datafile cleared the facts.
-        if (found == null || found.entry != entry) {
-            found = new Facts(entry);
+        if (found == null || found.entry != entry || found.edition != edition) {
+            found = new Facts(entry, edition);
             if (facts.size() >= MAX_FACTS) facts.clear();
             facts.put(key, found);
         }
+        found.current = now;
         return found;
     }
 
@@ -296,10 +345,12 @@ final class Store implements Resolver {
 
     private static final class Outside {
         final Object node;
+        final int edition;
         final Views.OutsideReads reads;
 
-        Outside(Object node, Views.OutsideReads reads) {
+        Outside(Object node, int edition, Views.OutsideReads reads) {
             this.node = node;
+            this.edition = edition;
             this.reads = reads;
         }
     }
@@ -326,13 +377,14 @@ final class Store implements Resolver {
         Object version = version(key);
         if (!(version instanceof String) || !facts(key).followsContext()) return version;
         // Worked out again only once the context, a sticky value or the datafile has changed.
-        String stamp = contextVersion() + " " + generation.get() + " " + Engine.textOf(given);
+        int edition = edition();
+        String stamp = contextVersion() + " " + edition + " " + Engine.textOf(given);
         Fingerprint kept = fingerprints.get(key);
         if (kept != null && kept.version.equals(version) && kept.stamp.equals(stamp)) return kept.made;
         Map<String, Object> entry = entry(key);
         Outside fact = outside.get(key);
-        if (fact == null || fact.node != entry) {
-            fact = new Outside(entry, Views.outsideReadsOf(entry, this));
+        if (fact == null || fact.node != entry || fact.edition != edition) {
+            fact = new Outside(entry, edition, Views.outsideReadsOf(entry, this));
             outside.put(key, fact);
         }
         Views.OutsideReads reads = fact.reads;
@@ -479,7 +531,8 @@ final class Store implements Resolver {
             try {
                 return callback.apply(schema);
             } catch (RuntimeException | Error error) {
-                if (!schema.failed) thrown = error;
+                // A value too deep for this thread's stack is the value's failure, which fails closed as the evaluation does.
+                if (!schema.failed && !(error instanceof StackOverflowError)) thrown = error;
                 throw error;
             }
         }
@@ -493,6 +546,7 @@ final class Store implements Resolver {
         Map<String, Object> rules = byId.get(id);
         if (rules == null) {
             rules = make.get();
+            if (byId.size() >= Engine.MAX_COMBINATIONS) byId.clear();
             Map<String, Object> existing = byId.putIfAbsent(id, rules);
             if (existing != null) rules = existing;
         }
@@ -501,29 +555,18 @@ final class Store implements Resolver {
 
     /**
      * A number that changes when the SDK instance's context or sticky values do, which a view's
-     * conditions read. It listens from its first call on, so an instance without a view never
-     * makes the SDK work out what changed.
+     * conditions read, and with every datafile it accepts, since one that keeps its revision can
+     * still change a segment or a variable they read.
      */
     long contextVersion() {
-        // The lock is for the first call alone, since every view asks on every member.
-        if (!watching) synchronized (contextListeners) {
-            if (!watching) {
-                for (FeaturevisorEventName event : new FeaturevisorEventName[] {
-                    FeaturevisorEventName.CONTEXT_SET, FeaturevisorEventName.STICKY_FEATURES_SET,
-                    FeaturevisorEventName.STICKY_VARIABLES_SET }) {
-                    contextListeners.add(f.on(event, details -> contextChanges.incrementAndGet()));
-                }
-                watching = true;
-            }
-        }
-        return contextChanges.get();
+        return api.getGeneration();
     }
 
     /** Reports a diagnostic once per id and datafile revision. */
     private void once(String id, FeaturevisorDiagnostic diagnostic) {
         synchronized (reported) {
             // The counter of datafiles set, since a datafile set again with the same revision is a new one.
-            int revision = generation.get();
+            int revision = datafiles.get();
             if (!reportedAny || revision != reportedRevision) {
                 reportedAny = true;
                 reportedRevision = revision;

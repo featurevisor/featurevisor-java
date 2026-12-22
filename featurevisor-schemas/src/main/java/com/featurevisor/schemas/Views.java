@@ -2,9 +2,12 @@ package com.featurevisor.schemas;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiConsumer;
 import java.util.function.Predicate;
@@ -33,7 +36,8 @@ final class Views {
             try {
                 matched = Engine.matchingMutations(map, value, match);
             } catch (RuntimeException failure) {
-                if (failClosed) throw failure;
+                // A condition that ran out of stack was not answered, which is never the same as not matching.
+                if (failClosed || outOfStack(failure)) throw failure;
                 return node;
             }
             try {
@@ -42,6 +46,13 @@ final class Views {
                 return node;
             }
         };
+    }
+
+    private static boolean outOfStack(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof StackOverflowError) return true;
+        }
+        return false;
     }
 
     static Adjust adjuster(Resolver resolve, Matcher match) {
@@ -486,6 +497,7 @@ final class Views {
 
     /** Whether a value can be placed at a path, which it cannot when a row is further past the end of its list than a form has gaps. */
     static boolean canPlace(Object values, List<Paths.Step> steps) {
+        if (steps.size() > Paths.MAX_PATH_STEPS) return false;
         Object at = values;
         for (Paths.Step step : steps) {
             if (step.kind == Paths.Kind.INDEX) {
@@ -501,23 +513,39 @@ final class Views {
         return true;
     }
 
-    /** A copy of values with a value at a path, so the fields around it read as they will. {@code []} and {@code *} name no one place. */
+    /**
+     * Values with a value at a path, so the fields around it read as they will: the values themselves
+     * where they hold it already, as they do for every field of a form but the one that changes, or a
+     * copy. {@code []} and {@code *} name no one place.
+     */
     static Object place(Object values, List<Paths.Step> steps, Object value) {
         if (steps.isEmpty()) return value;
         Paths.Step step = steps.get(0);
         List<Paths.Step> rest = steps.subList(1, steps.size());
         if (step.kind == Paths.Kind.KEY) {
+            Object held = Json.get(values, step.key);
+            Object placed = place(held, rest, value);
+            if (same(held, placed) && values instanceof Map && ((Map<?, ?>) values).containsKey(step.key)) return values;
             Map<String, Object> copy = Json.merge(values);
-            copy.put(step.key, place(Json.get(values, step.key), rest, value));
+            copy.put(step.key, placed);
             return copy;
         }
         if (step.kind == Paths.Kind.INDEX) {
-            List<Object> list = values instanceof List ? new ArrayList<>((List<?>) values) : new ArrayList<>();
-            while (list.size() <= step.index) list.add(null);
-            list.set(step.index, place(list.get(step.index), rest, value));
-            return list;
+            List<?> list = values instanceof List ? (List<?>) values : List.of();
+            Object held = step.index < list.size() ? list.get(step.index) : null;
+            Object placed = place(held, rest, value);
+            if (step.index < list.size() && same(held, placed)) return values;
+            List<Object> copy = new ArrayList<>(list);
+            while (copy.size() <= step.index) copy.add(null);
+            copy.set(step.index, placed);
+            return copy;
         }
         return values;
+    }
+
+    /** Whether two values are one: the same object, or equal text, numbers of one kind or booleans. */
+    private static boolean same(Object held, Object value) {
+        return held == value || ((held instanceof String || held instanceof Number || held instanceof Boolean) && held.equals(value));
     }
 
     /** A path relative to a node, which may be the node's own or start at its items, joined to the node's. */
@@ -782,8 +810,8 @@ final class Views {
      * change that field's rules changes the entry's answer, and any rule reads an excluded field as
      * absent.
      */
-    static Map<String, List<String>> dependentsOf(Object node, Resolver resolve) {
-        Map<String, List<String>> index = new LinkedHashMap<>();
+    static Map<String, Set<String>> dependentsOf(Object node, Resolver resolve) {
+        Map<String, Set<String>> index = new LinkedHashMap<>();
         List<Entry> entries = new ArrayList<>();
         // The fields whose exclusion a field decides, by that field.
         List<Hide> hides = new ArrayList<>();
@@ -792,20 +820,20 @@ final class Views {
         List<String> rewritten = new ArrayList<>();
         BiConsumer<String, String> add = (read, target) -> {
             if (target.isEmpty() || target.equals(read)) return;
-            List<String> list = index.computeIfAbsent(read, key -> new ArrayList<>());
-            if (!list.contains(target)) list.add(target);
+            index.computeIfAbsent(read, key -> new LinkedHashSet<>()).add(target);
         };
         dependentsIn(node, "", new ArrayList<>(), null, resolve, index, add, entries, hides, rewritten);
         // An optional object left with no values once read is not there, so each field inside one decides
         // whether its own fields are asked for, at every depth.
         optionals(node, "", new ArrayList<>(), resolve, add, rewritten);
         // Entries judge no shape themselves, so one pass over what the rest can change is enough.
-        List<Map.Entry<String, List<String>>> shaped = new ArrayList<>(index.entrySet());
+        List<Map.Entry<String, Set<String>>> shaped = new ArrayList<>(index.entrySet());
         for (Entry entry : entries) {
             for (String read : entry.reads) add.accept(read, entry.target);
-            for (Map.Entry<String, List<String>> changed : shaped) {
-                for (String field : new ArrayList<>(changed.getValue())) {
-                    if (entry.reads.contains(field)) {
+            Set<String> reads = new HashSet<>(entry.reads);
+            for (Map.Entry<String, Set<String>> changed : shaped) {
+                for (String field : changed.getValue()) {
+                    if (reads.contains(field)) {
                         add.accept(changed.getKey(), entry.target);
                         break;
                     }
@@ -817,7 +845,7 @@ final class Views {
         for (int before = -1; !hides.isEmpty() && before != size(index); ) {
             before = size(index);
             for (Hide hide : hides) {
-                for (Map.Entry<String, List<String>> entry : new ArrayList<>(index.entrySet())) {
+                for (Map.Entry<String, Set<String>> entry : new ArrayList<>(index.entrySet())) {
                     String read = entry.getKey();
                     if (read.equals(hide.field) || read.startsWith(hide.field + ".") || read.startsWith(hide.field + "[]")) {
                         for (String target : new ArrayList<>(entry.getValue())) add.accept(hide.by, target);
@@ -836,7 +864,7 @@ final class Views {
     }
 
     /** The names of the fields an object's node has, through references and branches. */
-    private static void ownFields(Object current, List<String> seen, List<String> found, Resolver resolve) {
+    private static void ownFields(Object current, List<String> seen, Set<String> found, Resolver resolve) {
         Map<String, Object> node = Json.map(current);
         if (node == null) return;
         if (node.get("schema") instanceof String) {
@@ -849,13 +877,13 @@ final class Views {
             return;
         }
         if (node.get("properties") instanceof Map) {
-            for (Object name : ((Map<?, ?>) node.get("properties")).keySet()) if (!found.contains(name)) found.add((String) name);
+            for (Object name : ((Map<?, ?>) node.get("properties")).keySet()) found.add((String) name);
         }
         if (node.get("oneOf") instanceof List) for (Object branch : (List<?>) node.get("oneOf")) ownFields(branch, seen, found, resolve);
     }
 
     /** The paths of every field and item inside a node, through references. */
-    private static void inside(Object current, String at, List<String> seen, Resolver resolve, List<String> found) {
+    private static void inside(Object current, String at, List<String> seen, Resolver resolve, Set<String> found) {
         Map<String, Object> node = Json.map(current);
         if (node == null) return;
         if (node.get("schema") instanceof String) {
@@ -869,7 +897,7 @@ final class Views {
         }
         forEachChild(node, (child, name, many) -> {
             String path = childPath(at, name, many);
-            if ((name != null || many != null) && !found.contains(path)) found.add(path);
+            if (name != null || many != null) found.add(path);
             inside(child, path, seen, resolve, found);
             return child;
         });
@@ -895,9 +923,9 @@ final class Views {
             boolean always = node.get("required") instanceof List && ((List<?>) node.get("required")).contains(name)
                 && !rewritten.contains(at) && !Derived.takesNull(child, resolve, new Seen());
             if (name != null && !always && holdsObjectField(child, resolve)) {
-                List<String> own = new ArrayList<>();
+                Set<String> own = new LinkedHashSet<>();
                 ownFields(child, seen, own, resolve);
-                List<String> found = new ArrayList<>();
+                Set<String> found = new LinkedHashSet<>();
                 inside(child, path, seen, resolve, found);
                 for (String read : found) for (String field : own) add.accept(read, Paths.joinKey(path, field));
             }
@@ -906,14 +934,14 @@ final class Views {
         });
     }
 
-    private static int size(Map<String, List<String>> index) {
+    private static int size(Map<String, Set<String>> index) {
         int total = 0;
-        for (List<String> list : index.values()) total += list.size();
+        for (Set<String> list : index.values()) total += list.size();
         return total;
     }
 
     private static void dependentsIn(Object value, String at, List<String> seen, String owner, Resolver resolve,
-            Map<String, List<String>> index, BiConsumer<String, String> add, List<Entry> entries, List<Hide> hides,
+            Map<String, Set<String>> index, BiConsumer<String, String> add, List<Entry> entries, List<Hide> hides,
             List<String> rewritten) {
         Map<String, Object> current = Json.map(value);
         if (current == null) return;

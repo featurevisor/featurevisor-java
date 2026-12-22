@@ -1317,13 +1317,16 @@ A change that touches none of these calls nothing. `s.close()` stops every liste
 
 A decimal type, such as `BigDecimal` or `BigInteger`, is read as a double, as JavaScript reads every number. One too large for a double is not finite, and fails `type`, and two integers a double cannot tell apart are the same. A class with getters, a record or an enum goes through Jackson's `convertValue`. A map with keys that are not text reads them as their text, and two keys that read alike, such as `1` and `"1"`, fail the value closed with a `refineError` issue rather than one taking the other's place. So does a value nested too deeply to read, so a hostile request body is a bad request and never an exception.
 
-What a request names is bounded, so one request cannot make validation do unbounded work:
+What a request can make a validation do is bounded by its size:
 
-- 1,024 field handles are kept for a handle, then it starts again, and only paths of 256 characters or fewer are kept, in the parsed paths and in a handle's field handles
+- a branch of a `oneOf` judges a value once, whichever branches lead to it, so a schema whose branches lead back to it takes as long as the value is big
+- a check in code finds the issues at its place without reading every other row's
+- a schema keeps the rules of 256 combinations of its mutations, since a value chooses the combination
+- 4,096 field handles are kept for a handle, then it starts again, and only paths of 256 characters or fewer are kept, in the parsed paths and in a handle's field handles
 - 1,024 missing keys are reported, then the report starts again
-- 256 steps in a form name, and a longer name is left out
+- 256 steps in a form name or a field's path. A longer name is left out, and a field with a longer path is validated on its own and has no dependents
 - 1,024 rows past the end of a list, so a field further out is validated on its own
-- 128 references deep, which is how deep a tree of nodes that each reference the tree's schema can go
+- 128 references deep, which is how deep a tree of nodes that each reference the tree's schema can go. A thread with 512 KB of stack or more reads that deep, and a validation that runs out of stack fails closed with a `refineError` issue. `startingValues`, `getPayload` and `getProgress` need the same room
 
 ### Patterns
 

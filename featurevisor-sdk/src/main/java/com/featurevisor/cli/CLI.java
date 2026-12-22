@@ -1781,7 +1781,11 @@ public class CLI implements java.util.concurrent.Callable<Integer> {
         for (int index = 0; index < expectedList.size(); index++) {
             if (!(expectedList.get(index) instanceof Map)) continue;
             Map<?, ?> expected = (Map<?, ?>) expectedList.get(index);
-            Map<String, Object> actual = index < found.size() && found.get(index) != null ? found.get(index) : Collections.emptyMap();
+            if (index < found.size() && found.get(index) == null) {
+                lines.append("\n       ").append(compactJson(expected.get("path"))).append(" names no field");
+                continue;
+            }
+            Map<String, Object> actual = index < found.size() ? found.get(index) : Collections.emptyMap();
             // In one fixed order, which a map without order cannot keep as the spec wrote it.
             for (String member : Arrays.asList("required", "minLength", "maxLength", "min", "max", "step", "multiple", "minItems", "maxItems")) {
                 if (!expected.containsKey(member)) continue;

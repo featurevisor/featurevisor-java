@@ -189,7 +189,7 @@ final class Evaluate {
     static Exception failureOf(Throwable thrown) {
         if (thrown instanceof StackOverflowError) {
             return new EvaluationSession.RequirementFailure(new IllegalStateException(
-                "Evaluation dependency depth exceeded the available thread stack"));
+                "Evaluation dependency depth exceeded the available thread stack", thrown));
         }
         throwIfJvmFailure(thrown);
         if (thrown instanceof Exception) return (Exception) thrown;

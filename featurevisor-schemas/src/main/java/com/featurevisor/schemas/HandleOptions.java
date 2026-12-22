@@ -88,27 +88,28 @@ public final class HandleOptions {
     }
 
     /**
-     * The handles made from this object, by the instance that made them and the schema's key. The map
-     * lives with this object, so options that are no longer used take their handles with them.
+     * What a handle reads of these options. It does not lead back to them, so an instance can keep its handles
+     * under the options object and still let both go.
      */
-    private final Map<SchemaHandle.Context, Map<String, SchemaHandle>> handles =
-        Collections.synchronizedMap(new java.util.WeakHashMap<>());
+    static final class Form {
+        private final Map<String, Object> messages;
+        private final List<Refinement> refinements;
+        private final List<OptionSource> optionSources;
 
-    SchemaHandle handle(SchemaHandle.Context context, String key, boolean keep) {
-        synchronized (handles) {
-            Map<String, SchemaHandle> byKey = handles.get(context);
-            SchemaHandle handle = byKey == null ? null : byKey.get(key);
-            if (handle != null) return handle;
-            handle = new SchemaHandle(context, key, this);
-            if (keep) {
-                if (byKey == null) handles.put(context, byKey = new java.util.HashMap<>());
-                byKey.put(key, handle);
-            }
-            return handle;
+        private Form(HandleOptions options) {
+            this.messages = options.messages;
+            this.refinements = options.refinements;
+            this.optionSources = options.optionSources;
         }
+
+        Map<String, Object> getMessages() { return messages; }
+        List<Refinement> getRefinements() { return refinements; }
+        List<OptionSource> getOptionSources() { return optionSources; }
+    }
+
+    Form form() {
+        return new Form(this);
     }
 
     Map<String, Object> getMessages() { return messages; }
-    List<Refinement> getRefinements() { return refinements; }
-    List<OptionSource> getOptionSources() { return optionSources; }
 }

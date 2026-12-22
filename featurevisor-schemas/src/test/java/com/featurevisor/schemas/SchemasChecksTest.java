@@ -123,4 +123,35 @@ class SchemasChecksTest {
         assertEquals(List.of(List.of("a"), List.of("b", "c"), List.of("rows", 0, "x"), List.of("rows", 1, "x")), found);
         assertTrue(new CliSchemaSpecValidator().excluded(f, "form", map()).contains(List.of("a")));
     }
+
+    @Test
+    void aSpecsPathThatNamesNothingIsToldApart() {
+        String schemas = "{\"order\":{\"hash\":\"o\",\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},"
+            + "\"items\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"note\":{\"type\":\"string\"}}}},"
+            + "\"labels\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"string\"}},"
+            + "\"extras\":{\"type\":\"object\",\"additionalProperties\":true},"
+            + "\"payment\":{\"type\":\"object\",\"oneOf\":["
+            + "{\"type\":\"object\",\"properties\":{\"method\":{\"const\":\"card\"},\"cardToken\":{\"type\":\"string\"}}},"
+            + "{\"type\":\"object\",\"properties\":{\"method\":{\"const\":\"bank\"},\"iban\":{\"type\":\"string\"}}}]}}}}";
+        Featurevisor f = instance(schemas, Map.of());
+        Map<String, Object> value = map("name", "Ada", "extras", map("colour", "red"), "payment", map("method", "card"));
+        List<Map<String, Object>> named = new CliSchemaSpecValidator().constraints(f, "order", value, List.of(
+            List.of(), List.of("name"), List.of("items", 7, "note"), List.of("labels", "any"), List.of("extras", "colour"),
+            List.of("payment", "cardToken"), List.of("payment", "iban")));
+        assertTrue(named.stream().allMatch(found -> found != null));
+        List<Map<String, Object>> unnamed = new CliSchemaSpecValidator().constraints(f, "order", value, List.of(
+            List.of("nmae"), List.of("items", 7, "nte"), List.of("name", 0), List.of("name", "first"), List.of("items", "note"),
+            List.of("extras", "size"), List.of("payment", "nope")));
+        assertTrue(unnamed.stream().allMatch(found -> found == null), unnamed.toString());
+    }
+
+    @Test
+    void aSpecWalksTheRowsOfASchemaThatIsAList() {
+        String schemas = "{\"guests\":{\"hash\":\"g\",\"type\":\"array\",\"items\":{\"type\":\"object\","
+            + "\"properties\":{\"kind\":{\"type\":\"string\"},\"age\":{\"type\":\"integer\",\"excluded\":true}},"
+            + "\"mutations\":[{\"key\":\"child\",\"conditions\":[{\"input\":\"kind\",\"operator\":\"equals\",\"value\":\"child\"}],"
+            + "\"operations\":[{\"op\":\"set\",\"path\":[\"properties\",\"age\",\"excluded\"],\"value\":false}]}]}}}";
+        assertEquals(List.of(List.of(1, "age")), new CliSchemaSpecValidator().excluded(instance(schemas, Map.of()), "guests",
+            List.of(map("kind", "child", "age", 7), map("kind", "adult"))));
+    }
 }

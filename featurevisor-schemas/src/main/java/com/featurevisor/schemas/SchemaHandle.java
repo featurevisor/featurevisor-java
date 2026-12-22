@@ -8,9 +8,11 @@ import com.featurevisor.sdk.PackageAnswer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
@@ -35,7 +37,7 @@ public final class SchemaHandle {
     private enum CheckKind { REFINE, LOOKUP }
 
     /** How many field handles a handle keeps for the paths asked of it. */
-    private static final int MAX_FIELD_HANDLES = 1024;
+    private static final int MAX_FIELD_HANDLES = 4096;
 
     /** How often defaults are read again under what they gave. Two that depend on each other never settle. */
     private static final int MAX_STARTING_ROUNDS = 10;
@@ -67,11 +69,31 @@ public final class SchemaHandle {
         final Views.Adjusted adjusted = new Views.Adjusted();
         /** The values as the rules read them, once a handle has asked. */
         volatile Object[] read;
+        volatile Judged judged;
 
         ViewShared(Object entry, long context, int generation) {
             this.entry = entry;
             this.context = context;
             this.generation = generation;
+        }
+    }
+
+    /**
+     * What validating the fields of a view needs of its own values, worked out once while each field is
+     * validated with the value the view holds for it, as a form's are, and kept for the context the rules
+     * were answered with.
+     */
+    private static final class Judged {
+        /** A copy, since a module can change what it gave. */
+        final Object context;
+        /** The values as validating reads them. */
+        final Object values;
+        /** Where the issue entries report in them, once a field has asked. */
+        volatile Paths.PathTree entries;
+
+        Judged(Object context, Object values) {
+            this.context = context;
+            this.values = values;
         }
     }
 
@@ -131,8 +153,11 @@ public final class SchemaHandle {
         final Position at;
         /** The field's path from the view's root. */
         final List<Object> inside;
+        /** What is kept of the input, where the field's value is the one the view holds, or null. */
+        final Judged judged;
 
-        Whole(Validator validate, Object value, Position at, List<Object> inside) {
+        Whole(Validator validate, Object value, Position at, List<Object> inside, Judged judged) {
+            this.judged = judged;
             this.validate = validate;
             this.value = value;
             this.at = at;
@@ -158,7 +183,7 @@ public final class SchemaHandle {
         }
     }
 
-    /** The node, in a view resolved, and what members derived from it, until the datafile changes. */
+    /** The node, in a view resolved, and what members derived from it, until any schema changes. */
     private static final class Memo {
         final Object entry;
         final int generation;
@@ -195,17 +220,25 @@ public final class SchemaHandle {
     private final List<Paths.Step> steps;
     /** The path as text, made when first read. */
     private volatile String path;
-    private final HandleOptions options;
+    private final HandleOptions.Form options;
     private final View view;
+    /** The handle a field was asked from, the schema's or a view's, or null for that handle itself. */
+    private final SchemaHandle base;
     private volatile Map<String, SchemaHandle> handles;
     private volatile Memo memo;
     private volatile Remembered remembered;
 
-    SchemaHandle(Context context, String key, HandleOptions options) {
+    SchemaHandle(Context context, String key, HandleOptions.Form options) {
         this(context, key, options, List.of(), null);
     }
 
-    private SchemaHandle(Context context, String key, HandleOptions options, List<Paths.Step> steps, View view) {
+    private SchemaHandle(Context context, String key, HandleOptions.Form options, List<Paths.Step> steps, View view) {
+        this(context, key, options, steps, view, null);
+    }
+
+    private SchemaHandle(Context context, String key, HandleOptions.Form options, List<Paths.Step> steps, View view,
+            SchemaHandle base) {
+        this.base = base;
         this.context = context;
         this.key = key;
         this.options = options;
@@ -415,14 +448,14 @@ public final class SchemaHandle {
 
     private Remembered rememberedFor(Object entry) {
         Remembered current = remembered;
-        int generation = context.store.generation.get();
+        int generation = context.store.edition();
         if (current != null && current.entry == entry && current.generation == generation) return current;
         current = new Remembered(entry, generation, context.store.facts(key));
         remembered = current;
         return current;
     }
 
-    /** The schema's entry and its validator, kept with this handle until the entry or the datafile changes. */
+    /** The schema's entry and its validator, kept with this handle until any schema changes. */
     @SuppressWarnings("unchecked")
     private Resolver.Resolved resolved() {
         Store store = context.store;
@@ -558,6 +591,18 @@ public final class SchemaHandle {
         return Store.childValue(reading.read(holder, given), "field");
     }
 
+    /** What a view keeps of its own values for validating, made again when a module gives another context. */
+    private Judged judgedOf(View view, Run run, Object root, Reading reading) {
+        ViewShared shared = sharedOf(view, root);
+        Judged judged = shared.judged;
+        Object context = run.sources().info.getContext();
+        if (judged == null || !java.util.Objects.equals(judged.context, context)) {
+            judged = new Judged(copied(context), readView(root, view.values, reading, view.from));
+            shared.judged = judged;
+        }
+        return judged;
+    }
+
     /** A view's values as the rules read them, from the handle {@code withInput} was called on. */
     private Object readView(Object root, Object values, Reading reading, int from) {
         if (reading == null) return values;
@@ -591,14 +636,24 @@ public final class SchemaHandle {
         List<Paths.Step> inside = view == null ? List.of() : steps.subList(view.from, steps.size());
         // A row far past the end of its list is not made, so a field path from a request costs what it names, and its value is read alone.
         boolean placeable = view == null || Views.canPlace(view.values, inside);
-        Object values = view == null ? null : readView(root.node, placeable ? Views.place(view.values, inside, value) : view.values, reading, view.from);
+        Object given = view == null ? null : placeable ? Views.place(view.values, inside, value) : view.values;
+        boolean holdsEntries = view != null && placeable && factsOf(root.node).holdsEntries();
+        // Reading the input and judging its entries cost as much as the whole form, so the fields that hold the
+        // view's values share them. A field's own object is handed on to the caller, which can change it, so it
+        // is read for itself.
+        Judged judged = view != null && (reading != null || holdsEntries) && given == view.values
+                && !(value instanceof Map || value instanceof List)
+            ? judgedOf(view, run, root.node, reading) : null;
+        Object values = view == null ? null : judged != null ? judged.values : readView(root.node, given, reading, view.from);
         Store.Walk walk = view == null ? plainWalk(factsOf(root.node), run.match)
             : new Store.Walk(values, view.from, Views.adjuster(store, run.match, true));
         Store.Location field = Store.locate(store, root.node, steps, List.of(), List.of(), walk);
         if (field == null) return null;
         // An item without a title of its own takes its list's, the nearest list's where lists nest.
         String listTitle = null;
-        for (int end = steps.size() - 1; end >= 0 && listTitle == null; end--) {
+        // Looking through every list costs the square of a path's length, so a path no form holds is not.
+        int deepest = steps.size() > Paths.MAX_PATH_STEPS ? -1 : steps.size() - 1;
+        for (int end = deepest; end >= 0 && listTitle == null; end--) {
             Paths.Kind kind = steps.get(end).kind;
             if (kind != Paths.Kind.INDEX && kind != Paths.Kind.ITEMS) break;
             Store.Location list = Store.locate(store, root.node, steps.subList(0, end), List.of(), List.of(), walk);
@@ -610,13 +665,14 @@ public final class SchemaHandle {
         Object read = reading == null ? value : placed ? field.value : readAlone(field.node, value, reading);
         Located found = new Located(store.compile(field.node), field, read, inRootView() ? values : read, listTitle);
         // The entries of the objects around a field judge the view's whole input, as validating it would.
-        if (placed && !inside.isEmpty() && factsOf(root.node).holdsEntries()) {
+        if (holdsEntries && placed && !inside.isEmpty()) {
             Store.Location start = view.from == 0 ? new Store.Location(root.node, List.of(), List.of(), null, false, null, null, false, true)
                 : Store.locate(store, root.node, steps.subList(0, view.from), List.of(), List.of(), null);
             if (start != null) {
                 List<Object> path = new ArrayList<>();
                 for (Paths.Step step : inside) path.add(step.kind == Paths.Kind.INDEX ? (Object) step.index : step.key);
-                found.whole = new Whole(store.compile(start.node), values, new Position(List.of(), start.mpath, start.scopes, null), path);
+                found.whole = new Whole(store.compile(start.node), values, new Position(List.of(), start.mpath, start.scopes, null), path,
+                    judged);
             }
         }
         return found;
@@ -635,6 +691,20 @@ public final class SchemaHandle {
      * field, or a field inside it, judged on the view's whole input. Their paths start at the field, as its own do.
      */
     private static void entriesAround(Whole whole, Run run) {
+        // Every field of a form asks for the same input, so where its entries report is found once,
+        // and only the fields they report about word them.
+        Judged judged = whole.judged;
+        if (judged != null) {
+            Paths.PathTree entries = judged.entries;
+            if (entries == null) {
+                Run collect = run.forEntries(-1);
+                collect.entries = entries = new Paths.PathTree();
+                collect.around = null;
+                whole.validate.validate(whole.value, collect, whole.at);
+                judged.entries = entries;
+            }
+            if (!entries.reaches(whole.inside)) return;
+        }
         Run around = run.forEntries(whole.inside.size());
         whole.validate.validate(whole.value, around, whole.at);
         for (SchemaIssue issue : around.issues) {
@@ -884,8 +954,11 @@ public final class SchemaHandle {
         // A check runs only for a field the value's rules have now, so none runs in a variant the context does not
         // offer, as none runs behind a rule issue.
         Store.Walk applies = new Store.Walk(located.value, 0, Views.adjuster(context.store, run.match, false));
-        List<SchemaIssue> readIssues = whole ? rootRuleIssues(input, given) : ruleIssues;
+        List<SchemaIssue> readIssues = null;
         CheckInfo info = new CheckInfo(input, contextValue);
+        // A list can have as many issues as it has places to check, so a place finds its own without looking at each.
+        Paths.PathTree refused = new Paths.PathTree();
+        for (SchemaIssue issue : ruleIssues) refused.add(issue.getPath());
         // Each check's issues keep their place, whatever order answers arrive in.
         List<List<SchemaIssue>> slots = new ArrayList<>();
         List<CompletableFuture<?>> pending = new ArrayList<>();
@@ -895,11 +968,16 @@ public final class SchemaHandle {
         Map<String, List<Job>> places = new java.util.LinkedHashMap<>();
 
         for (Check check : checks) {
+            // An issue in a field the check reads holds back every target, so it is looked for once.
+            if (!check.reads.isEmpty()) {
+                if (readIssues == null) readIssues = whole ? rootRuleIssues(input, given) : ruleIssues;
+                if (reportsAny(readIssues, check.reads)) continue;
+            }
             List<Target> targets = new ArrayList<>();
             // A check sees what the rules do, so none runs for a field that is excluded or blank.
             if (!located.field.excluded) expand(located.value, check.steps, 0, new ArrayList<>(), targets);
             for (Target target : targets) {
-                if (blocked(target, check, ruleIssues, readIssues)) continue;
+                if (refused.reaches(target.path)) continue;
                 if (!target.path.isEmpty()) {
                     Store.Location field = Store.locate(context.store, located.field.node, Paths.stepsOf(target.path), located.field.mpath,
                         located.field.scopes, applies);
@@ -973,10 +1051,9 @@ public final class SchemaHandle {
         context.store.checkFailed(key, owner, at, cause);
     }
 
-    private static boolean blocked(Target target, Check check, List<SchemaIssue> ruleIssues, List<SchemaIssue> readIssues) {
-        for (SchemaIssue issue : ruleIssues) if (Paths.isAtOrInside(issue.getPath(), target.path)) return true;
-        for (List<Paths.Step> read : check.reads) {
-            for (SchemaIssue issue : readIssues) if (Paths.matchesSteps(issue.getPath(), read)) return true;
+    private static boolean reportsAny(List<SchemaIssue> issues, List<List<Paths.Step>> reads) {
+        for (List<Paths.Step> read : reads) {
+            for (SchemaIssue issue : issues) if (Paths.matchesSteps(issue.getPath(), read)) return true;
         }
         return false;
     }
@@ -1003,6 +1080,14 @@ public final class SchemaHandle {
     }
 
     private void reportCheck(Run run, Located located, List<SchemaIssue> slot, String code, Check check, List<Object> at,
+            Map<String, Object> given) {
+        // Answers can arrive on other threads, and the run, its matcher and its list are not theirs to share.
+        synchronized (run) {
+            report(run, located, slot, code, check, at, given);
+        }
+    }
+
+    private void report(Run run, Located located, List<SchemaIssue> slot, String code, Check check, List<Object> at,
             Map<String, Object> given) {
         Resolver resolve = context.store;
         // The field as the value's mutations leave it, as the rules' issues name it, so one a mutation adds has its title.
@@ -1039,15 +1124,12 @@ public final class SchemaHandle {
             }
         }
         params.put(check.kind == CheckKind.REFINE ? "refine" : "optionSource", ownerKey);
-        // Answers can arrive on other threads, and the run's list is not theirs to share.
-        synchronized (run) {
-            int before = run.issues.size();
-            Engine.report(run, new Position(at, lookup.mpath, lookup.scopes, lookup.title), code, params, own);
-            Engine.translate(run, before);
-            List<SchemaIssue> added = run.issues.subList(before, run.issues.size());
-            slot.addAll(added);
-            added.clear();
-        }
+        int before = run.issues.size();
+        Engine.report(run, new Position(at, lookup.mpath, lookup.scopes, lookup.title), code, params, own);
+        Engine.translate(run, before);
+        List<SchemaIssue> added = run.issues.subList(before, run.issues.size());
+        slot.addAll(added);
+        added.clear();
     }
 
     // Fields
@@ -1080,26 +1162,46 @@ public final class SchemaHandle {
     }
 
     private SchemaHandle handle(String id, Supplier<List<Paths.Step>> more) {
-        Map<String, SchemaHandle> handles = this.handles;
-        if (handles == null) {
-            synchronized (this) {
-                if (this.handles == null) this.handles = new ConcurrentHashMap<>();
-                handles = this.handles;
-            }
-        }
-        SchemaHandle field = handles.get(id);
+        SchemaHandle field = fields().get(id);
         if (field == null) {
+            SchemaHandle base = this.base != null ? this.base : this;
             List<Paths.Step> next = new ArrayList<>(steps);
             next.addAll(more.get());
-            field = new SchemaHandle(context, key, options, Collections.unmodifiableList(next), view);
-            // A long lived handle can be asked for any row a request names, so what it keeps is bounded.
-            // A path a request names can be of any length, so only short ones are kept.
-            if (id.length() > Paths.MAX_KEPT_LENGTH) return field;
-            if (handles.size() >= MAX_FIELD_HANDLES) handles.clear();
-            SchemaHandle existing = handles.putIfAbsent(id, field);
-            if (existing != null) field = existing;
+            // The handle the fields are asked from keeps each by its path, so `field("rows").field(1)` is the
+            // one `field("rows.1")` gives. A path too long to hold anything is not written out.
+            String path = next.size() > Paths.MAX_PATH_STEPS ? null
+                : Paths.formatSteps(next.subList(base.steps.size(), next.size()));
+            field = path == null ? null : base.fields().get(path);
+            if (field == null) {
+                field = new SchemaHandle(context, key, options, Collections.unmodifiableList(next), view, base);
+                if (path != null) field = base.keep(path, field);
+            }
+            field = keep(id, field);
         }
         return field;
+    }
+
+    private Map<String, SchemaHandle> fields() {
+        Map<String, SchemaHandle> found = handles;
+        if (found == null) {
+            synchronized (this) {
+                if (handles == null) handles = new ConcurrentHashMap<>();
+                found = handles;
+            }
+        }
+        return found;
+    }
+
+    /**
+     * Keeps a field's handle, and answers the one kept. A long lived handle can be asked for any row a request
+     * names, so what it keeps is bounded, and a path a request names can be of any length, so only short ones are.
+     */
+    private SchemaHandle keep(String id, SchemaHandle field) {
+        if (id.length() > Paths.MAX_KEPT_LENGTH) return field;
+        Map<String, SchemaHandle> kept = fields();
+        if (kept.size() >= MAX_FIELD_HANDLES) kept.clear();
+        SchemaHandle existing = kept.putIfAbsent(id, field);
+        return existing != null ? existing : field;
     }
 
     /**
@@ -1135,7 +1237,7 @@ public final class SchemaHandle {
     private ViewShared sharedOf(View view, Object entry) {
         Store store = context.store;
         long changes = store.contextVersion();
-        int generation = store.generation.get();
+        int generation = store.edition();
         ViewShared shared = view.shared;
         if (shared == null || shared.entry != entry || shared.context != changes || shared.generation != generation) {
             shared = new ViewShared(entry, changes, generation);
@@ -1196,7 +1298,7 @@ public final class SchemaHandle {
     }
 
     /**
-     * What a member derives from the node, kept until the datafile changes, since a field's can come
+     * What a member derives from the node, kept until any schema changes, since a field's can come
      * from a referenced schema. A view's is kept until the context or sticky values change too, since
      * its mutations' conditions read them, and so is that of a schema whose keywords do.
      */
@@ -1214,8 +1316,8 @@ public final class SchemaHandle {
         Store store = context.store;
         Object entry = store.entry(key);
         if (entry == null) return otherwise;
-        // The datafile counter, never the revision, which a datafile set again with the same text does not move.
-        int generation = store.generation.get();
+        // Never the revision, which a datafile that changes a schema need not move.
+        int generation = store.edition();
         boolean reads = factsOf(entry).readsValues();
         Long contextVersion = view != null || reads || factsOf(entry).contextMutates() ? store.contextVersion() : null;
         Memo current = memo;
@@ -1278,10 +1380,12 @@ public final class SchemaHandle {
      * row's path, such as {@code items.2.room}, gives that row's fields, {@code items.2.price}.
      */
     public List<String> getDependents(String path) {
-        Map<String, List<String>> index = derive("dependents", described -> Views.dependentsOf(written(), context.store), null, false);
         List<Paths.Step> own = Paths.parse(path);
+        // No form holds a field so deep, so a path a request makes up costs nothing.
+        if (own.size() > Paths.MAX_PATH_STEPS) return new ArrayList<>();
+        Map<String, Set<String>> index = derive("dependents", described -> Views.dependentsOf(written(), context.store), null, false);
         Views.Canonical read = Views.canonicalRead(own);
-        List<String> placed = new ArrayList<>();
+        Set<String> placed = new LinkedHashSet<>();
         if (index != null && index.get(read.path) != null) {
             for (String dependent : index.get(read.path)) placed.add(Views.placeIndexes(dependent, read.path, read.indexes));
         }
@@ -1290,7 +1394,7 @@ public final class SchemaHandle {
         // unique email, makes the other rows' fields dependents.
         List<String[]> checks = checkReads();
         for (String[] checked : checks) {
-            if (checked[0].equals(read.path) && (!checked[1].equals(read.path) || checked[1].contains("[]")) && !placed.contains(checked[1])) {
+            if (checked[0].equals(read.path) && (!checked[1].equals(read.path) || checked[1].contains("[]"))) {
                 placed.add(checked[1]);
             }
         }
@@ -1311,7 +1415,7 @@ public final class SchemaHandle {
         List<Paths.Step> canonical = Paths.parse(read.path);
         List<String> inner = new ArrayList<>();
         if (index != null) {
-            for (Map.Entry<String, List<String>> entry : index.entrySet()) {
+            for (Map.Entry<String, Set<String>> entry : index.entrySet()) {
                 if (within(entry.getKey(), read.path, canonical)) {
                     for (String dependent : entry.getValue()) inner.add(Views.placeIndexes(dependent, entry.getKey(), read.indexes));
                 }
@@ -1322,10 +1426,10 @@ public final class SchemaHandle {
         }
         for (List<String> group : List.of(around, inner)) {
             for (String dependent : group) {
-                if (!startsWith(Paths.parse(dependent), own) && !placed.contains(dependent)) placed.add(dependent);
+                if (!startsWith(Paths.parse(dependent), own)) placed.add(dependent);
             }
         }
-        return placed;
+        return new ArrayList<>(placed);
     }
 
     private static boolean within(String inner, String read, List<Paths.Step> canonical) {

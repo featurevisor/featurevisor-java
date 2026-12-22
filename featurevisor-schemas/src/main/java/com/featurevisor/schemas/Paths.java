@@ -3,7 +3,9 @@ package com.featurevisor.schemas;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /** Field paths as form libraries write them: {@code address.city}, {@code items.0.name}, {@code items[].name}, {@code labels.*}. */
 final class Paths {
@@ -46,6 +48,12 @@ final class Paths {
     private static final int MAX_PARSED = 1024;
     /** The longest path, in characters, that is kept. */
     static final int MAX_KEPT_LENGTH = 256;
+
+    /**
+     * The most steps of a path a form name or a field can place a value by, twice what a value can nest
+     * through references, so a name a request makes up never runs the stack out.
+     */
+    static final int MAX_PATH_STEPS = 256;
     private static final java.util.concurrent.ConcurrentHashMap<String, List<Step>> PARSED = new java.util.concurrent.ConcurrentHashMap<>();
 
     /**
@@ -218,6 +226,31 @@ final class Paths {
             if (!String.valueOf(inner.get(index)).equals(String.valueOf(outer.get(index)))) return false;
         }
         return true;
+    }
+
+    /**
+     * Paths by their steps, which says whether any of them sits at or inside a place without looking at
+     * each, since a long list can have as many issues as it has places to ask about.
+     */
+    static final class PathTree {
+        private final Map<String, PathTree> inside = new HashMap<>();
+        private boolean reached;
+
+        void add(List<Object> path) {
+            PathTree part = this;
+            part.reached = true;
+            for (Object step : path) {
+                part = part.inside.computeIfAbsent(String.valueOf(step), key -> new PathTree());
+                part.reached = true;
+            }
+        }
+
+        /** Whether a path added is {@code path}, or one inside it. */
+        boolean reaches(List<Object> path) {
+            PathTree part = this;
+            for (int index = 0; part != null && index < path.size(); index++) part = part.inside.get(String.valueOf(path.get(index)));
+            return part != null && part.reached;
+        }
     }
 
     /** Whether a concrete path matches a path with {@code []} and {@code *} steps, at or inside it. */

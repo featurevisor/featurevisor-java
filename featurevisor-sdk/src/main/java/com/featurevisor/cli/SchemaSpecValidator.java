@@ -23,7 +23,7 @@ public interface SchemaSpecValidator {
      * with an empty one for the value itself, a map of {@code required}, {@code minLength},
      * {@code maxLength}, {@code min}, {@code max}, {@code step}, {@code multiple}, {@code minItems} and
      * {@code maxItems}, with only those
-     * the field has. A provider from before expected constraints throws, and the spec fails saying so.
+     * the field has, and null for a path that names no field. A provider from before expected constraints throws, and the spec fails saying so.
      */
     default List<Map<String, Object>> constraints(Featurevisor f, String schema, Object value, List<Object> paths) {
         throw new UnsupportedOperationException("This featurevisor-schemas cannot read expected constraints");
