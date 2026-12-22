@@ -35,7 +35,7 @@ final class Engine {
     /** Reports an issue at a position, with the message a check in code brings, which wins over every other. */
     static void report(Run run, Position at, String code, Map<String, Object> params, String ownMessage) {
         run.failed = true;
-        if (SHAPE_CODES.contains(code)) run.shapes.add(at.path);
+        if (SHAPE_CODES.contains(code)) run.shapes.add(at.path());
         if (run.trial) return;
         // The field's title, so a message can say `{title} is required`.
         if (at.title != null) {
@@ -43,7 +43,7 @@ final class Engine {
             params.put("title", at.title);
         }
         String message = Messages.choose(code, params, at, run.sources, ownMessage);
-        run.issues.add(new SchemaIssue(message, new ArrayList<>(at.path), code, params, run.schema, null));
+        run.issues.add(new SchemaIssue(message, new ArrayList<>(at.path()), code, params, run.schema, null));
     }
 
     /**
@@ -65,6 +65,13 @@ final class Engine {
         List<Messages.Scope> all = new ArrayList<>(scopes);
         ownScopes(field, mpath.size(), resolve, all);
         return new Position(path, mpath, all, titleOf(field, resolve));
+    }
+
+    /** The same for a key of the object at a position, whose lists are built from it. */
+    static Position missingField(Position object, String key, Object field, Resolver resolve) {
+        List<Messages.Scope> all = new ArrayList<>(object.scopes);
+        ownScopes(field, object.mpathLength() + 1, resolve, all);
+        return object.child(key, key, all, titleOf(field, resolve));
     }
 
     static Map<String, Object> params(Object... pairs) {
@@ -547,9 +554,8 @@ final class Engine {
             }
             int repeated = unique ? repeatedAt(list) : -1;
             if (repeated != -1) report(run, at, "uniqueItems", params("index", repeated));
-            List<String> mpath = append(at.mpath, "[]");
             for (int index = 0; index < list.size(); index++) {
-                Position item = new Position(append(at.path, index), mpath, at.scopes, null);
+                Position item = at.child(index, "[]");
                 if (items != null) items.validate(list.get(index), run, item);
                 else if (!(list.get(index) instanceof String)) {
                     // An array without `items` holds strings only.
@@ -621,12 +627,12 @@ final class Engine {
                 Validator property = compiled.get(key);
                 if (property != null) {
                     run.around = object;
-                    property.validate(child, run, new Position(append(at.path, key), append(at.mpath, key), at.scopes, null));
+                    property.validate(child, run, at.child(key, key));
                 } else if (Boolean.TRUE.equals(additional)) {
                     continue;
                 } else if (compiledAdditional != null) {
                     run.around = object;
-                    compiledAdditional.validate(child, run, new Position(append(at.path, key), append(at.mpath, "*"), at.scopes, null));
+                    compiledAdditional.validate(child, run, at.child(key, "*"));
                 } else {
                     rejectExtra(run, at, key, child, properties != null || closed);
                 }
@@ -639,10 +645,10 @@ final class Engine {
     private static void rejectExtra(Run run, Position at, String key, Object child, boolean refused) {
         if (refused) {
             // An extra key has no field of its own, so the object that rejects it words its issue, without a title.
-            report(run, new Position(append(at.path, key), at.mpath, at.scopes, null), "additionalProperties", params("key", key));
+            report(run, at.child(key, null), "additionalProperties", params("key", key));
         } else if (!Json.isPrimitive(child)) {
             // Without `properties` or `additionalProperties`, an object is flat.
-            report(run, new Position(append(at.path, key), at.mpath, at.scopes, null),
+            report(run, at.child(key, null),
                 "type", params("type", "primitive", "received", Json.kindOf(child)));
         }
     }
@@ -653,7 +659,7 @@ final class Engine {
         Object field = properties == null ? null : properties.get(key);
         // What does not apply is never asked for.
         if (Boolean.TRUE.equals(Json.get(field, "excluded"))) return;
-        report(run, missingField(append(at.path, key), append(at.mpath, key), at.scopes, field, resolve), "required",
+        report(run, missingField(at, key, field, resolve), "required",
             missingParams(key, dependentOn));
     }
 
@@ -681,7 +687,7 @@ final class Engine {
         String reference = Json.string(node.get("schema"));
         if (reference != null) {
             return (value, run, at) -> {
-                int level = at.path.size();
+                int level = at.pathLength();
                 if (run.following == null) run.following = new ArrayList<>();
                 // A walk only goes deeper into the value, so the same key at the same depth is the same value.
                 boolean loops = run.depth >= MAX_REFERENCE_DEPTH;
@@ -1185,7 +1191,7 @@ final class Engine {
                 SchemaIssue issue = run.issues.get(position);
                 // A mutation inside the node applies last, so its claim stands.
                 if (issue.getMutation() != null) continue;
-                List<Object> relative = issue.getPath().subList(Math.min(at.path.size(), issue.getPath().size()), issue.getPath().size());
+                List<Object> relative = issue.getPath().subList(Math.min(at.pathLength(), issue.getPath().size()), issue.getPath().size());
                 // An `issues` entry is claimed by the node's `issues`, which no rule's place says.
                 List<Object> rule = new ArrayList<>();
                 boolean refine = issue.getCode().equals("refine");
@@ -1264,7 +1270,7 @@ final class Engine {
             if (!(value instanceof Map)) return;
             List<List<Object>> found = new ArrayList<>();
             for (List<Object> path : run.shapes.subList(before, run.shapes.size())) {
-                found.add(path.subList(Math.min(at.path.size(), path.size()), path.size()));
+                found.add(path.subList(Math.min(at.pathLength(), path.size()), path.size()));
             }
             // `input` reads the value at this node, as a mutation's conditions do.
             ConditionReader input = inputReader(value);
@@ -1285,11 +1291,11 @@ final class Engine {
                     Map<String, Object> properties = resolved == null ? null : Json.map(resolved.get("properties"));
                     field = properties != null ? properties.get(parts.get(index)) : null;
                     held = Json.get(held, parts.get(index));
-                    ownScopes(field, at.mpath.size() + index + 1, resolve, scopes);
+                    ownScopes(field, at.mpathLength() + index + 1, resolve, scopes);
                 }
-                List<Object> issuePath = new ArrayList<>(at.path);
+                List<Object> issuePath = new ArrayList<>(at.path());
                 issuePath.addAll(parts);
-                List<String> mpath = new ArrayList<>(at.mpath);
+                List<String> mpath = new ArrayList<>(at.mpath());
                 mpath.addAll(parts);
                 Position target = new Position(issuePath, mpath, scopes, parts.isEmpty() ? at.title : titleOf(field, resolve),
                     Json.string(entry.get("message")));
@@ -1385,10 +1391,10 @@ final class Engine {
             List<Messages.Scope> scopes = at.scopes;
             if (messages != null) {
                 scopes = new ArrayList<>(at.scopes);
-                scopes.add(new Messages.Scope(messages, at.mpath.size()));
+                scopes.add(new Messages.Scope(messages, at.mpathLength()));
             }
             // A reference's own title wins over the title of the schema it references.
-            rules.validate(input, run, new Position(at.path, at.mpath, scopes, at.title != null ? at.title : title, at.own));
+            rules.validate(input, run, at.with(scopes, at.title != null ? at.title : title));
         };
     }
 

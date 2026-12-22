@@ -210,11 +210,11 @@ final class Messages {
     static String defaultMessage(String code, Map<String, Object> params, Position where) {
         // A schema's own title names the whole form, not a field in it.
         Object title = params.get("title");
-        if (!where.mpath.isEmpty() && title instanceof String && !Reading.trim((String) title).isEmpty()) {
+        if (where.mpathLength() != 0 && title instanceof String && !Reading.trim((String) title).isEmpty()) {
             String titled = titledMessage((String) title, code, params);
             if (titled != null) return titled;
         }
-        List<Object> path = where.path;
+        List<Object> path = where.path();
         String at = subject(path);
         switch (code) {
             case "type":
@@ -283,7 +283,7 @@ final class Messages {
         // An option source's `enum` names no list, so a wording that fills one in is passed over.
         boolean listless = code.equals("enum") && !params.containsKey("options") && !params.containsKey("titles");
 
-        Map<String, Object> formMessages = sources.form == null ? null : navigate(sources.form, lookup.mpath, 0);
+        Map<String, Object> formMessages = sources.form == null ? null : navigate(sources.form, lookup.mpath(), 0);
         Object form = formMessages == null ? null : formMessages.get(code);
         if ((form instanceof String || form instanceof SchemaMessage) && fits(form, listless)) {
             String said = apply(form, params, sources.info);
@@ -291,8 +291,8 @@ final class Messages {
         }
 
         for (Scope scope : lookup.scopes) {
-            if (scope.base > lookup.mpath.size()) continue;
-            Map<String, Object> scopeMessages = navigate(scope.messages, lookup.mpath, scope.base);
+            if (scope.base > lookup.mpathLength()) continue;
+            Map<String, Object> scopeMessages = navigate(scope.messages, lookup.mpath(), scope.base);
             Object schemaMessage = scopeMessages == null ? null : scopeMessages.get(code);
             if (schemaMessage instanceof String && fits(schemaMessage, listless)) {
                 return fillTemplate((String) schemaMessage, params);
