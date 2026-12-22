@@ -10,17 +10,19 @@ import java.util.List;
  */
 final class Position {
     private final Position parent;
-    private final Object key;
+    private Object key;
     /** The message path's own step, or null for a position that adds none, such as an extra key's. */
-    private final String mkey;
-    private final int depth;
-    private final int mdepth;
+    private String mkey;
+    private int depth;
+    private int mdepth;
     private List<Object> path;
     private List<String> mpath;
-    final List<Messages.Scope> scopes;
-    final String title;
+    List<Messages.Scope> scopes;
+    String title;
     /** The message an {@code issues} entry words its issue by. */
     final String own;
+    /** The one position a walk moves from one field or item to the next, made when first asked for. */
+    private Position next;
 
     Position(List<Object> path, List<String> mpath, List<Messages.Scope> scopes, String title) {
         this(path, mpath, scopes, title, null);
@@ -39,43 +41,41 @@ final class Position {
         this.own = own;
     }
 
-    private Position(Position parent, Object key, String mkey, List<Messages.Scope> scopes, String title) {
+    private Position(Position parent) {
         this.parent = parent;
-        this.key = key;
-        this.mkey = mkey;
-        this.depth = parent.depth + 1;
-        this.mdepth = parent.mdepth + (mkey == null ? 0 : 1);
-        this.scopes = scopes;
-        this.title = title;
         this.own = null;
     }
 
-    /** The same place with other scopes and title, such as inside a node that brings messages or a title. */
-    private Position(Position same, List<Messages.Scope> scopes, String title) {
-        this.parent = same.parent;
-        this.key = same.key;
-        this.mkey = same.mkey;
-        this.depth = same.depth;
-        this.mdepth = same.mdepth;
-        this.path = same.path;
-        this.mpath = same.mpath;
-        this.scopes = scopes;
-        this.title = title;
-        this.own = same.own;
-    }
-
-    /** A step into the value: its key or index, and the message path's step, or null for none. */
+    /**
+     * A step into the value: its key or index, and the message path's step, or null for none. The same
+     * object each time for a position, moved to the next field or item, which is safe since nothing keeps
+     * a position once the walk below it returns: an issue takes its path and its words as it is reported.
+     * It begins with the scopes of the position it steps from and no title.
+     */
     Position child(Object key, String mkey) {
-        return new Position(this, key, mkey, scopes, null);
+        Position step = next;
+        if (step == null) step = next = new Position(this);
+        step.key = key;
+        step.mkey = mkey;
+        step.depth = depth + 1;
+        step.mdepth = mdepth + (mkey == null ? 0 : 1);
+        step.path = null;
+        step.mpath = null;
+        step.scopes = scopes;
+        step.title = null;
+        return step;
     }
 
-    /** A step with scopes and a title of its own, for the place a missing key is reported at. */
+    /** A step with scopes and a title of its own, for the place a missing key is reported at, which is its own position. */
     Position child(Object key, String mkey, List<Messages.Scope> scopes, String title) {
-        return new Position(this, key, mkey, scopes, title);
-    }
-
-    Position with(List<Messages.Scope> scopes, String title) {
-        return new Position(this, scopes, title);
+        Position step = new Position(this);
+        step.key = key;
+        step.mkey = mkey;
+        step.depth = depth + 1;
+        step.mdepth = mdepth + (mkey == null ? 0 : 1);
+        step.scopes = scopes;
+        step.title = title;
+        return step;
     }
 
     int pathLength() { return depth; }

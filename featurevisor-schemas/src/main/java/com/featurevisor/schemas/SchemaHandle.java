@@ -156,6 +156,8 @@ public final class SchemaHandle {
         final Object entry;
         final int generation;
         final Store.Facts facts;
+        /** The entry and its validator, made the first time a validation needs them. */
+        volatile Resolver.Resolved resolved;
 
         Remembered(Object entry, int generation, Store.Facts facts) {
             this.entry = entry;
@@ -167,7 +169,8 @@ public final class SchemaHandle {
     private final Context context;
     private final String key;
     private final List<Paths.Step> steps;
-    private final String path;
+    /** The path as text, made when first read. */
+    private volatile String path;
     private final HandleOptions options;
     private final View view;
     private volatile Map<String, SchemaHandle> handles;
@@ -182,16 +185,19 @@ public final class SchemaHandle {
         this.context = context;
         this.key = key;
         this.options = options;
-        this.steps = Collections.unmodifiableList(new ArrayList<>(steps));
+        this.steps = steps;
         this.view = view;
-        this.path = Paths.formatSteps(steps);
     }
 
     /** The schema's key, such as {@code signUp}. */
     public String getKey() { return key; }
 
     /** The field's path in its schema, such as {@code address.city} or {@code items[].name}, or empty for the schema. */
-    public String getPath() { return path; }
+    public String getPath() {
+        String text = path;
+        if (text == null) path = text = Paths.formatSteps(steps);
+        return text;
+    }
 
     /** Its own key in the object it sits in, such as {@code city}, or empty for the schema itself. */
     public String getName() {
@@ -212,7 +218,18 @@ public final class SchemaHandle {
      * where blocking a thread matters.
      */
     public ValidationResult validate(Object value, Map<String, Object> context) {
-        CompletableFuture<ValidationResult> result = validateAsync(value, context);
+        Object input;
+        try {
+            input = Json.plain(value);
+        } catch (IllegalArgumentException unreadable) {
+            return unreadable(value);
+        }
+        Answered answered = answered(context, input);
+        Located located = answered.located;
+        List<Check> checks = located == null ? List.of() : checks();
+        // Rules that answer at once make no future.
+        if (checks.isEmpty()) return result(value, input, answered.read, answered.run.issues);
+        CompletableFuture<ValidationResult> result = runChecks(value, input, answered.read, context, answered.run, located, checks);
         try {
             return result.get();
         } catch (InterruptedException interrupted) {
@@ -241,11 +258,7 @@ public final class SchemaHandle {
         try {
             input = Json.plain(value);
         } catch (IllegalArgumentException unreadable) {
-            // A value too deep to read, or with two keys that read alike, is no value a rule can judge, so it fails closed.
-            Position root = new Position(new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), null);
-            String message = Messages.defaultMessage("refineError", new LinkedHashMap<>(), root);
-            return CompletableFuture.completedFuture(new ValidationResult(value,
-                List.of(new SchemaIssue(message, new ArrayList<>(), "refineError", new LinkedHashMap<>(), key, null))));
+            return CompletableFuture.completedFuture(unreadable(value));
         }
         // The rules answer in the schema's evaluation, and checks in code run after it.
         Answered answered = answered(context, input);
@@ -254,6 +267,14 @@ public final class SchemaHandle {
         List<Check> checks = located == null ? List.of() : checks();
         if (checks.isEmpty()) return CompletableFuture.completedFuture(result(value, input, answered.read, run.issues));
         return runChecks(value, input, answered.read, context, run, located, checks);
+    }
+
+    /** A value too deep to read, or with two keys that read alike, is no value a rule can judge, so it fails closed. */
+    private ValidationResult unreadable(Object value) {
+        Position root = new Position(new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), null);
+        String message = Messages.defaultMessage("refineError", new LinkedHashMap<>(), root);
+        return new ValidationResult(value,
+            List.of(new SchemaIssue(message, new ArrayList<>(), "refineError", new LinkedHashMap<>(), key, null)));
     }
 
     /**
@@ -325,19 +346,34 @@ public final class SchemaHandle {
 
     /** The facts of the schema's entry, kept with this handle so a validation does not look them up. */
     private Store.Facts factsOf(Object entry) {
+        return rememberedFor(entry).facts;
+    }
+
+    private Remembered rememberedFor(Object entry) {
         Remembered current = remembered;
         int generation = context.store.generation.get();
-        if (current != null && current.entry == entry && current.generation == generation) return current.facts;
-        Store.Facts facts = context.store.facts(key);
-        remembered = new Remembered(entry, generation, facts);
-        return facts;
+        if (current != null && current.entry == entry && current.generation == generation) return current;
+        current = new Remembered(entry, generation, context.store.facts(key));
+        remembered = current;
+        return current;
+    }
+
+    /** The schema's entry and its validator, kept with this handle until the entry or the datafile changes. */
+    @SuppressWarnings("unchecked")
+    private Resolver.Resolved resolved() {
+        Store store = context.store;
+        Map<String, Object> entry = store.entry(key);
+        if (entry == null) return null;
+        Remembered current = rememberedFor(entry);
+        Resolver.Resolved found = current.resolved;
+        if (found == null) current.resolved = found = new Resolver.Resolved(entry, store.compile(entry));
+        return found;
     }
 
     private Run run(Store.Scope scope, Object entry) {
         Store store = context.store;
-        MessageInfo info = new MessageInfo(() -> scope.context);
-        Run run = new Run(key, new Messages.Sources(options == null ? null : options.getMessages(),
-            context.options.getMessages(), info), context.options.getTranslator(), scope);
+        Run run = new Run(key, options == null ? null : options.getMessages(), context.options.getMessages(), scope,
+            context.options.getTranslator());
         if (factsOf(entry).readsInput()) run.reading = new Reading(Views.adjuster(store, scope, true), store);
         return run;
     }
@@ -359,7 +395,7 @@ public final class SchemaHandle {
 
         @Override
         public PackageAnswer apply(Store.Scope scope) {
-            Resolver.Resolved root = context.store.resolve(key);
+            Resolver.Resolved root = resolved();
             run = run(scope, root == null ? null : root.node);
             located = applyRules(value, run, root);
             if (located != null && run.reading != null) read = run.reading.settled(located.field.node, located.value);
@@ -512,7 +548,7 @@ public final class SchemaHandle {
             if (context.store.entry(key) == null) context.store.reportMissing(key);
             Position position = new Position(new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), null);
             Engine.report(run, position, "schemaNotFound",
-                steps.isEmpty() ? Engine.params("schema", key) : Engine.params("schema", key, "field", path));
+                steps.isEmpty() ? Engine.params("schema", key) : Engine.params("schema", key, "field", getPath()));
         } else if (located.field.excluded) {
             // Whatever it holds, what does not apply is not judged.
         } else if (located.value == ConditionReader.ABSENT && !steps.isEmpty()) {
@@ -524,7 +560,7 @@ public final class SchemaHandle {
         } else {
             run.around = located.field.around;
             located.validate.validate(located.value, run,
-                new Position(new ArrayList<>(), located.field.mpath, located.field.scopes, null));
+                new Position(List.of(), located.field.mpath, located.field.scopes, null));
         }
         // Last, once mutations have named their issues.
         Engine.translate(run, 0);
@@ -554,8 +590,8 @@ public final class SchemaHandle {
 
     /** The checks in code this handle runs, its sources' lookups first, then its refinements, its own or a field's share. */
     private List<Check> checks() {
+        if (options == null || (options.getOptionSources().isEmpty() && options.getRefinements().isEmpty())) return List.of();
         List<Check> checks = new ArrayList<>();
-        if (options == null) return checks;
         for (OptionSource source : options.getOptionSources()) {
             if (source.canLookup()) add(checks, source, CheckKind.LOOKUP, Paths.parse(source.getPath()), parseReads(source.getReads()));
         }
@@ -630,7 +666,7 @@ public final class SchemaHandle {
 
     private CompletableFuture<ValidationResult> runChecks(Object original, Object plain, Object read, Map<String, Object> given,
             Run run, Located located, List<Check> checks) {
-        Map<String, Object> contextValue = run.sources.info.getContext();
+        Map<String, Object> contextValue = run.sources().info.getContext();
         List<SchemaIssue> ruleIssues = new ArrayList<>(run.issues);
         // In a view from the root, a field's checks see the whole input with the value in its place,
         // as they would validating the schema, and the issues of the fields they read hold them back.
@@ -791,7 +827,7 @@ public final class SchemaHandle {
         if (field == null) {
             List<Paths.Step> next = new ArrayList<>(steps);
             next.addAll(more.get());
-            field = new SchemaHandle(context, key, options, next, view);
+            field = new SchemaHandle(context, key, options, Collections.unmodifiableList(next), view);
             // A long lived handle can be asked for any row a request names, so what it keeps is bounded.
             if (handles.size() >= MAX_FIELD_HANDLES) handles.clear();
             SchemaHandle existing = handles.putIfAbsent(id, field);
@@ -1088,7 +1124,7 @@ public final class SchemaHandle {
         // Nothing says which of a record's keys are the schema's before a datafile has it.
         if (this.context.store.entry(key) == null) return new LinkedHashMap<String, Object>();
         Object record = saved == null ? ConditionReader.ABSENT : Json.plain(saved);
-        List<String> above = path.isEmpty() ? List.of(key) : List.of();
+        List<String> above = steps.isEmpty() ? List.of(key) : List.of();
         Object values = withInput(record == ConditionReader.ABSENT ? null : record, context).start(record, above, false);
         for (int round = 1; round < MAX_STARTING_ROUNDS; round++) {
             Object next = withInput(values == ConditionReader.ABSENT ? null : values, context).start(record, above, false);
@@ -1305,6 +1341,6 @@ public final class SchemaHandle {
 
     @Override
     public String toString() {
-        return "SchemaHandle{" + key + (path.isEmpty() ? "" : " at " + path) + "}";
+        return "SchemaHandle{" + key + (steps.isEmpty() ? "" : " at " + getPath()) + "}";
     }
 }

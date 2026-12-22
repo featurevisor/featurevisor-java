@@ -270,8 +270,6 @@ final class Messages {
         }
     }
 
-    private static final Pattern LIST_PLACEHOLDER = Pattern.compile("\\{(options|titles)\\}");
-
     /**
      * The message an issue carries, the first of: a check's own message, the
      * form's for the field, the schema's from the outside in, an issue entry's
@@ -310,6 +308,8 @@ final class Messages {
     }
 
     private static boolean fits(Object message, boolean listless) {
-        return !listless || !(message instanceof String) || !LIST_PLACEHOLDER.matcher((String) message).find();
+        if (!listless || !(message instanceof String)) return true;
+        String text = (String) message;
+        return !text.contains("{options}") && !text.contains("{titles}");
     }
 }

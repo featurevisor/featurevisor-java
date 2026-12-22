@@ -34,9 +34,9 @@ final class Reading {
     private final Views.Adjust adjust;
     private final Resolver resolve;
     /** A value that nests through references is read once for each schema it meets, however many rounds the nodes around it take. */
-    private Map<Object, Map<Object, Object>> known = new IdentityHashMap<>();
+    private Map<Object, Map<Object, Object>> known;
     /** By the {@code oneOf} and the value, the branch that took it and how that branch read it. */
-    private final Map<Object, Map<Object, Taken>> taken = new IdentityHashMap<>();
+    private Map<Object, Map<Object, Taken>> taken;
     private boolean differs;
     private boolean settling;
 
@@ -123,6 +123,7 @@ final class Reading {
         // Validating fails closed at the same depth, so nothing past it needs reading.
         if (target == null || depth >= Engine.MAX_REFERENCE_DEPTH) return value;
         if (!(value instanceof Map || value instanceof List)) return read(target, value, depth + 1);
+        if (known == null) known = new IdentityHashMap<>();
         Map<Object, Object> byNode = known.get(value);
         if (byNode == null) known.put(value, byNode = new IdentityHashMap<>());
         if (!byNode.containsKey(target)) {
@@ -191,12 +192,20 @@ final class Reading {
     }
 
     private Taken takenFor(Object node, Object value) {
-        Map<Object, Taken> byValue = taken.get(node);
+        Map<Object, Taken> byValue = taken == null ? null : taken.get(node);
         return byValue == null ? null : byValue.get(value);
     }
 
     private Object read(Object node, Object value, int depth) {
         if (value == null || value == ConditionReader.ABSENT) return value;
+        // Text, a number or a boolean under a node that follows no reference, chooses no branch and has no mutations
+        // is read as given, or trimmed when the node says so, with no walk.
+        if (node instanceof Map && !(value instanceof Map || value instanceof List)) {
+            Map<?, ?> plain = (Map<?, ?>) node;
+            if (plain.get("schema") == null && plain.get("oneOf") == null && plain.get("mutations") == null) {
+                return value instanceof String && Boolean.TRUE.equals(plain.get("trim")) ? trim((String) value) : value;
+            }
+        }
         // It was read before it was judged, so the mutations that match it now are those that did.
         if (settling) return under(adjust.apply(node, value), value, depth);
         int rounds = node instanceof Map && ((Map<?, ?>) node).get("mutations") instanceof List
@@ -239,6 +248,7 @@ final class Reading {
 
     /** Notes the branch that took a value under a {@code oneOf} its kind could not choose from, and the value as that branch read it. */
     void took(Object node, Object value, Object branch, Object read) {
+        if (taken == null) taken = new IdentityHashMap<>();
         Map<Object, Taken> byValue = taken.get(node);
         if (byValue == null) taken.put(node, byValue = new IdentityHashMap<>());
         byValue.put(value, new Taken(branch, read));
@@ -248,13 +258,13 @@ final class Reading {
     /** What validating answers with: a value already read and judged, with each branch noted reading its part. */
     Object settled(Object node, Object value) {
         if (!differs) return value;
-        known = new IdentityHashMap<>();
+        known = null;
         settling = true;
         try {
             return read(node, value, 0);
         } finally {
             settling = false;
-            known = new IdentityHashMap<>();
+            known = null;
         }
     }
 }

@@ -96,9 +96,14 @@ final class Paths {
 
     /** A handle's path, such as {@code items[].name}. */
     static String formatSteps(List<Step> steps) {
-        List<Object> parts = new ArrayList<>();
-        for (Step step : steps) parts.add(step.part());
-        return format(parts).replace(".[]", "[]");
+        StringBuilder text = new StringBuilder();
+        for (Step step : steps) {
+            String part = String.valueOf(step.part());
+            // A list's items follow their list without a dot.
+            if (text.length() > 0 && !part.equals("[]")) text.append('.');
+            text.append(part);
+        }
+        return text.toString();
     }
 
     /** The message path of a field: keys, {@code []} for items and {@code *} for an open object's values. */

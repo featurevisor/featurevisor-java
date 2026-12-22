@@ -35,14 +35,14 @@ final class Engine {
     /** Reports an issue at a position, with the message a check in code brings, which wins over every other. */
     static void report(Run run, Position at, String code, Map<String, Object> params, String ownMessage) {
         run.failed = true;
-        if (SHAPE_CODES.contains(code)) run.shapes.add(at.path());
+        if (SHAPE_CODES.contains(code)) run.shape(at.path());
         if (run.trial) return;
         // The field's title, so a message can say `{title} is required`.
         if (at.title != null) {
             params = new LinkedHashMap<>(params);
             params.put("title", at.title);
         }
-        String message = Messages.choose(code, params, at, run.sources, ownMessage);
+        String message = Messages.choose(code, params, at, run.sources(), ownMessage);
         run.issues.add(new SchemaIssue(message, new ArrayList<>(at.path()), code, params, run.schema, null));
     }
 
@@ -54,7 +54,7 @@ final class Engine {
         if (run.translate == null) return;
         for (int index = from; index < run.issues.size(); index++) {
             SchemaIssue issue = run.issues.get(index);
-            String translated = run.translate.translate(issue, run.sources.info);
+            String translated = run.translate.translate(issue, run.sources().info);
             if (translated != null) run.issues.set(index, issue.withMessage(translated));
         }
     }
@@ -441,12 +441,19 @@ final class Engine {
             Number maxLength = bounds[1];
             if (format != null && !Formats.matches(format, text)) report(run, at, "format", params("format", format));
             if (minLength != null || maxLength != null) {
-                int length = Json.codePointLength(text);
-                if (minLength != null && length < Json.number(minLength)) {
-                    report(run, at, "minLength", params("minLength", minLength, "length", length));
-                }
-                if (maxLength != null && length > Json.number(maxLength)) {
-                    report(run, at, "maxLength", params("maxLength", maxLength, "length", length));
+                // Code points lie between half the UTF-16 length, rounded up, and the whole of it, so they are
+                // counted only when those bounds do not settle both limits.
+                int units = text.length();
+                boolean settled = (minLength == null || (units + 1) / 2 >= Json.number(minLength))
+                    && (maxLength == null || units <= Json.number(maxLength));
+                if (!settled) {
+                    int length = Json.codePointLength(text);
+                    if (minLength != null && length < Json.number(minLength)) {
+                        report(run, at, "minLength", params("minLength", minLength, "length", length));
+                    }
+                    if (maxLength != null && length > Json.number(maxLength)) {
+                        report(run, at, "maxLength", params("maxLength", maxLength, "length", length));
+                    }
                 }
             }
             if (source != null) {
@@ -607,6 +614,7 @@ final class Engine {
         Validator compiledAdditional = additional instanceof Map ? compileNode(additional, resolve) : null;
         // Anything but `true` or a schema, `false` included, takes no key beyond `properties`.
         boolean closed = hasAdditional && !Boolean.TRUE.equals(additional) && compiledAdditional == null;
+        boolean additionalAny = Boolean.TRUE.equals(additional);
 
         return (value, run, at) -> {
             Map<?, ?> object = (Map<?, ?>) value;
@@ -620,18 +628,19 @@ final class Engine {
                 }
             }
 
+            // Every validator below puts back the object it found, so it is set once for the fields.
             Object outer = run.around;
+            run.around = object;
             for (Map.Entry<?, ?> entry : object.entrySet()) {
-                String key = String.valueOf(entry.getKey());
+                Object name = entry.getKey();
+                String key = name instanceof String ? (String) name : String.valueOf(name);
                 Object child = entry.getValue();
                 Validator property = compiled.get(key);
                 if (property != null) {
-                    run.around = object;
                     property.validate(child, run, at.child(key, key));
-                } else if (Boolean.TRUE.equals(additional)) {
+                } else if (additionalAny) {
                     continue;
                 } else if (compiledAdditional != null) {
-                    run.around = object;
                     compiledAdditional.validate(child, run, at.child(key, "*"));
                 } else {
                     rejectExtra(run, at, key, child, properties != null || closed);
@@ -661,18 +670,6 @@ final class Engine {
         if (Boolean.TRUE.equals(Json.get(field, "excluded"))) return;
         report(run, missingField(at, key, field, resolve), "required",
             missingParams(key, dependentOn));
-    }
-
-    private static boolean typeMatches(String type, Object value) {
-        switch (type) {
-            case "string": return value instanceof String;
-            case "integer": return Json.isInteger(value);
-            case "number": return Json.isFiniteNumber(value);
-            case "boolean": return value instanceof Boolean;
-            case "array": return value instanceof List;
-            case "object": return value instanceof Map;
-            default: return true;
-        }
     }
 
     /**
@@ -760,10 +757,54 @@ final class Engine {
 
         if (node.get("enum") instanceof List) {
             List<?> options = (List<?>) node.get("enum");
-            return (value, run, at) -> listed(node, options, value, run, at, typed);
+            Plain plain = Plain.of(options);
+            return (value, run, at) -> {
+                // A value that is one of plain choices is found without comparing each, and the deep comparison words the issue of one that is not.
+                if (plain != null && plain.has(value)) {
+                    if (typed != null) typed.validate(value, run, at);
+                    return;
+                }
+                listed(node, options, value, run, at, typed);
+            };
         }
 
         return ofType;
+    }
+
+    /** An {@code enum} of text, numbers, booleans and null, which a lookup finds a value in. */
+    private static final class Plain {
+        private final java.util.Set<String> strings = new HashSet<>();
+        private final java.util.Set<Double> numbers = new HashSet<>();
+        private boolean yes;
+        private boolean no;
+        private boolean nothing;
+
+        static Plain of(List<?> options) {
+            Plain plain = new Plain();
+            for (Object option : options) {
+                if (option instanceof String) plain.strings.add((String) option);
+                else if (option instanceof Number) {
+                    // Numbers are the same when they are the same double, so zero is zero whichever way it is signed.
+                    double number = Json.number(option);
+                    plain.numbers.add(number == 0 ? 0.0 : number);
+                } else if (option instanceof Boolean) {
+                    if ((Boolean) option) plain.yes = true;
+                    else plain.no = true;
+                } else if (option == null) plain.nothing = true;
+                else return null;
+            }
+            return plain;
+        }
+
+        boolean has(Object value) {
+            if (value instanceof String) return strings.contains(value);
+            if (value instanceof Number) {
+                double number = Json.number(value);
+                return !Double.isNaN(number) && numbers.contains(number == 0 ? 0.0 : number);
+            }
+            if (value instanceof Boolean) return (Boolean) value ? yes : no;
+            return value == null && nothing;
+        }
     }
 
     /** Reports an {@code enum} issue for a value none of the options equal, and runs the typed rules for one that does. */
@@ -783,13 +824,15 @@ final class Engine {
 
     /**
      * A node's rules by its type: the type itself, then the keywords that type takes. It answers for the
-     * node as it is, and for a copy whose keywords hold what they read.
+     * node as it is, and for a copy whose keywords hold what they read. A node with a type checks the
+     * kind of the value once and runs only that type's keywords, and a type without keywords of its own
+     * runs nothing after the kind.
      */
     private static final class Typed implements Validator {
+        private static final int UNTYPED = 0, STRING = 1, INTEGER = 2, NUMBER = 3, BOOLEAN = 4, ARRAY = 5, OBJECT = 6, UNKNOWN = 7;
+
         private final Map<String, Object> node;
-        private final String type;
-        private final boolean typed;
-        private final boolean known;
+        private final int kind;
         private final Part string;
         private final Part number;
         private final Part array;
@@ -797,15 +840,31 @@ final class Engine {
 
         Typed(Map<String, Object> node, Resolver resolve) {
             this.node = node;
-            this.type = Json.string(node.get("type"));
+            String type = Json.string(node.get("type"));
             // A type it does not know, such as `null` or any other name, fails every value.
-            this.typed = node.containsKey("type");
-            this.known = type != null && List.of("string", "integer", "number", "boolean", "array", "object").contains(type);
-            // With a type, only its own keywords can apply, so only they are compiled.
-            this.string = type == null || type.equals("string") ? compileString(node, resolve) : null;
-            this.number = type == null || type.equals("integer") || type.equals("number") ? compileNumber(node) : null;
-            this.array = type == null || type.equals("array") ? compileArray(node, resolve) : null;
-            this.object = type == null || type.equals("object") ? compileObject(node, resolve) : null;
+            if (!node.containsKey("type")) kind = UNTYPED;
+            else if (type == null) kind = UNKNOWN;
+            else switch (type) {
+                case "string": kind = STRING; break;
+                case "integer": kind = INTEGER; break;
+                case "number": kind = NUMBER; break;
+                case "boolean": kind = BOOLEAN; break;
+                case "array": kind = ARRAY; break;
+                case "object": kind = OBJECT; break;
+                default: kind = UNKNOWN;
+            }
+            // With a type, only its own keywords can apply, so only they are compiled, and a type with none has nothing to run.
+            boolean any = kind == UNTYPED;
+            this.string = (any || kind == STRING) && hasAny(node, "minLength", "maxLength", "format", "pattern") ? compileString(node, resolve) : null;
+            this.number = (any || kind == INTEGER || kind == NUMBER)
+                && hasAny(node, "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf") ? compileNumber(node) : null;
+            this.array = any || kind == ARRAY ? compileArray(node, resolve) : null;
+            this.object = any || kind == OBJECT ? compileObject(node, resolve) : null;
+        }
+
+        private static boolean hasAny(Map<String, Object> node, String... keywords) {
+            for (String keyword : keywords) if (node.containsKey(keyword)) return true;
+            return false;
         }
 
         @Override
@@ -814,14 +873,43 @@ final class Engine {
         }
 
         void validate(Object value, Run run, Position at, Map<String, Object> rules) {
-            if (typed && (!known || !typeMatches(type, value))) {
-                report(run, at, "type", params("type", node.get("type"), "received", Json.kindOf(value)));
-                return;
+            switch (kind) {
+                case STRING:
+                    if (!(value instanceof String)) wrong(value, run, at);
+                    else if (string != null) string.validate(value, run, at, rules);
+                    return;
+                case INTEGER:
+                    if (!Json.isInteger(value)) wrong(value, run, at);
+                    else if (number != null) number.validate(value, run, at, rules);
+                    return;
+                case NUMBER:
+                    if (!Json.isFiniteNumber(value)) wrong(value, run, at);
+                    else if (number != null) number.validate(value, run, at, rules);
+                    return;
+                case BOOLEAN:
+                    if (!(value instanceof Boolean)) wrong(value, run, at);
+                    return;
+                case ARRAY:
+                    if (!(value instanceof List)) wrong(value, run, at);
+                    else array.validate(value, run, at, rules);
+                    return;
+                case OBJECT:
+                    if (!(value instanceof Map)) wrong(value, run, at);
+                    else object.validate(value, run, at);
+                    return;
+                case UNKNOWN:
+                    wrong(value, run, at);
+                    return;
+                default:
+                    if (value instanceof String) { if (string != null) string.validate(value, run, at, rules); }
+                    else if (value instanceof Number) { if (number != null) number.validate(value, run, at, rules); }
+                    else if (value instanceof List) array.validate(value, run, at, rules);
+                    else if (value instanceof Map) object.validate(value, run, at);
             }
-            if (value instanceof String) { if (string != null) string.validate(value, run, at, rules); }
-            else if (value instanceof Number) { if (number != null) number.validate(value, run, at, rules); }
-            else if (value instanceof List) { if (array != null) array.validate(value, run, at, rules); }
-            else if (value instanceof Map) { if (object != null) object.validate(value, run, at); }
+        }
+
+        private void wrong(Object value, Run run, Position at) {
+            report(run, at, "type", params("type", node.get("type"), "received", Json.kindOf(value)));
         }
     }
 
@@ -1027,17 +1115,28 @@ final class Engine {
 
     /** Which of a node's mutations match the value at it, as an id such as {@code 0,2,}. */
     static String matchingMutations(Map<String, Object> node, Object value, Matcher match) {
-        return matchingMutations(mutationsOf(node), value, match);
+        return matchingMutations(node, null, value, match);
     }
 
-    /** Which of the mutations, a node's read once when it compiles, match the value at it. */
-    private static String matchingMutations(List<Map<String, Object>> mutations, Object value, Matcher match) {
+    /**
+     * Which of a node's mutations, read once when it compiles or null, match the value at it. A validation asks
+     * its evaluation once for each node and value, since reading a value and judging it ask the same thing.
+     */
+    private static String matchingMutations(Map<String, Object> node, List<Map<String, Object>> known, Object value, Matcher match) {
+        Store.Scope scope = match instanceof Store.Scope ? (Store.Scope) match : null;
+        if (scope != null) {
+            String asked = scope.recall(node, value);
+            if (asked != null) return asked;
+        }
+        List<Map<String, Object>> mutations = known != null ? known : mutationsOf(node);
         ConditionReader input = inputReader(value);
         StringBuilder id = new StringBuilder();
         for (int index = 0; index < mutations.size(); index++) {
             if (match.match(mutations.get(index).get("conditions"), input)) id.append(index).append(',');
         }
-        return id.toString();
+        String matched = id.toString();
+        if (scope != null) scope.remember(node, value, matched);
+        return matched;
     }
 
     /** The indexes of the mutations an id such as {@code 0,2,} names, in order. */
@@ -1167,7 +1266,7 @@ final class Engine {
         List<Map<String, Object>> mutations = mutationsOf(node);
         Map<String, Variant> variants = new ConcurrentHashMap<>();
         return (value, run, at) -> {
-            String id = matchingMutations(mutations, value, run.match);
+            String id = matchingMutations(node, mutations, value, run.match);
             Variant variant = variants.get(id);
             if (variant == null) {
                 try {
@@ -1387,15 +1486,53 @@ final class Engine {
         Map<String, Object> messages = Json.map(node.get("messages"));
         String title = ownTitle(Json.map(node.get("annotations")));
         if (messages == null && title == null) return rules;
+        ScopesWith cache = new ScopesWith(messages);
         return (input, run, at) -> {
+            // The node's messages and title are on the position while its rules run, and the old ones back
+            // after, since nothing keeps a position once the walk below it returns.
             List<Messages.Scope> scopes = at.scopes;
-            if (messages != null) {
-                scopes = new ArrayList<>(at.scopes);
-                scopes.add(new Messages.Scope(messages, at.mpathLength()));
-            }
+            String above = at.title;
+            if (messages != null) at.scopes = cache.over(scopes, at.mpathLength());
             // A reference's own title wins over the title of the schema it references.
-            rules.validate(input, run, at.with(scopes, at.title != null ? at.title : title));
+            if (above == null) at.title = title;
+            rules.validate(input, run, at);
+            at.scopes = scopes;
+            at.title = above;
         };
+    }
+
+    /**
+     * The scopes a node with messages puts on a position, over those above it, kept from the call before while the
+     * scopes above and the depth are the same, as they are for every field and row of a walk.
+     */
+    private static final class ScopesWith {
+        private static final class Made {
+            final List<Messages.Scope> above;
+            final int depth;
+            final List<Messages.Scope> scopes;
+
+            Made(List<Messages.Scope> above, int depth, List<Messages.Scope> scopes) {
+                this.above = above;
+                this.depth = depth;
+                this.scopes = scopes;
+            }
+        }
+
+        private final Map<String, Object> messages;
+        private volatile Made last;
+
+        ScopesWith(Map<String, Object> messages) {
+            this.messages = messages;
+        }
+
+        List<Messages.Scope> over(List<Messages.Scope> above, int depth) {
+            Made made = last;
+            if (made != null && made.above == above && made.depth == depth) return made.scopes;
+            List<Messages.Scope> scopes = new ArrayList<>(above);
+            scopes.add(new Messages.Scope(messages, depth));
+            last = new Made(above, depth, scopes);
+            return scopes;
+        }
     }
 
     static <T> List<T> append(List<T> list, T item) {

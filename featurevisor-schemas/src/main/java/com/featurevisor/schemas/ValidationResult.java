@@ -10,7 +10,7 @@ public final class ValidationResult {
 
     ValidationResult(Object value, List<SchemaIssue> issues) {
         this.value = value;
-        this.issues = Collections.unmodifiableList(issues);
+        this.issues = issues.isEmpty() ? Collections.<SchemaIssue>emptyList() : Collections.unmodifiableList(issues);
     }
 
     public boolean isValid() { return issues.isEmpty(); }

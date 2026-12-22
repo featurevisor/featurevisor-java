@@ -105,27 +105,60 @@ final class Views {
         Object map(Object child, String key, String many);
     }
 
-    /** A copy of a node with each child mapped. */
+    /** The node with each child mapped, which is the node itself when every child maps to itself. */
     private static Map<String, Object> mapChildren(Map<String, Object> node, ChildMap map) {
-        Map<String, Object> copy = new LinkedHashMap<>(node);
+        Map<String, Object> copy = null;
         Map<String, Object> properties = Json.map(node.get("properties"));
         if (properties != null) {
-            Map<String, Object> mapped = new LinkedHashMap<>();
+            Map<String, Object> mapped = null;
+            int index = 0;
             for (Map.Entry<String, Object> entry : properties.entrySet()) {
-                mapped.put(entry.getKey(), map.map(entry.getValue(), entry.getKey(), null));
+                Object child = map.map(entry.getValue(), entry.getKey(), null);
+                if (mapped == null && child != entry.getValue()) {
+                    // The first child that changes: the ones before it were as they are.
+                    mapped = new LinkedHashMap<>();
+                    int before = 0;
+                    for (Map.Entry<String, Object> earlier : properties.entrySet()) {
+                        if (before++ >= index) break;
+                        mapped.put(earlier.getKey(), earlier.getValue());
+                    }
+                }
+                if (mapped != null) mapped.put(entry.getKey(), child);
+                index++;
             }
-            copy.put("properties", mapped);
+            if (mapped != null) {
+                copy = new LinkedHashMap<>(node);
+                copy.put("properties", mapped);
+            }
         }
-        if (node.get("items") instanceof Map) copy.put("items", map.map(node.get("items"), null, "[]"));
+        if (node.get("items") instanceof Map) {
+            Object items = map.map(node.get("items"), null, "[]");
+            if (items != node.get("items")) {
+                if (copy == null) copy = new LinkedHashMap<>(node);
+                copy.put("items", items);
+            }
+        }
         if (node.get("additionalProperties") instanceof Map) {
-            copy.put("additionalProperties", map.map(node.get("additionalProperties"), null, "*"));
+            Object values = map.map(node.get("additionalProperties"), null, "*");
+            if (values != node.get("additionalProperties")) {
+                if (copy == null) copy = new LinkedHashMap<>(node);
+                copy.put("additionalProperties", values);
+            }
         }
         if (node.get("oneOf") instanceof List) {
-            List<Object> branches = new ArrayList<>();
-            for (Object branch : (List<?>) node.get("oneOf")) branches.add(map.map(branch, null, null));
-            copy.put("oneOf", branches);
+            List<?> own = (List<?>) node.get("oneOf");
+            List<Object> branches = null;
+            for (int index = 0; index < own.size(); index++) {
+                Object branch = map.map(own.get(index), null, null);
+                if (branches == null && branch != own.get(index)) branches = new ArrayList<>(own.subList(0, index));
+                if (branches != null) branches.add(branch);
+            }
+            if (branches != null) {
+                if (copy == null) copy = new LinkedHashMap<>(node);
+                copy.put("oneOf", branches);
+            }
         }
-        return copy;
+        return copy != null ? copy : node;
     }
 
     /** Calls back for each child of a node, with what {@link #mapChildren} gives each, without copying the node. */

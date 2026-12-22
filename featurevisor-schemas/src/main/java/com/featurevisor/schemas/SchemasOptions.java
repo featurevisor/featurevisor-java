@@ -30,7 +30,9 @@ public final class SchemasOptions {
         return this;
     }
 
-    Map<String, Object> getMessages() { return Collections.unmodifiableMap(messages); }
+    private final Map<String, Object> messagesView = Collections.unmodifiableMap(messages);
+
+    Map<String, Object> getMessages() { return messagesView; }
 
     IssueTranslator getTranslator() { return translator; }
 }

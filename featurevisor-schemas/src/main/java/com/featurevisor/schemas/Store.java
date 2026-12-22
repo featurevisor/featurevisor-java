@@ -265,6 +265,32 @@ final class Store implements Resolver {
         /** Set once a condition failed the schema's evaluation, after which nothing it answers counts. */
         boolean failed;
 
+        /** The mutations that matched, by node and value, so one validation asks its evaluation once for each, at most 32 kept. */
+        private Object[] asked;
+        private int askedCount;
+        private static final int MAX_ASKED = 32;
+
+        String recall(Object node, Object value) {
+            for (int index = 0; index < askedCount; index++) {
+                Object each = asked[index * 3 + 1];
+                if (asked[index * 3] == node && (each == value || (value instanceof String && value.equals(each))
+                        || (value instanceof Boolean && value.equals(each)))) {
+                    return (String) asked[index * 3 + 2];
+                }
+            }
+            return null;
+        }
+
+        void remember(Object node, Object value, String matched) {
+            if (askedCount >= MAX_ASKED) return;
+            if (asked == null) asked = new Object[12];
+            else if (askedCount * 3 == asked.length) asked = java.util.Arrays.copyOf(asked, Math.min(asked.length * 2, MAX_ASKED * 3));
+            asked[askedCount * 3] = node;
+            asked[askedCount * 3 + 1] = value;
+            asked[askedCount * 3 + 2] = matched;
+            askedCount++;
+        }
+
         Scope(Map<String, Object> context, PackageEvaluationScope evaluation) {
             this.context = context;
             this.evaluation = evaluation;
@@ -570,6 +596,11 @@ final class Store implements Resolver {
      */
     static Location locate(Resolver resolve, Object root, List<Paths.Step> steps, List<String> startMpath,
             List<Messages.Scope> startScopes, Walk walk) {
+        // The schema itself, which most validations are of, has nothing to walk.
+        if (steps.isEmpty() && startMpath.isEmpty() && startScopes.isEmpty()) {
+            return new Location(root, List.of(), List.of(), walk != null ? walk.value : ConditionReader.ABSENT, false, null, null,
+                false, walk == null || walk.open);
+        }
         Object node = root;
         Object value = walk != null ? walk.value : ConditionReader.ABSENT;
         boolean required = false;

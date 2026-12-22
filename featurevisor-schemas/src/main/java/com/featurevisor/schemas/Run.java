@@ -2,18 +2,23 @@ package com.featurevisor.schemas;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /** One validation: where issues go and how they are worded. */
 final class Run {
     final String schema;
     final List<SchemaIssue> issues;
-    final Messages.Sources sources;
+    private final Map<String, Object> form;
+    private final Map<String, Object> app;
+    private final Store.Scope scope;
+    private Messages.Sources sources;
     final IssueTranslator translate;
     /** Counting {@code oneOf} branches only notes whether a branch failed, without wording anything. */
     final boolean trial;
     boolean failed;
     /** The paths of the issues of shape found so far, which hold back the {@code issues} entries that read them. */
-    final List<List<Object>> shapes = new ArrayList<>();
+    List<List<Object>> shapes = NO_SHAPES;
+    private static final List<List<Object>> NO_SHAPES = List.of();
     /** How many references the walk follows at this point, which only a value nested as deep can need. */
     int depth;
     /** The references being followed, each key beside how deep in the value it was followed. */
@@ -25,23 +30,39 @@ final class Run {
     /** How the value is read, for a schema that does not read every value as given. */
     Reading reading;
 
-    Run(String schema, Messages.Sources sources, IssueTranslator translate, Matcher match) {
-        this(schema, new ArrayList<>(), sources, translate, false, match);
+    Run(String schema, Map<String, Object> form, Map<String, Object> app, Store.Scope scope, IssueTranslator translate) {
+        this(schema, new ArrayList<>(), form, app, scope, null, translate, false);
     }
 
-    private Run(String schema, List<SchemaIssue> issues, Messages.Sources sources, IssueTranslator translate, boolean trial,
-            Matcher match) {
+    private Run(String schema, List<SchemaIssue> issues, Map<String, Object> form, Map<String, Object> app, Store.Scope scope,
+            Messages.Sources sources, IssueTranslator translate, boolean trial) {
         this.schema = schema;
         this.issues = issues;
+        this.form = form;
+        this.app = app;
+        this.scope = scope;
         this.sources = sources;
         this.translate = translate;
         this.trial = trial;
-        this.match = match;
+        this.match = scope;
+    }
+
+    /** What wording the form and the instance bring, made when an issue first needs it. */
+    Messages.Sources sources() {
+        Messages.Sources found = sources;
+        if (found == null) sources = found = new Messages.Sources(form, app, new MessageInfo(() -> scope.context));
+        return found;
+    }
+
+    /** Notes the path of an issue of shape, which holds back the {@code issues} entries that read it. */
+    void shape(List<Object> path) {
+        if (shapes == NO_SHAPES) shapes = new ArrayList<>();
+        shapes.add(path);
     }
 
     /** A run for one {@code oneOf} branch, which only notes whether it fails. */
     Run trial() {
-        Run trial = new Run(schema, new ArrayList<>(), sources, translate, true, match);
+        Run trial = new Run(schema, new ArrayList<>(), form, app, scope, sources, translate, true);
         trial.depth = depth;
         trial.following = following;
         trial.reading = reading;
@@ -51,7 +72,7 @@ final class Run {
 
     /** The same run without the translator, for knowing which fields have issues. */
     Run untranslated() {
-        Run copy = new Run(schema, new ArrayList<>(), sources, null, false, match);
+        Run copy = new Run(schema, new ArrayList<>(), form, app, scope, sources, null, false);
         copy.reading = reading;
         copy.around = around;
         return copy;

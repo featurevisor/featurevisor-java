@@ -127,11 +127,6 @@ final class Json {
         return value.getClass().getSimpleName().toLowerCase();
     }
 
-    /**
-     * A value as maps, lists and primitives, the same object when it already is
-     * one. A Jackson {@code JsonNode}, an array or a collection is converted, and
-     * any other object, such as a request record, through Jackson.
-     */
     /** A value the rules answered with as a class of the application's, through Jackson. */
     static <T> T convert(Object value, Class<T> type) {
         return MAPPER.convertValue(value, type);
@@ -141,6 +136,11 @@ final class Json {
         return MAPPER.convertValue(value, type);
     }
 
+    /**
+     * A value as maps, lists and primitives, the same object when it already is
+     * one. A Jackson {@code JsonNode}, an array or a collection is converted, and
+     * any other object, such as a request record, through Jackson.
+     */
     static Object plain(Object value) {
         if (isPlain(value, 0)) return value;
         try {
