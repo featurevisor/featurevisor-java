@@ -1,5 +1,24 @@
 # Release notes
 
+## 5.4.0
+
+Changes in 5.4.0 that an application may notice:
+
+- What `validate` answers with and what `parse` returns is now the value as the schema's rules read it, where before it was the value you gave. Reading leaves out a field its schema `excluded`, one that is `blank: absent` and holds `null`, NaN or empty text, and a field of a variant the value does not say it is, and it trims text where the schema says. A value the rules read as it is comes back as you gave it, a request class included, and one they change comes back as maps and lists. What you gave never changes. A result for a value with issues still holds the value you gave. Store or send what comes back, never the request body.
+- A schema that holds a keyword, a `format` or a limit's source this release does not read fails the values it applies to closed, with a `refineError` issue and one `schema_keyword_unsupported` diagnostic, where before it was passed over. The formats are `date`, `date-time` and `semver`. Any other name, such as `email`, fails closed too, and a project writes a `pattern` for such text.
+- A field with a title words its own issues, such as `Display name is required.`, where before every default message named its path, such as `Value at "displayName" is required.`. Without a title the wording is unchanged. A `SchemaMessage` that returns `null` now passes to the next message, where before it gave none.
+- `before` and `after` read a date alone, such as `2026-12-24`, on either side, as midnight UTC of that day, in conditions and in a schema's mutations. Before, a date alone did not match. Nothing else that reads a timestamp changed, and `getPortableTimestamp(value)` reads what it did.
+- `getConstraints()` takes `exclusiveMinimum`, `exclusiveMaximum` and `multipleOf` into `getMin()`, `getMax()` and `getStep()`, so an `integer` above 0 has a minimum of 1. `RenderAs` has a new constant, `DATE`, for a string with `format: date`, so a `switch` over it without a default needs a case.
+- `PackageEvaluationScope` has a new method, `read(source)`, which answers an attribute, a global variable or a feature's variable as a condition's `valueFrom` does, in the same session. A scope that does not implement it throws when asked. No value is `ConditionReader.ABSENT`, which differs from `null`. A read that fails fails the whole of `evaluate`, and only itself in `read`. The schemas package needs this release or later.
+- A list is checked for repeats in one pass, where before it compared every pair, so a list of a hundred thousand items validates in milliseconds.
+
+New in 5.4.0:
+
+- Schemas read what people enter before any rule sees it: `excluded` leaves a field out and never requires it, `blank: absent` treats an empty input as missing, and `trim` trims text. A `oneOf` whose object branches one field tells apart is one object for each value, with the fields of the others left out. A mutation can reach past a reference and change one use of the schema only, and an issue names the mutation that asked for its rule, not any that touched the same list.
+- New rules: `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `dependentRequired` and the format `date`. A limit, a length, a count or an `enum` can be read from an attribute, a variable or a table, with `ifMissing` for what to do without a value, and an entry's `params` can be read too. New diagnostics are `schema_keyword_unsupported`, `schema_read_missing`, `schema_read_invalid` and, at debug level, `schema_read_skipped`.
+- A `SchemaHandle` has `startingValues`, `isExcluded`, `getPayload`, `getProgress`, `getDependents`, `getVersion`, `getHash` and `fromFormData`, so a server can render a form from a datafile and read what it posts. `Schemas.orderIssues` sorts issues in the order of the form. `Progress` is the public class `getProgress` returns.
+- `featurevisor test` runs schema assertions that give `stickyFeatures` and `stickyVariables`, and `expectedConstraints` to check what a form shows for a value. `SchemaSpecValidator`, the service `featurevisor-schemas` provides, has a `constraints` method for it.
+
 ## 5.3.0
 
 - Every evaluation runs four phases once each: `beforeEvaluation`, the evaluation, `afterEvaluation` and the new `observeEvaluation` on `FeaturevisorModule`, which sees what the caller gets with where it came from, `application`, `dependency` or `bulk`, in `ObserveEvaluationOptions`, which an application can build to test its observer. An exception in it reports `module_observer_error` once per module and datafile revision.
