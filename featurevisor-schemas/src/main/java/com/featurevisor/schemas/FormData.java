@@ -245,7 +245,31 @@ final class FormData {
                 entries.add(new String[] {entry.getKey(), texts.toString()});
             }
         }
-        return read(node, entries, resolve);
+        return readEntries(node, entries, resolve);
+    }
+
+    /** An ordered list of pairs, each a map entry, an array or a list of a name and a text. */
+    static Object read(Object node, List<?> pairs, Resolver resolve) {
+        List<String[]> entries = new ArrayList<>();
+        for (Object pair : pairs) {
+            Object name;
+            Object text;
+            if (pair instanceof Map.Entry) {
+                name = ((Map.Entry<?, ?>) pair).getKey();
+                text = ((Map.Entry<?, ?>) pair).getValue();
+            } else if (pair instanceof Object[] && ((Object[]) pair).length == 2) {
+                name = ((Object[]) pair)[0];
+                text = ((Object[]) pair)[1];
+            } else if (pair instanceof List && ((List<?>) pair).size() == 2) {
+                name = ((List<?>) pair).get(0);
+                text = ((List<?>) pair).get(1);
+            } else {
+                throw new IllegalArgumentException("Form data pairs must be Map.Entry values or two item arrays or lists, not " + pair);
+            }
+            if (!(name instanceof String)) throw new IllegalArgumentException("A form data name must be text, not " + name);
+            entries.add(new String[] {(String) name, text == null ? "" : text.toString()});
+        }
+        return readEntries(node, entries, resolve);
     }
 
     /** A raw {@code application/x-www-form-urlencoded} body, read in the order it was posted. */
@@ -258,7 +282,7 @@ final class FormData {
                 entries.add(equals < 0 ? new String[] {decode(pair), ""} : new String[] {decode(pair.substring(0, equals)), decode(pair.substring(equals + 1))});
             }
         }
-        return read(node, entries, resolve);
+        return readEntries(node, entries, resolve);
     }
 
     /** Percent decoding as a browser's {@code URLSearchParams} does: {@code +} is a space, and a bad escape stays as written. */
@@ -295,7 +319,7 @@ final class FormData {
         return count;
     }
 
-    private static Object read(Object node, List<String[]> entries, Resolver resolve) {
+    private static Object readEntries(Object node, List<String[]> entries, Resolver resolve) {
         Map<String, Object> result = new LinkedHashMap<>();
         Room room = new Room(entries.size());
 

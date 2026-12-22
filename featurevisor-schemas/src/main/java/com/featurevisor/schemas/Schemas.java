@@ -7,6 +7,7 @@ import com.featurevisor.sdk.FeaturevisorUnsubscribe;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -90,6 +91,22 @@ public final class Schemas implements AutoCloseable {
 
     public Object parse(String key, Object value, Map<String, Object> context) {
         return get(key).parse(value, context);
+    }
+
+    public CompletableFuture<Boolean> isValidAsync(String key, Object value) {
+        return get(key).isValidAsync(value);
+    }
+
+    public CompletableFuture<Boolean> isValidAsync(String key, Object value, Map<String, Object> context) {
+        return get(key).isValidAsync(value, context);
+    }
+
+    public CompletableFuture<Object> parseAsync(String key, Object value) {
+        return get(key).parseAsync(value);
+    }
+
+    public CompletableFuture<Object> parseAsync(String key, Object value, Map<String, Object> context) {
+        return get(key).parseAsync(value, context);
     }
 
     /** The value as the rules read it, converted to a type, or a {@link SchemaValidationException}. */

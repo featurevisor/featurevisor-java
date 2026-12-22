@@ -31,10 +31,41 @@ public final class HandleOptions {
         return put(field, code, message);
     }
 
+    /**
+     * A form's messages in the shape a schema's own {@code messages} have, the same as JavaScript takes: a key
+     * holding a message, text or a {@link SchemaMessage}, is an issue code, and a key holding a map is a field
+     * path, read as {@link SchemaHandle#field} reads one. So {@code "address.city"} written out and
+     * {@code address} holding {@code city} word the same field, and {@code items[]} or {@code []} words every item.
+     */
+    public HandleOptions messages(Map<String, ?> messages) {
+        return nested(new ArrayList<>(), messages);
+    }
+
     @SuppressWarnings("unchecked")
+    private HandleOptions nested(List<String> at, Map<String, ?> messages) {
+        for (Map.Entry<String, ?> entry : messages.entrySet()) {
+            Object each = entry.getValue();
+            if (each instanceof Map) {
+                List<String> inside = new ArrayList<>(at);
+                inside.addAll(Paths.messagePath(entry.getKey()));
+                nested(inside, (Map<String, ?>) each);
+            } else if (each instanceof String || each instanceof SchemaMessage) {
+                put(at, entry.getKey(), each);
+            } else {
+                throw new IllegalArgumentException("The message for " + entry.getKey() + " is neither text, a SchemaMessage nor a map of fields");
+            }
+        }
+        return this;
+    }
+
     private HandleOptions put(String field, String code, Object message) {
+        return put(Paths.messagePath(field), code, message);
+    }
+
+    @SuppressWarnings("unchecked")
+    private HandleOptions put(List<String> steps, String code, Object message) {
         Map<String, Object> node = messages;
-        for (String step : Paths.messagePath(field)) {
+        for (String step : steps) {
             Object child = node.get(step);
             if (!(child instanceof Map)) {
                 child = new LinkedHashMap<String, Object>();

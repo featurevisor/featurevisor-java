@@ -202,4 +202,105 @@ class BuiltDatafileTest {
             assertEquals(Members.canonical(form.get("value")), Members.canonical(read), form.toString());
         }
     }
+
+    @Test
+    void readsARawBodyAndPairsAsJavaScriptDoes() throws Exception {
+        for (JsonNode form : fixture().get("forms")) {
+            Schemas schemas = Schemas.create(instance(Map.of()));
+            SchemaHandle handle = schemas.get(form.get("schema").asText());
+            assertEquals(Members.canonical(form.get("value")), Members.canonical(handle.fromFormData(form.get("body").asText())), form.toString());
+            List<Map.Entry<String, String>> pairs = new ArrayList<>();
+            for (JsonNode pair : form.get("data")) pairs.add(new java.util.AbstractMap.SimpleEntry<>(pair.get(0).asText(), pair.get(1).asText()));
+            assertEquals(Members.canonical(form.get("value")), Members.canonical(handle.fromFormData(pairs)), form.toString());
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void writesIssuesAndFlattensThemAsJavaScriptDoes() throws Exception {
+        for (JsonNode testCase : fixture().get("cases")) {
+            Map<String, Object> context = JSON.convertValue(testCase.get("context"), Map.class);
+            Schemas schemas = Schemas.create(instance(context));
+            ValidationResult result = schemas.validate(testCase.get("schema").asText(), JSON.convertValue(testCase.get("value"), Object.class));
+            assertEquals(Members.canonical(testCase.get("issues")), Members.canonical(JSON.convertValue(result.getIssues(), Object.class)), testCase.toString());
+            assertEquals(Members.canonical(testCase.get("flattened")), Members.canonical(JSON.convertValue(result.flatten(), Object.class)), testCase.toString());
+            // A result is {"value"} when it passes and {"issues"} when it fails, and nothing else.
+            JsonNode written = JSON.valueToTree(result);
+            assertEquals(result.isValid() ? List.of("value") : List.of("issues"), names(written));
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void mergesAServersOwnIssuesAsJavaScriptDoes() throws Exception {
+        for (JsonNode merged : fixture().get("merged")) {
+            Schemas schemas = Schemas.create(instance(Map.of()));
+            SchemaHandle handle = schemas.get(merged.get("schema").asText());
+            // The server's own issues come first, so they keep their place beside the ones at the same field.
+            List<SchemaIssue> all = new ArrayList<>();
+            for (JsonNode extra : merged.get("extra")) {
+                all.add(SchemaIssue.of(JSON.convertValue(extra.get("path"), List.class), extra.get("code").asText(), extra.get("message").asText()));
+            }
+            all.addAll(handle.validate(JSON.convertValue(merged.get("value"), Object.class)).getIssues());
+            List<SchemaIssue> ordered = Schemas.orderIssues(all, handle);
+            List<Object> pairs = new ArrayList<>();
+            for (SchemaIssue issue : ordered) pairs.add(List.of(issue.getPath(), issue.getCode()));
+            assertEquals(Members.canonical(merged.get("ordered")), Members.canonical(pairs), merged.toString());
+            assertEquals(Members.canonical(merged.get("flattened")), Members.canonical(JSON.convertValue(Schemas.flatten(ordered), Object.class)), merged.toString());
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void judgesAnIndexFarPastTheEndAlone() throws Exception {
+        for (JsonNode far : fixture().get("farIndexes")) {
+            Schemas schemas = Schemas.create(instance(Map.of()));
+            SchemaHandle view = schemas.get(far.get("schema").asText()).withInput(JSON.convertValue(far.get("input"), Object.class));
+            ValidationResult result = view.field(far.get("field").asText()).validate(JSON.convertValue(far.get("value"), Object.class));
+            assertEquals(Members.canonical(far.get("issues")), Members.canonical(JSON.convertValue(result.getIssues(), Object.class)), far.toString());
+        }
+    }
+
+    @Test
+    void translatesTheLastStepOfTheWording() throws Exception {
+        for (JsonNode translated : fixture().get("translations")) {
+            Schemas schemas = Schemas.create(instance(Map.of()), new SchemasOptions()
+                .translator((issue, info) -> issue.getCode().equals("required") ? null : issue.getCode() + "|" + issue.getMessage()));
+            List<String> messages = new ArrayList<>();
+            for (SchemaIssue issue : schemas.validate(translated.get("schema").asText(), JSON.convertValue(translated.get("value"), Object.class)).getIssues()) {
+                messages.add(issue.getMessage());
+            }
+            assertEquals(Members.canonical(translated.get("messages")), Members.canonical(messages), translated.toString());
+        }
+    }
+
+    @Test
+    void readsEachDatafileSetWithTheSameRevision() throws Exception {
+        Featurevisor f = Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
+            .datafileString(JSON.writeValueAsString(fixture().get("datafile"))).logLevel(FeaturevisorLogLevel.FATAL));
+        Schemas schemas = Schemas.create(f);
+        SchemaHandle kept = null;
+        for (JsonNode update : fixture().get("updates")) {
+            f.setDatafile(JSON.writeValueAsString(update.get("datafile")));
+            if (kept == null) kept = schemas.get(update.get("schema").asText());
+            List<Object> found = JSON.convertValue(kept.validate(JSON.convertValue(update.get("value"), Object.class)).getIssues(), List.class);
+            assertEquals(Members.canonical(update.get("issues")), Members.canonical(found), update.toString());
+        }
+    }
+
+    @Test
+    void namesTheCodesAndKindsTheFixtureHas() throws Exception {
+        java.util.Set<String> codes = new java.util.TreeSet<>();
+        for (java.lang.reflect.Field field : IssueCode.class.getDeclaredFields()) {
+            if (java.lang.reflect.Modifier.isPublic(field.getModifiers()) && field.getType() == String.class) codes.add((String) field.get(null));
+        }
+        java.util.Set<String> wantedCodes = new java.util.TreeSet<>();
+        fixture().get("codes").get("issues").forEach(code -> wantedCodes.add(code.asText()));
+        assertEquals(wantedCodes, codes);
+        java.util.Set<String> kinds = new java.util.TreeSet<>();
+        for (RenderAs kind : RenderAs.values()) kinds.add(kind.getValue());
+        java.util.Set<String> wantedKinds = new java.util.TreeSet<>();
+        fixture().get("codes").get("renderAs").forEach(kind -> wantedKinds.add(kind.asText()));
+        assertEquals(wantedKinds, kinds);
+    }
 }

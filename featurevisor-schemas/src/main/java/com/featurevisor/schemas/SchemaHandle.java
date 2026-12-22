@@ -327,6 +327,35 @@ public final class SchemaHandle {
         return parse(value, (Map<String, Object>) null);
     }
 
+    /** Whether the value passes, completing when every check in code has answered, as {@link #validateAsync} does. */
+    public CompletableFuture<Boolean> isValidAsync(Object value) {
+        return isValidAsync(value, (Map<String, Object>) null);
+    }
+
+    public CompletableFuture<Boolean> isValidAsync(Object value, Map<String, Object> context) {
+        return validateAsync(value, context).thenApply(ValidationResult::isValid);
+    }
+
+    /** The value as the rules read it, or a future that fails with a {@link SchemaValidationException}. */
+    public CompletableFuture<Object> parseAsync(Object value) {
+        return parseAsync(value, (Map<String, Object>) null);
+    }
+
+    public CompletableFuture<Object> parseAsync(Object value, Map<String, Object> context) {
+        return validateAsync(value, context).thenApply(result -> {
+            if (!result.isValid()) throw new SchemaValidationException(key, result.getIssues());
+            return result.getValue();
+        });
+    }
+
+    public <T> CompletableFuture<T> parseAsync(Object value, Class<T> type) {
+        return parseAsync(value).thenApply(read -> Json.convert(read, type));
+    }
+
+    public <T> CompletableFuture<T> parseAsync(Object value, Map<String, Object> context, Class<T> type) {
+        return parseAsync(value, context).thenApply(read -> Json.convert(read, type));
+    }
+
     public Object parse(Object value, Map<String, Object> context) {
         ValidationResult result = validate(value, context);
         if (!result.isValid()) throw new SchemaValidationException(key, result.getIssues());
@@ -1208,6 +1237,14 @@ public final class SchemaHandle {
      */
     public Object fromFormData(Map<String, ?> data) {
         return FormData.read(formNode(), data, context.store);
+    }
+
+    /**
+     * An ordered list of names and texts, each a {@code Map.Entry}, a two item {@code String[]} or a two item
+     * list, as a form library hands them over. Anything else is an {@link IllegalArgumentException}.
+     */
+    public Object fromFormData(List<?> pairs) {
+        return FormData.read(formNode(), pairs, context.store);
     }
 
     /** A raw {@code application/x-www-form-urlencoded} body, such as a request's, read in the order it was posted. */

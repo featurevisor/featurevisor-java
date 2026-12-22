@@ -14,6 +14,7 @@ import java.io.InputStream;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.concurrent.ExecutionException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -151,5 +152,51 @@ class SchemasApiTest {
 
     private static Object wrap(Object value) {
         return value instanceof Map ? ((Map<?, ?>) value).keySet() : value;
+    }
+
+    @Test
+    void takesAFormsMessagesNestedAsWellAsWrittenOut() throws Exception {
+        Schemas s = schemas();
+        HandleOptions nested = new HandleOptions().messages(map("displayName", map("minLength", "Too short"),
+            "taxId", map("required", "Needed", "pattern", "Wrong")));
+        HandleOptions flat = new HandleOptions().message("displayName", "minLength", "Too short")
+            .message("taxId", "required", "Needed").message("taxId", "pattern", "Wrong");
+        HandleOptions dotted = new HandleOptions().messages(map("address", map("city", map("required", "x"))));
+        Map<String, Object> value = map("accountType", "business", "displayName", "A");
+        List<String> expected = List.of("Too short", "Needed");
+        for (HandleOptions options : List.of(nested, flat)) {
+            List<String> messages = new ArrayList<>();
+            for (SchemaIssue issue : s.get("signUp", options).validate(value).getIssues()) messages.add(issue.getMessage());
+            java.util.Collections.sort(messages);
+            assertEquals(List.of("Needed", "Too short"), messages);
+        }
+        assertEquals(dotted.getMessages().toString(), new HandleOptions().message("address.city", "required", "x").getMessages().toString());
+        assertThrows(IllegalArgumentException.class, () -> new HandleOptions().messages(map("displayName", map("minLength", 5))));
+        assertEquals(2, expected.size());
+    }
+
+    @Test
+    void answersIsValidAndParseAsyncAndReadsPairs() throws Exception {
+        Schemas s = schemas();
+        SchemaHandle signUp = s.get("signUp");
+        Map<String, Object> good = map("accountType", "personal", "displayName", "Ada");
+        assertEquals(true, signUp.isValidAsync(good).get());
+        assertEquals(false, s.isValidAsync("signUp", map()).get());
+        assertEquals("Ada", ((Map<?, ?>) signUp.parseAsync(good).get()).get("displayName"));
+        ExecutionException failed = assertThrows(ExecutionException.class, () -> s.parseAsync("signUp", map()).get());
+        assertTrue(failed.getCause() instanceof SchemaValidationException);
+        List<Object> pairs = List.of(new String[] {"displayName", "Ada"}, java.util.Map.entry("accountType", "personal"), List.of("taxId", ""));
+        assertEquals(Members.canonical(signUp.fromFormData("displayName=Ada&accountType=personal&taxId=")),
+            Members.canonical(signUp.fromFormData(pairs)));
+        assertThrows(IllegalArgumentException.class, () -> signUp.fromFormData(List.of("displayName")));
+    }
+
+    @Test
+    void listsKeysInCodePointOrder() throws Exception {
+        Schemas s = Schemas.create(Featurevisor.createFeaturevisor(new Featurevisor.FeaturevisorOptions()
+            .datafileString("{\"schemaVersion\":\"4\",\"revision\":\"1\",\"segments\":{},\"features\":{},\"schemas\":{"
+                + "\"zeta\":{\"type\":\"string\"},\"\\ud83d\\ude00\":{\"type\":\"string\"},\"alpha\":{\"type\":\"string\"},\"\\uffee\":{\"type\":\"string\"}}}")
+            .logLevel(FeaturevisorLogLevel.FATAL)));
+        assertEquals(List.of("alpha", "zeta", "\uffee", "\ud83d\ude00"), s.getKeys());
     }
 }

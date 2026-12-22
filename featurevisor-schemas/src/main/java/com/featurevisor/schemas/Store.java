@@ -142,7 +142,10 @@ final class Store implements Resolver {
     }
 
     List<String> keys() {
-        return Collections.unmodifiableList(new ArrayList<>(api.getEntryKeys(SECTION)));
+        // In name order by code point, whatever order the datafile has.
+        List<String> keys = new ArrayList<>(api.getEntryKeys(SECTION));
+        keys.sort(Derived::compareNames);
+        return Collections.unmodifiableList(keys);
     }
 
     /** What changes when the schema does, through the schemas it references too, since its hash covers them. */

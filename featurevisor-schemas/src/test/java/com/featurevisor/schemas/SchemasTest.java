@@ -214,7 +214,7 @@ class SchemasTest {
         assertEquals(1, Collections.frequency(diagnostics, "schema_not_found"));
         assertEquals(Map.of("schema", "signUp", "field", "address.city"),
             schemas.get("signUp").field("address.city").validate("x").getIssues().get(0).getParams());
-        assertEquals(List.of("signUp", "spaced", "braces", "dots", "broken"), schemas.getKeys());
+        assertEquals(List.of("braces", "broken", "dots", "signUp", "spaced"), schemas.getKeys());
         assertTrue(schemas.has("signUp"));
         assertFalse(schemas.has("nothing"));
     }

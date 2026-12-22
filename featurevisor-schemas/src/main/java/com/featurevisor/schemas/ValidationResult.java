@@ -1,7 +1,11 @@
 package com.featurevisor.schemas;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonValue;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /** What validating a value found: the value when it passes, or its issues. */
 public final class ValidationResult {
@@ -13,9 +17,11 @@ public final class ValidationResult {
         this.issues = issues.isEmpty() ? Collections.<SchemaIssue>emptyList() : Collections.unmodifiableList(issues);
     }
 
+    @JsonIgnore
     public boolean isValid() { return issues.isEmpty(); }
 
     /** The issues found, empty when the value passes. */
+    @JsonIgnore
     public List<SchemaIssue> getIssues() { return issues; }
 
     /**
@@ -25,7 +31,20 @@ public final class ValidationResult {
      * comes back as the maps and lists the package works with, never changing the one given. The value as
      * it was given when it did not pass.
      */
+    @JsonIgnore
     public Object getValue() { return value; }
+
+    /**
+     * What Jackson writes, as the JavaScript package's result is: {@code {"value": ...}} when it passes and
+     * {@code {"issues": [...]}} when it does not, and nothing else.
+     */
+    @JsonValue
+    Map<String, Object> toJson() {
+        Map<String, Object> json = new LinkedHashMap<>();
+        if (issues.isEmpty()) json.put("value", value);
+        else json.put("issues", issues);
+        return json;
+    }
 
     /** The issues by field, for showing them next to inputs or in an error response. */
     public FlattenedIssues flatten() { return FlattenedIssues.of(issues); }
