@@ -740,7 +740,7 @@ The package is experimental, so a minor release can change its API. [What stays 
 
 The examples validate `signUp` as [Test the rules](https://featurevisor.com/docs/schemas/mutations/#test-the-rules) shows it whole. It words a few issues itself and gives no field a title. Where an example reads annotations or choices, it adds those of [Schema annotations](https://featurevisor.com/docs/schemas/annotations/), and says so.
 
-Where Java has a convenience JavaScript lacks, this README says so: `getField()` on an issue, `toAttributes()` on constraints, `flatten()` on a result, `getTitle()` on a choice and `info.read(path)` in a check are this SDK's own, not part of the shared API.
+Where Java has a convenience JavaScript lacks, this README says so: `getField()` on an issue, `toAttributes()` on constraints, `getFlattened()` on a result, `getTitle()` on a choice and `info.read(path)` in a check are this SDK's own, not part of the shared API.
 
 ### Create a schemas instance
 
@@ -775,7 +775,7 @@ Map<String, Object> value = Map.of(
     "accountType", "personal"
 );
 
-ValidationResult result = s.validate("signUp", value);
+SchemaResult result = s.validate("signUp", value);
 
 if (!result.isValid()) {
     // show result.getIssues() beside the form's fields
@@ -784,12 +784,12 @@ if (!result.isValid()) {
 }
 ```
 
-- `s.validate(key, value)` returns a `ValidationResult`: the value that was checked, or its issues. It never coerces, fills defaults or strips keys the schema allows. Jackson writes it as `{"value": ...}` when it passes and `{"issues": [...]}` when it does not, as the JavaScript package's result is.
+- `s.validate(key, value)` returns a `SchemaResult`: the value that was checked, or its issues. It never coerces, fills defaults or strips keys the schema allows. Jackson writes it as `{"value": ...}` when it passes and `{"issues": [...]}` when it does not, as the JavaScript package's result is.
 - `getValue()` is [what was checked](https://featurevisor.com/docs/schemas/#send-what-was-checked), the value as the rules [read it](https://featurevisor.com/docs/schemas/#read-what-people-enter): without what is empty or left out, and with text trimmed. With nothing to leave out or trim, it is the object you gave, a request class included, and what you gave never changes. Otherwise it is made of maps and lists.
 - `s.isValid(key, value)` returns a boolean, where you need no value back.
-- `s.parse(key, value)` returns that same value, or throws a `SchemaValidationException`, for a server or a script that wants a value or a stop. Give it a class or a `TypeReference` to get your own type: `s.parse("signUp", body, SignUp.class)` validates, then converts what was checked with Jackson, whether the rules changed the value or not. A value that cannot become the type throws an `IllegalArgumentException`.
+- `s.parse(key, value)` returns that same value, or throws a `SchemaException`, for a server or a script that wants a value or a stop. Give it a class or a `TypeReference` to get your own type: `s.parse("signUp", body, SignUp.class)` validates, then converts what was checked with Jackson, whether the rules changed the value or not. A value that cannot become the type throws an `IllegalArgumentException`.
 - All three take a context as a third argument, merged over the instance's, for the [conditions](https://featurevisor.com/docs/schemas/mutations/#read-the-context) a schema's rules read.
-- `validateAsync`, `isValidAsync` and `parseAsync` answer with a `CompletableFuture`, for [checks in code](#check-in-code) that wait. `parseAsync` fails the future with the `SchemaValidationException`. The synchronous calls wait for those checks.
+- `validateAsync`, `isValidAsync` and `parseAsync` answer with a `CompletableFuture`, for [checks in code](#check-in-code) that wait. `parseAsync` fails the future with the `SchemaException`. The synchronous calls wait for those checks.
 - A validation runs as the schema's own evaluation, so a [module](#modules)'s `beforeEvaluation` sees it, with type `schema` and the schema's key, and context the module adds reaches every condition, as it does for flags. `afterEvaluation` and `observeEvaluation` see it too, with reason `valid`, `invalid` or `schema_not_found`, and `getDetails()` a map with `valid`, the schema's `hash` and each issue's `path`, `code` and `mutation`, never a value or a message. The result follows what comes back: `valid` passes the value, and `error`, or `invalid` with no issues, fails it closed with one `refineError`. A mutation whose condition cannot be answered, such as one reading a dependency cycle, fails the value closed too. Checks in code run after the evaluation.
 - `s.getKeys()` lists the schemas the datafile has, in name order by code point, and `s.has(key)` says whether it has one.
 
@@ -797,7 +797,7 @@ A key the datafile does not have [fails closed](#when-validation-fails-closed): 
 
 A value can be maps, lists, strings, numbers, booleans and `null`, a Jackson `JsonNode`, or any object Jackson can convert, such as a request class with getters. A key with a `null` value is there, and a key that is missing is not.
 
-A `SchemaValidationException` has the schema's key, its issues and `flatten()`, the issues by field, so one handler answers every bad request:
+A `SchemaException` has the schema's key, its issues and `getFlattened()`, the issues by field, so one handler answers every bad request:
 
 ```java
 @PostMapping("/sign-up")
@@ -805,8 +805,8 @@ public ResponseEntity<?> signUp(@RequestBody Map<String, Object> body) {
     try {
         Object value = s.parse("signUp", body);
         return ResponseEntity.ok(accounts.create(value));
-    } catch (SchemaValidationException error) {
-        return ResponseEntity.badRequest().body(error.flatten());
+    } catch (SchemaException error) {
+        return ResponseEntity.badRequest().body(error.getFlattened());
     }
 }
 ```
@@ -862,10 +862,10 @@ A `required` issue's path is the missing key's, and an `additionalProperties` is
 
 A `format` is one of three: `date`, such as `2026-01-31`, `date-time` and `semver`. Any other shape of text, such as an email address, is a `pattern` your project writes.
 
-`result.flatten()` groups the messages by field, in the shape of Zod's `flattenError`, for showing them without a form library, and so does `flatten()` on a `SchemaValidationException`:
+`result.getFlattened()` groups the messages by field, in the shape of Zod's `flattenError`, for showing them without a form library, and so does `getFlattened()` on a `SchemaException`:
 
 ```java
-result.flatten();
+result.getFlattened();
 // {"formErrors":[],"fieldErrors":{"displayName":["Use at least 2 characters"]}}
 ```
 
@@ -879,7 +879,7 @@ List<SchemaIssue> ordered = Schemas.orderIssues(result.getIssues(), signUp);
 String first = ordered.get(0).getField(); // displayName
 ```
 
-Both take any issue with a path, so one your server answers with, under a code of its own, goes beside its field like the rest. `SchemaIssue.of(path, code, message)` builds one, and `Schemas.flatten` groups any list of issues by field:
+Both take any issue with a path, so one your server answers with, under a code of its own, goes beside its field like the rest. `SchemaIssue.of(path, code, message)` builds one, and `Schemas.flattenIssues` groups any list of issues by field:
 
 ```java
 SchemaIssue taken = SchemaIssue.of(List.of("email"), "taken", "That email is registered");
@@ -887,11 +887,11 @@ SchemaIssue taken = SchemaIssue.of(List.of("email"), "taken", "That email is reg
 List<SchemaIssue> all = new ArrayList<>(result.getIssues());
 all.add(taken);
 
-FlattenedIssues body = Schemas.flatten(Schemas.orderIssues(all, signUp));
+FlattenedIssues body = Schemas.flattenIssues(Schemas.orderIssues(all, signUp));
 // {"formErrors":[],"fieldErrors":{"displayName":["Use at least 2 characters"],"email":["That email is registered"]}}
 ```
 
-`FlattenedIssues`, `FieldConstraints`, `SchemaOption` and `Progress` serialize to JSON as JavaScript's types are, so a front end reads `formErrors` and `fieldErrors`, and constraints with `required`, `minLength` and the rest, leaving out what is unset.
+`FlattenedIssues`, `FieldConstraints`, `SchemaOption` and `SchemaProgress` serialize to JSON as JavaScript's types are, so a front end reads `formErrors` and `fieldErrors`, and constraints with `required`, `minLength` and the rest, leaving out what is unset.
 
 ### Get a handle
 
@@ -1082,7 +1082,7 @@ To send or store a value, use what `validate` or `parse` returns, which leaves o
 `getProgress()` lists every field required now, and those of them without a value, for "2 of 6 filled" or a list of what is missing. It follows the values, inside the objects and rows they hold, and validates nothing:
 
 ```java
-Progress progress = signUp.withInput(Map.of(
+SchemaProgress progress = signUp.withInput(Map.of(
     "accountType", "business",
     "displayName", "Ada"
 )).getProgress();
@@ -1117,7 +1117,7 @@ order.getVersion().equals(before); // false
 
 ### Choose the messages
 
-`SchemasOptions` words every schema's issues, per code, as a template or a `SchemaMessage`, a function of the params:
+`SchemasOptions` words every schema's issues, per code, as a template or a `Message`, a function of the params:
 
 ```java
 Schemas s = Schemas.create(f, new SchemasOptions()
@@ -1136,7 +1136,7 @@ HandleOptions leaderboard = new HandleOptions().messages(Map.of(
 SchemaHandle leaderboardSignUp = s.get("signUp", leaderboard);
 ```
 
-A key that holds a map is a field's path, as [`field`](#get-a-handle) reads one, so `Map.of("address.city", Map.of("required", "Which city?"))` words the same field as `Map.of("address", Map.of("city", Map.of("required", "Which city?")))`, and an item is `[]` at any index. A key that holds a message, text or a `SchemaMessage`, is an issue code. `message(field, code, template)` words one code at one field, as `messages` words many.
+A key that holds a map is a field's path, as [`field`](#get-a-handle) reads one, so `Map.of("address.city", Map.of("required", "Which city?"))` words the same field as `Map.of("address", Map.of("city", Map.of("required", "Which city?")))`, and an item is `[]` at any index. A key that holds a message, text or a `Message`, is an issue code. `message(field, code, template)` words one code at one field, as `messages` words many.
 
 For each issue, the first of these that words it wins:
 
@@ -1145,18 +1145,18 @@ For each issue, the first of these that words it wins:
 3. The application's, from `SchemasOptions`.
 4. The default, in English.
 
-A `SchemaMessage` that returns `null` passes to the next message in the list. A `translator` on `SchemasOptions` gets each issue, with the message chosen and the context, and returns what the issue says, or `null` to keep it.
+A `Message` that returns `null` passes to the next message in the list. A `translate` on `SchemasOptions` gets each issue, with the message chosen and the context, and returns what the issue says, or `null` to keep it.
 
-With translations, a project writes every message as text or every one as a key, such as `errors.required`, and the translator turns each into text:
+With translations, a project writes every message as text or every one as a key, such as `errors.required`, and `translate` turns each into text:
 
 ```java
 Schemas s = Schemas.create(f, new SchemasOptions()
     .message("required", "errors.required")
     .message("pattern", "errors.pattern")
-    .translator((issue, info) -> translate(issue.getMessage(), issue.getParams(), info.getContext())));
+    .translate((issue, info) -> translate(issue.getMessage(), issue.getParams(), info.getContext())));
 ```
 
-`translate` is your translation function. A key reaches the translator as written, since the package fills a message's `{placeholders}` and changes nothing else, and the last step hands a key on unchanged. Titles and choices' titles can be keys too, which your components translate as they render them, as [Rendering forms](https://featurevisor.com/docs/use-cases/rendering-forms/#use-translation-keys) shows. An issue's `title` and `titles` params hold them as written, so translate those keys before a message names them.
+`translate` is your translation function. A key reaches `translate` as written, since the package fills a message's `{placeholders}` and changes nothing else, and the last step hands a key on unchanged. Titles and choices' titles can be keys too, which your components translate as they render them, as [Rendering forms](https://featurevisor.com/docs/use-cases/rendering-forms/#use-translation-keys) shows. An issue's `title` and `titles` params hold them as written, so translate those keys before a message names them.
 
 ### Check in code
 
@@ -1170,14 +1170,14 @@ HandleOptions checks = new HandleOptions()
 
 SchemaHandle signUp = s.get("signUp", checks);
 
-ValidationResult result = signUp.validate(value);
+SchemaResult result = signUp.validate(value);
 ```
 
 - A check gets the value at its path, and a `CheckInfo` with the context and the input, where `info.read("country")` reads another field, a convenience of this SDK. Both are as the rules [read them](https://featurevisor.com/docs/schemas/#read-what-people-enter), so a check never sees an empty or excluded field. The input is the whole value, except in a field's handle outside a [view](#follow-the-values-typed-so-far) taken at the schema's root, where it is the field's value. It returns `true` when the value passes.
 - It runs after the schema's rules, and only when nothing at or inside its path has an issue already, so a name that is too short never reaches your database.
 - Without a path, the check gets the whole value, and runs only when the value has no issue at all. `reads` names other fields whose issues hold it back too, such as `items` for a check of an order's total.
 - Its issue has code `refine` and the `refine` param `"nameAvailable"`, with the field's title. A check that throws gives `refineError`, and validation fails closed, with a [`schema_check_error`](#schema-diagnostics) diagnostic that carries the error.
-- `Refinement.async` takes a check returning a `CompletionStage`. `validate` waits for it, and `validateAsync` returns a `CompletableFuture` instead. Cancelling that future stops waiting for the checks. It does not reach the work your application started. An error before a check runs, such as one your translator throws, fails the future, as a check's own failure does.
+- `Refinement.async` takes a check returning a `CompletionStage`. `validate` waits for it, and `validateAsync` returns a `CompletableFuture` instead. Cancelling that future stops waiting for the checks. It does not reach the work your application started. An error before a check runs, such as one your `translate` throws, fails the future, as a check's own failure does.
 
 A check runs once for every row or value its path reaches, and an asynchronous validation makes those calls at the same time, so a list of 1,000 rows makes 1,000 calls at once. A check that calls your API can keep its answers by value, or limit how many calls it makes at a time.
 
@@ -1224,7 +1224,7 @@ Map<String, List<String>> data = Map.of(
 );
 
 Object read = signUp.fromFormData(data);
-ValidationResult result = signUp.validate(read);
+SchemaResult result = signUp.validate(read);
 ```
 
 - A map's values can be lists or arrays, so a servlet's `getParameterMap()`, a `Map<String, String[]>`, goes in as it is. A `Map` groups the texts of one name together, so a name posted twice keeps its texts in the order they came, whatever came between.
@@ -1249,7 +1249,7 @@ Unchecked boxes and empty required lists read this way at every depth, even insi
 
 ### Validate on the server
 
-`parse` answers a request with the value that was checked or a `SchemaValidationException`, as the handler under [Validate a value](#validate-a-value) shows. The handler gets [what was checked](https://featurevisor.com/docs/schemas/#send-what-was-checked), without any field the schema leaves out, whatever the request sent.
+`parse` answers a request with the value that was checked or a `SchemaException`, as the handler under [Validate a value](#validate-a-value) shows. The handler gets [what was checked](https://featurevisor.com/docs/schemas/#send-what-was-checked), without any field the schema leaves out, whatever the request sent.
 
 A rule changed in your project reaches the browser and the server at their next datafile, so the two never disagree. A schema whose conditions read who is asking, such as `longerNames` reading `plan`, needs the request's context. Pass it as the third argument of `parse`:
 
